@@ -65,11 +65,15 @@ def main():
         and os.environ.get("NO_COLOR") is None
         and sys.stdout.isatty()
     )
-    with (session_directory / "shell.log").open(
-        "w", encoding="utf-8"
-    ) as shell_log:
+    with (
+        (session_directory / "shell.log").open(
+            "w", encoding="utf-8"
+        ) as shell_log,
+        (session_directory / "prefix.log").open("w+b") as prefix_log,
+    ):
         _run_session(
             shell_log,
+            prefix_log,
             codex,
             session_directory,
             config.codex["model"],
@@ -78,7 +82,9 @@ def main():
         )
 
 
-def _run_session(shell_log, codex, session_directory, model, *, quiet, color):
+def _run_session(
+    shell_log, prefix_log, codex, session_directory, model, *, quiet, color
+):
     if not quiet:
         _print_header(codex.auth, session_directory, model, color)
     while True:
@@ -122,21 +128,36 @@ def _run_session(shell_log, codex, session_directory, model, *, quiet, color):
         if output_lines or not command:
             continue
 
-        stream_error = None
+        prompt = _prompt_with_history(prefix_log, line)
+        try:
+            response = codex.stream_response(prompt)
+        except NotAuthenticated as error:
+            print(_style(str(error), YELLOW, color))
+            continue
+
+        _append_prefix(prefix_log, line)
         if color:
             print(f"\x1b[{LIGHT_GREY}m", end="")
         try:
-            for delta in codex.stream_response(line):
+            for delta in response:
+                _append_prefix(prefix_log, delta)
                 print(delta, end="", flush=True)
-        except NotAuthenticated as error:
-            stream_error = error
         finally:
             if color:
                 print("\x1b[0m", end="")
-        if stream_error is None:
-            print()
-        else:
-            print(_style(str(stream_error), YELLOW, color))
+        print()
+
+
+def _prompt_with_history(prefix_log, line):
+    prefix_log.seek(0)
+    prefix = prefix_log.read()
+    return (prefix + line.encode("utf-8")).decode("utf-8")
+
+
+def _append_prefix(prefix_log, text):
+    prefix_log.seek(0, os.SEEK_END)
+    prefix_log.write(text.encode("utf-8"))
+    prefix_log.flush()
 
 
 def load_config(config_path):

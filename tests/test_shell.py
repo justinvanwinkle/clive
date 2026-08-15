@@ -177,6 +177,9 @@ class RunShellCommandTest(unittest.TestCase):
                 (session_directories[0] / "shell.log").read_text(),
                 "session-output",
             )
+            self.assertEqual(
+                (session_directories[0] / "prefix.log").read_bytes(), b""
+            )
             self.assertIn("session-output", terminal_output.getvalue())
             self.assertIn(
                 '[clive]\nversion = "0.1.0"', terminal_output.getvalue()
@@ -255,6 +258,7 @@ class RunShellCommandTest(unittest.TestCase):
                 with redirect_stdout(terminal_output):
                     _run_session(
                         shell_log,
+                        io.BytesIO(),
                         FakeCodex(),
                         Path(temporary_directory),
                         "test-model",
@@ -267,6 +271,52 @@ class RunShellCommandTest(unittest.TestCase):
         output = terminal_output.getvalue()
         self.assertIn("\x1b[38;2;160;160;160mhello world\x1b[0m", output)
         self.assertNotIn("Clive:", output)
+
+    def test_each_prompt_has_byte_exact_session_history_prefix(self):
+        class FakeAuth:
+            is_authenticated = True
+
+        class FakeCodex:
+            auth = FakeAuth()
+
+            def __init__(self):
+                self.prompts = []
+
+            def stream_response(self, prompt):
+                self.prompts.append(prompt)
+                if len(self.prompts) == 1:
+                    return iter(("first ", "response\n"))
+                return iter(("second response",))
+
+        codex = FakeCodex()
+        terminal_output = io.StringIO()
+        original_stdin = sys.stdin
+        try:
+            sys.stdin = io.StringIO("caf\u00e9\nnext\nexit\n")
+            with tempfile.TemporaryDirectory() as temporary_directory:
+                directory = Path(temporary_directory)
+                with (directory / "prefix.log").open("w+b") as prefix_log:
+                    with redirect_stdout(terminal_output):
+                        _run_session(
+                            io.StringIO(),
+                            prefix_log,
+                            codex,
+                            directory,
+                            "test-model",
+                            quiet=True,
+                            color=False,
+                        )
+                prefix_bytes = (directory / "prefix.log").read_bytes()
+        finally:
+            sys.stdin = original_stdin
+
+        self.assertEqual(
+            codex.prompts, ["caf\u00e9", "caf\u00e9first response\nnext"]
+        )
+        self.assertEqual(
+            prefix_bytes,
+            "caf\u00e9first response\nnextsecond response".encode(),
+        )
 
 
 if __name__ == "__main__":

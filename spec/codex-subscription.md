@@ -37,7 +37,14 @@ Status: IMPLEMENTED
 - Requests do not ask the server to store responses.
 - Clive prints response text deltas as they arrive and prints a newline when
   the response completes.
-- Each prompt is independent. Conversation history is not sent.
+- Before each request, Clive prefixes the new user input with the exact contents
+  of the session's `prefix.log`. The resulting input therefore starts
+  byte-for-byte with every preceding user input and model response.
+- `prefix.log` contains UTF-8 bytes without inserted labels, separators,
+  newlines, normalization, or terminal color escapes. Clive appends ordinary
+  user input before requesting a response and appends each model text delta as
+  received. Shell commands and fixed provider instructions are not part of the
+  conversation log.
 - If no credentials exist, ordinary input tells the user to run `login` and
   makes no API request.
 - HTTP failures and malformed event streams fail visibly; Clive does not

@@ -48,6 +48,8 @@ panels.
   the operating system's temporary directory.
 - At startup Clive creates a new session directory named
   `{8-digit-decimal-id}_session` under the session root.
+- Each session directory contains `prefix.log`, the byte-exact conversation
+  prefix sent with every later interaction in that session.
 - `!COMMAND` runs `COMMAND` through the system shell. Its standard output and
   standard error are merged in emitted order, displayed in the terminal, and
   appended to `shell.log` in the session directory.

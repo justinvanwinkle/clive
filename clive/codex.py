@@ -23,7 +23,7 @@ class Codex:
                 "User-Agent": f"clive/{version('clive')}",
             },
         )
-        yield from client.stream_text(
+        return client.stream_text(
             model=self._config["model"],
             instructions=self._system_prompt,
             prompt=prompt,
