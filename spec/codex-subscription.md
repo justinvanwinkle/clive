@@ -34,17 +34,20 @@ Status: IMPLEMENTED
   endpoint using the `gpt-5.4` model.
 - Requests use the OAuth bearer token and ChatGPT account ID and identify their
   origin as `clive`.
+- Every request in one Clive session uses that session's 8-character ID as its
+  Codex `session_id` header.
 - Requests do not ask the server to store responses.
 - Clive prints response text deltas as they arrive and prints a newline when
   the response completes.
-- Before each request, Clive prefixes the new user input with the exact contents
-  of the session's `prefix.log`. The resulting input therefore starts
-  byte-for-byte with every preceding user input and model response.
-- `prefix.log` contains UTF-8 bytes without inserted labels, separators,
-  newlines, normalization, or terminal color escapes. Clive appends ordinary
-  user input before requesting a response and appends each model text delta as
-  received. Shell commands and fixed provider instructions are not part of the
-  conversation log.
+- Before each request, Clive prefixes a legal XML `<user>` fragment containing
+  the new input with the exact contents of the session's `prefix.log`. The
+  resulting input starts byte-for-byte with all preceding conversation
+  fragments.
+- `prefix.log` contains the UTF-8 XML-fragment stream without normalization or
+  terminal color escapes. Clive appends the `<user>` fragment before requesting
+  a response and appends each model XML delta as received. It also appends XML
+  `<clive>` context messages. Shell command text and output and fixed provider
+  instructions are not part of the conversation log.
 - If no credentials exist, ordinary input tells the user to run `login` and
   makes no API request.
 - HTTP failures and malformed event streams fail visibly; Clive does not

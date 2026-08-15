@@ -10,6 +10,9 @@ import webbrowser
 from importlib.metadata import version
 from importlib.resources import files
 from pathlib import Path
+from xml.parsers import expat
+from xml.sax.saxutils import escape
+from xml.sax.saxutils import quoteattr
 
 from clive.codex import Codex
 from clive.codex_auth import CodexAuth
@@ -20,6 +23,7 @@ CYAN = "38;2;86;182;194"
 GREEN = "38;2;120;200;140"
 LIGHT_GREY = "38;2;160;160;160"
 YELLOW = "38;2;220;180;80"
+ID_ALPHABET = "ABCDEFGHJKMNPRSTUVWXYZ"
 
 HELP = (
     "Commands:",
@@ -41,6 +45,85 @@ class Config:
         self.codex = codex
 
 
+class _XmlTerminalFilter:
+    def __init__(self, color):
+        self._color = color
+        self._styles = [None]
+        self._last_character = None
+        self._parser = expat.ParserCreate()
+        self._parser.StartElementHandler = self._start_element
+        self._parser.EndElementHandler = self._end_element
+        self._parser.CharacterDataHandler = self._write_text
+        self._parser.Parse("<stream>")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, error_type, error, traceback):
+        if error_type is None:
+            self.close()
+        else:
+            self._finish_output()
+
+    def feed(self, fragment):
+        if not self._color:
+            self._write_raw(fragment)
+        self._parser.Parse(fragment)
+
+    def close(self):
+        try:
+            is_final = True
+            self._parser.Parse("</stream>", is_final)
+        finally:
+            self._finish_output()
+
+    def _start_element(self, name, attributes):
+        if name == "stream":
+            return
+        current_style = self._styles[-1]
+        style = current_style
+        if name == "response":
+            style = LIGHT_GREY
+        elif name == "clive":
+            style = YELLOW
+        elif name == "span":
+            style = _truecolor(attributes["color"])
+        elif name == "ref":
+            style = f"4;{CYAN}"
+        self._styles.append(style)
+        self._write_style(style, current_style)
+
+    def _end_element(self, name):
+        if name == "stream":
+            return
+        current_style = self._styles.pop()
+        self._write_style(self._styles[-1], current_style)
+
+    def _write_text(self, text):
+        if self._color:
+            self._write_raw(text)
+
+    def _write_style(self, style, current_style):
+        if not self._color or style == current_style:
+            return
+        if style is None:
+            print("\x1b[0m", end="", flush=True)
+        else:
+            print(f"\x1b[{style}m", end="", flush=True)
+
+    def _write_raw(self, text):
+        if not text:
+            return
+        print(text, end="", flush=True)
+        self._last_character = text[-1]
+
+    def _finish_output(self):
+        if self._color and self._styles[-1] is not None:
+            print("\x1b[0m", end="", flush=True)
+        if self._last_character != "\n":
+            print()
+
+
 def main():
     import argparse
 
@@ -59,6 +142,7 @@ def main():
         CodexAuth(CredentialStore.default(), config.codex["oauth"]),
         config.codex,
         config.system_prompt,
+        session_directory.name.removesuffix("_session"),
     )
     color = (
         config.display["color"]
@@ -117,7 +201,12 @@ def _run_session(
             print(_style(status, status_color, color))
             continue
         if command.startswith("!"):
-            run_shell_command(command[1:].lstrip(), shell_log)
+            _, output_path = run_shell_command(
+                command[1:].lstrip(), shell_log, session_directory
+            )
+            clive_message = _command_output_message(output_path)
+            _append_prefix(prefix_log, clive_message)
+            _display_xml(clive_message, color)
             continue
 
         should_continue, output_lines = execute_line(line)
@@ -128,24 +217,19 @@ def _run_session(
         if output_lines or not command:
             continue
 
-        prompt = _prompt_with_history(prefix_log, line)
+        user_message = f"<user>{escape(line)}</user>"
+        prompt = _prompt_with_history(prefix_log, user_message)
         try:
             response = codex.stream_response(prompt)
         except NotAuthenticated as error:
             print(_style(str(error), YELLOW, color))
             continue
 
-        _append_prefix(prefix_log, line)
-        if color:
-            print(f"\x1b[{LIGHT_GREY}m", end="")
-        try:
+        _append_prefix(prefix_log, user_message)
+        with _XmlTerminalFilter(color) as terminal_filter:
             for delta in response:
                 _append_prefix(prefix_log, delta)
-                print(delta, end="", flush=True)
-        finally:
-            if color:
-                print("\x1b[0m", end="")
-        print()
+                terminal_filter.feed(delta)
 
 
 def _prompt_with_history(prefix_log, line):
@@ -158,6 +242,25 @@ def _append_prefix(prefix_log, text):
     prefix_log.seek(0, os.SEEK_END)
     prefix_log.write(text.encode("utf-8"))
     prefix_log.flush()
+
+
+def _display_xml(fragment, color):
+    with _XmlTerminalFilter(color) as terminal_filter:
+        terminal_filter.feed(fragment)
+
+
+def _truecolor(value):
+    if len(value) != 7 or not value.startswith("#"):
+        message = f"invalid XML color {value!r}"
+        raise ValueError(message)
+    try:
+        red = int(value[1:3], 16)
+        green = int(value[3:5], 16)
+        blue = int(value[5:7], 16)
+    except ValueError as error:
+        message = f"invalid XML color {value!r}"
+        raise ValueError(message) from error
+    return f"38;2;{red};{green};{blue}"
 
 
 def load_config(config_path):
@@ -221,8 +324,7 @@ def _merge_config(defaults, overrides):
 def create_session_directory(session_root):
     session_root.mkdir(parents=True, exist_ok=True)
     while True:
-        session_id = secrets.randbelow(100_000_000)
-        session_directory = session_root / f"{session_id:08d}_session"
+        session_directory = session_root / f"{_random_id()}_session"
         try:
             session_directory.mkdir()
         except FileExistsError:
@@ -230,21 +332,46 @@ def create_session_directory(session_root):
         return session_directory
 
 
-def run_shell_command(command, shell_log):
+def run_shell_command(command, shell_log, session_directory):
     # A `!` command explicitly requests system-shell parsing.
-    with subprocess.Popen(  # noqa: S602
-        command,
-        shell=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    ) as process:
-        assert process.stdout is not None
-        for output_line in process.stdout:
-            print(output_line, end="", flush=True)
-            shell_log.write(output_line)
-            shell_log.flush()
-        return process.wait()
+    with _open_output_log(session_directory) as output_log:
+        with subprocess.Popen(  # noqa: S602
+            command,
+            shell=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        ) as process:
+            assert process.stdout is not None
+            for output_line in process.stdout:
+                print(output_line, end="", flush=True)
+                shell_log.write(output_line)
+                shell_log.flush()
+                output_log.write(output_line)
+                output_log.flush()
+            return process.wait(), Path(output_log.name)
+
+
+def _open_output_log(session_directory):
+    while True:
+        output_path = session_directory / f"{_random_id()}_output.log"
+        try:
+            return output_path.open("x", encoding="utf-8")
+        except FileExistsError:
+            continue
+
+
+def _random_id():
+    return "".join(secrets.choice(ID_ALPHABET) for _ in range(8))
+
+
+def _command_output_message(output_path):
+    path = str(output_path)
+    return (
+        "<clive>Command output written to "
+        f'<ref type="file" path={quoteattr(path)}>{escape(path)}</ref>'
+        "</clive>"
+    )
 
 
 def _default_session_root():

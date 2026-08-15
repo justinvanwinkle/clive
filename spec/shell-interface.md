@@ -34,6 +34,10 @@ panels.
   256-color fallbacks.
 - Model response text is colored so it remains visually distinct from user
   input and shell output. Clive adds no label or typing animation.
+- Model responses and Clive runtime messages are legal XML fragments. In color
+  mode, Clive incrementally parses the fragments and renders their text and
+  presentation elements. In no-color mode, it displays the original XML
+  fragments unchanged.
 - The interactive `>` prompt is colored.
 - Clive loads packaged defaults from `clive/default.toml`, then recursively
   merges an optional user TOML file supplied through `--config PATH` over those
@@ -47,12 +51,19 @@ panels.
   `$XDG_RUNTIME_DIR`. On systems that do not define `XDG_RUNTIME_DIR`, Clive uses
   the operating system's temporary directory.
 - At startup Clive creates a new session directory named
-  `{8-digit-decimal-id}_session` under the session root.
+  `{8-character-id}_session` under the session root.
+- Random IDs use only the uppercase alphabet `ABCDEFGHJKMNPRSTUVWXYZ`, which
+  excludes ambiguous letters and all digits.
 - Each session directory contains `prefix.log`, the byte-exact conversation
   prefix sent with every later interaction in that session.
 - `!COMMAND` runs `COMMAND` through the system shell. Its standard output and
   standard error are merged in emitted order, displayed in the terminal, and
   appended to `shell.log` in the session directory.
+- Each `!COMMAND` also receives a random output ID and writes the same merged
+  output to `{output-id}_output.log` in the session directory.
+- After the command exits, Clive emits an XML `<clive>` message containing a
+  file `<ref>`, naming the output file. It appends that exact fragment to
+  `prefix.log` for later model interactions.
 - Clive prints output to the terminal and never redraws previous output.
 - The prompt is `> `. Standard terminal line editing applies at that prompt.
 - Enter submits a non-empty line. Until model integration is specified, ordinary

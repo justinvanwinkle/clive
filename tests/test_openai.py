@@ -4,12 +4,20 @@ import unittest
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
 
-from clive.openai import ResponsesClient
+from clive.codex import Codex
 
 
-class ResponsesClientTest(unittest.TestCase):
-    def test_stream_text_sends_response_request_and_yields_deltas(self):
+class CodexResponsesTest(unittest.TestCase):
+    def test_stream_response_sends_session_id_and_yields_deltas(self):
         received = {}
+
+        class Credentials:
+            access_token = "token"
+            account_id = "account"
+
+        class FakeAuth:
+            def valid_credentials(self):
+                return Credentials()
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
@@ -37,17 +45,18 @@ class ResponsesClientTest(unittest.TestCase):
         thread.start()
         try:
             endpoint = f"http://127.0.0.1:{server.server_port}/responses"
-            client = ResponsesClient(
-                endpoint, {"Authorization": "Bearer token"}
+            client = Codex(
+                FakeAuth(),
+                {
+                    "endpoint": endpoint,
+                    "model": "test-model",
+                    "originator": "clive",
+                },
+                "system prompt",
+                "ABCDEFGH",
             )
 
-            deltas = list(
-                client.stream_text(
-                    model="test-model",
-                    instructions="system prompt",
-                    prompt="hello?",
-                )
-            )
+            deltas = list(client.stream_response("hello?"))
         finally:
             server.shutdown()
             thread.join()
@@ -69,10 +78,14 @@ class ResponsesClientTest(unittest.TestCase):
                 "stream": True,
             },
         )
-        headers = received["headers"]
-        self.assertIsInstance(headers, dict)
-        assert isinstance(headers, dict)
-        self.assertEqual(headers["Authorization"], "Bearer token")
+        received_headers = received["headers"]
+        self.assertIsInstance(received_headers, dict)
+        assert isinstance(received_headers, dict)
+        headers = {
+            name.lower(): value for name, value in received_headers.items()
+        }
+        self.assertEqual(headers["authorization"], "Bearer token")
+        self.assertEqual(headers["session_id"], "ABCDEFGH")
 
 
 if __name__ == "__main__":

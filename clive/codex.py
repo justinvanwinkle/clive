@@ -1,14 +1,14 @@
 from importlib.metadata import version
-from uuid import uuid4
 
 from clive.openai import ResponsesClient
 
 
 class Codex:
-    def __init__(self, auth, config, system_prompt):
+    def __init__(self, auth, config, system_prompt, session_id):
         self.auth = auth
         self._config = config
         self._system_prompt = system_prompt
+        self._session_id = session_id
 
     def stream_response(self, prompt):
         credentials = self.auth.valid_credentials()
@@ -19,7 +19,7 @@ class Codex:
                 "ChatGPT-Account-ID": credentials.account_id,
                 "OpenAI-Beta": "responses=v1",
                 "originator": self._config["originator"],
-                "session_id": str(uuid4()),
+                "session_id": self._session_id,
                 "User-Agent": f"clive/{version('clive')}",
             },
         )

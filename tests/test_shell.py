@@ -126,7 +126,7 @@ class ConfigTest(unittest.TestCase):
 
             self.assertEqual(config.system_prompt, "Custom prompt.\n")
 
-    def test_session_directory_has_eight_digit_identifier(self):
+    def test_session_directory_has_unambiguous_identifier(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             session_directory = create_session_directory(
                 Path(temporary_directory)
@@ -134,7 +134,8 @@ class ConfigTest(unittest.TestCase):
 
             self.assertTrue(session_directory.is_dir())
             self.assertRegex(
-                session_directory.name, re.compile(r"^\d{8}_session$")
+                session_directory.name,
+                re.compile(r"^[ABCDEFGHJKMNPRSTUVWXYZ]{8}_session$"),
             )
 
 
@@ -145,13 +146,23 @@ class RunShellCommandTest(unittest.TestCase):
             log_path = Path(temporary_directory) / "shell.log"
             with log_path.open("w") as shell_log:
                 with redirect_stdout(terminal_output):
-                    exit_code = run_shell_command(
-                        "printf 'out\\n'; printf 'err\\n' >&2", shell_log
+                    exit_code, output_path = run_shell_command(
+                        "printf 'out\\n'; printf 'err\\n' >&2",
+                        shell_log,
+                        Path(temporary_directory),
                     )
 
             self.assertEqual(exit_code, 0)
             self.assertEqual(terminal_output.getvalue(), "out\nerr\n")
             self.assertEqual(log_path.read_text(), "out\nerr\n")
+            output_files = list(Path(temporary_directory).glob("*_output.log"))
+            self.assertEqual(len(output_files), 1)
+            self.assertRegex(
+                output_files[0].name,
+                re.compile(r"^[ABCDEFGHJKMNPRSTUVWXYZ]{8}_output\.log$"),
+            )
+            self.assertEqual(output_files[0].read_text(), "out\nerr\n")
+            self.assertEqual(output_path, output_files[0])
 
     def test_main_uses_configured_session_root_for_shell_output(self):
         terminal_output = io.StringIO()
@@ -177,9 +188,18 @@ class RunShellCommandTest(unittest.TestCase):
                 (session_directories[0] / "shell.log").read_text(),
                 "session-output",
             )
-            self.assertEqual(
-                (session_directories[0] / "prefix.log").read_bytes(), b""
+            output_files = list(session_directories[0].glob("*_output.log"))
+            self.assertEqual(len(output_files), 1)
+            clive_message = (
+                "<clive>Command output written to "
+                f'<ref type="file" path="{output_files[0]}">'
+                f"{output_files[0]}</ref></clive>"
             )
+            self.assertEqual(
+                (session_directories[0] / "prefix.log").read_text(),
+                clive_message,
+            )
+            self.assertIn(clive_message, terminal_output.getvalue())
             self.assertIn("session-output", terminal_output.getvalue())
             self.assertIn(
                 '[clive]\nversion = "0.1.0"', terminal_output.getvalue()
@@ -247,7 +267,11 @@ class RunShellCommandTest(unittest.TestCase):
             auth = FakeAuth()
 
             def stream_response(self, prompt):
-                return iter(("hello", " world"))
+                return iter((
+                    "<respon",
+                    'se><span color="#A0A0A0">hello',
+                    " world</span></response>",
+                ))
 
         terminal_output = TerminalOutput()
         original_stdin = sys.stdin
@@ -270,7 +294,41 @@ class RunShellCommandTest(unittest.TestCase):
 
         output = terminal_output.getvalue()
         self.assertIn("\x1b[38;2;160;160;160mhello world\x1b[0m", output)
+        self.assertNotIn("<response>", output)
         self.assertNotIn("Clive:", output)
+
+    def test_no_color_displays_model_xml_unchanged(self):
+        class FakeAuth:
+            is_authenticated = True
+
+        class FakeCodex:
+            auth = FakeAuth()
+
+            def stream_response(self, prompt):
+                return iter(("<response>hello &amp; goodbye</response>",))
+
+        terminal_output = io.StringIO()
+        original_stdin = sys.stdin
+        try:
+            sys.stdin = io.StringIO("question\nexit\n")
+            with tempfile.TemporaryDirectory() as temporary_directory:
+                with redirect_stdout(terminal_output):
+                    _run_session(
+                        io.StringIO(),
+                        io.BytesIO(),
+                        FakeCodex(),
+                        Path(temporary_directory),
+                        "test-model",
+                        quiet=True,
+                        color=False,
+                    )
+        finally:
+            sys.stdin = original_stdin
+
+        self.assertIn(
+            "<response>hello &amp; goodbye</response>",
+            terminal_output.getvalue(),
+        )
 
     def test_each_prompt_has_byte_exact_session_history_prefix(self):
         class FakeAuth:
@@ -285,8 +343,8 @@ class RunShellCommandTest(unittest.TestCase):
             def stream_response(self, prompt):
                 self.prompts.append(prompt)
                 if len(self.prompts) == 1:
-                    return iter(("first ", "response\n"))
-                return iter(("second response",))
+                    return iter(("<response>first ", "response\n</response>"))
+                return iter(("<response>second response</response>",))
 
         codex = FakeCodex()
         terminal_output = io.StringIO()
@@ -311,11 +369,24 @@ class RunShellCommandTest(unittest.TestCase):
             sys.stdin = original_stdin
 
         self.assertEqual(
-            codex.prompts, ["caf\u00e9", "caf\u00e9first response\nnext"]
+            codex.prompts,
+            [
+                "<user>caf\u00e9</user>",
+                (
+                    "<user>caf\u00e9</user>"
+                    "<response>first response\n</response>"
+                    "<user>next</user>"
+                ),
+            ],
         )
         self.assertEqual(
             prefix_bytes,
-            "caf\u00e9first response\nnextsecond response".encode(),
+            (
+                "<user>caf\u00e9</user>"
+                "<response>first response\n</response>"
+                "<user>next</user>"
+                "<response>second response</response>"
+            ).encode(),
         )
 
 
