@@ -10,7 +10,11 @@ panels.
 
 ## Supported Environment
 
-- Clive uses Python's standard-library `curses` module.
+- Clive uses ordinary terminal input and output for its base interface.
+- Clive delegates line editing, command history, scrolling, selection, wrapping,
+  and resizing to the terminal and Python's standard-library `readline` support.
+- `curses` may be used for a specific enhancement, but it does not own or redraw
+  the session.
 - Clive supports Linux, macOS, and Windows Subsystem for Linux.
 - Native Windows is not supported.
 - Clive does not use Python async functionality. Future concurrent I/O will use
@@ -18,16 +22,14 @@ panels.
 
 ## Session Behavior
 
-- Running `clive` opens a full-terminal session with an append-only transcript and
-  one prompt on the bottom line.
-- Clive displays no persistent header, sidebar, border, panel, or status bar.
-- Printable input appears at the prompt. Backspace removes the last character.
+- Running `clive` starts a line-oriented read-evaluate-print loop in the current
+  terminal.
+- Clive prints output to the terminal and never redraws previous output.
+- The prompt is `> `. Standard terminal line editing applies at that prompt.
 - Enter submits a non-empty line. Until model integration is specified, ordinary
   input produces `No model is configured.`
 - `help` displays the available commands.
 - `clear` clears the transcript.
 - `exit` exits Clive.
-- Ctrl-C cancels the current input without exiting and records `^C`.
-- Ctrl-D exits only when the current input is empty.
-- Page Up and Page Down move through transcript history.
-- Terminal resize events redraw the session at the new dimensions.
+- Ctrl-C cancels the current input without exiting and prints `^C`.
+- Ctrl-D exits when the terminal reports end-of-file.
