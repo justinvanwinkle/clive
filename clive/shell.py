@@ -168,14 +168,18 @@ def main():
             "w", encoding="utf-8"
         ) as shell_log,
         (session_directory / "prefix.log").open("w+b") as prefix_log,
-        (session_directory / "meta.log").open(
+        (session_directory / "meta.jsonl").open(
             "w", encoding="utf-8"
         ) as meta_log,
+        (session_directory / "conversation.jsonl").open(
+            "w", encoding="utf-8"
+        ) as conversation_log,
     ):
         _run_session(
             shell_log,
             prefix_log,
             meta_log,
+            conversation_log,
             codex,
             session_directory,
             config.codex["model"],
@@ -189,6 +193,7 @@ def _run_session(
     shell_log,
     prefix_log,
     meta_log,
+    conversation_log,
     codex,
     session_directory,
     model,
@@ -197,6 +202,7 @@ def _run_session(
     color,
     verbosity,
 ):
+    conversation = []
     if not quiet:
         _print_header(codex.auth, session_directory, model, color)
     while True:
@@ -233,7 +239,11 @@ def _run_session(
                 command[1:].lstrip(), shell_log, session_directory
             )
             clive_message = _command_output_message(output_path)
-            _append_prefix(prefix_log, clive_message)
+            clive_item = _message_item("developer", clive_message)
+            _append_conversation_item(
+                conversation_log, conversation, clive_item
+            )
+            _append_prefix_fragment(prefix_log, clive_message)
             _display_xml(clive_message, color)
             continue
 
@@ -246,18 +256,26 @@ def _run_session(
             continue
 
         user_message = f"<user>{escape(line)}</user>"
-        prompt = _prompt_with_history(prefix_log, user_message)
+        user_item = _message_item("user", user_message)
         try:
-            response = codex.stream_response(prompt)
+            response = codex.stream_response([*conversation, user_item])
         except NotAuthenticated as error:
             print(_style(str(error), YELLOW, color))
             continue
 
-        _append_prefix(prefix_log, user_message)
-        usage = _stream_response(response, prefix_log, color)
+        _append_conversation_item(conversation_log, conversation, user_item)
+        _append_prefix_fragment(prefix_log, user_message)
+        completed_response = _stream_response(response, prefix_log, color)
+        _append_prefix(prefix_log, "\n")
+        for output_item in completed_response["output"]:
+            replay_item = dict(output_item)
+            replay_item.pop("id", None)
+            _append_conversation_item(
+                conversation_log, conversation, replay_item
+            )
         if verbosity >= 2:
-            meta_log.write(f"{_usage_meta_message(usage)}\n")
-            meta_log.flush()
+            meta_message = _usage_meta_message(completed_response["usage"])
+            _write_jsonl(meta_log, _message_item("developer", meta_message))
 
 
 def _stream_response(response, prefix_log, color):
@@ -271,16 +289,28 @@ def _stream_response(response, prefix_log, color):
             terminal_filter.feed(delta)
 
 
-def _prompt_with_history(prefix_log, line):
-    prefix_log.seek(0)
-    prefix = prefix_log.read()
-    return (prefix + line.encode("utf-8")).decode("utf-8")
-
-
 def _append_prefix(prefix_log, text):
     prefix_log.seek(0, os.SEEK_END)
     prefix_log.write(text.encode("utf-8"))
     prefix_log.flush()
+
+
+def _append_prefix_fragment(prefix_log, fragment):
+    _append_prefix(prefix_log, f"{fragment}\n")
+
+
+def _message_item(role, text):
+    return {"role": role, "content": [{"type": "input_text", "text": text}]}
+
+
+def _append_conversation_item(conversation_log, conversation, item):
+    conversation.append(item)
+    _write_jsonl(conversation_log, item)
+
+
+def _write_jsonl(log, value):
+    log.write(f"{json.dumps(value, separators=(',', ':'))}\n")
+    log.flush()
 
 
 def _display_xml(fragment, color):
@@ -310,8 +340,23 @@ def _render_meta_fragments(fragments):
         _display_xml(fragment, color=True)
 
 
+def _render_jsonl_records(records):
+    for record in records:
+        item = json.loads(record)
+        for content in item.get("content", ()):
+            text = content.get("text")
+            if isinstance(text, str) and text.lstrip().startswith((
+                "<clive",
+                "<developer",
+                "<response",
+                "<user",
+            )):
+                _display_xml(text, color=True)
+
+
 def _tail_meta_log(meta_path):
     pending = ""
+    is_jsonl = meta_path.suffix == ".jsonl"
     with meta_path.open(encoding="utf-8") as meta_log:
         while True:
             chunk = meta_log.read()
@@ -321,7 +366,10 @@ def _tail_meta_log(meta_path):
             pending += chunk
             while "\n" in pending:
                 fragment, pending = pending.split("\n", maxsplit=1)
-                _render_meta_fragments((f"{fragment}\n",))
+                if is_jsonl:
+                    _render_jsonl_records((fragment,))
+                else:
+                    _render_meta_fragments((f"{fragment}\n",))
 
 
 def _truecolor(value):

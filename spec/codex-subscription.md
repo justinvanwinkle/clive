@@ -45,19 +45,26 @@ Status: IMPLEMENTED
 - Every request also sends that same stable session ID as `prompt_cache_key` to
   improve routing to matching GPT-5.6 prompt-cache entries.
 - Requests do not ask the server to store responses.
+- Requests send the system prompt in the top-level `instructions` field.
+- Requests ask the model to produce automatic reasoning summaries.
 - Clive prints response text deltas as they arrive and prints a newline when
   the response completes.
 - Clive reads token and prompt-cache usage from the final `response.completed`
   event so verbose sessions can record it separately from conversation history.
-- Before each request, Clive prefixes a legal XML `<user>` fragment containing
-  the new input with the exact contents of the session's `prefix.log`. The
-  resulting input starts byte-for-byte with all preceding conversation
-  fragments.
-- `prefix.log` contains the UTF-8 XML-fragment stream without normalization or
-  terminal color escapes. Clive appends the `<user>` fragment before requesting
-  a response and appends each model XML delta as received. It also appends XML
-  `<clive>` context messages. Shell command text and output and fixed provider
-  instructions are not part of the conversation log.
+- `conversation.jsonl` stores one complete Responses API item per line. Clive
+  appends each user and Clive message, then every item from `response.output`.
+  Clive omits each output item's top-level `id`, as required for stateless Codex
+  replay, and preserves every other field, including `call_id`, encrypted
+  reasoning, status, and assistant phase data.
+- Requests include encrypted reasoning content so stateless replay can preserve
+  every model output item required by later turns.
+- Every request sends the complete ordered item sequence from
+  `conversation.jsonl` plus the new user item. Existing items are never edited,
+  merged, split, normalized, or reordered, so prior user-message cache
+  breakpoints remain structurally identical.
+- `prefix.log` separately records the human-readable XML stream without terminal
+  color escapes and places a newline after every complete user, response, or
+  Clive fragment.
 - If no credentials exist, ordinary input tells the user to run `login` and
   makes no API request.
 - HTTP failures and malformed event streams fail visibly; Clive does not

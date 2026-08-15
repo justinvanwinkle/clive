@@ -29,15 +29,34 @@ def responses_server():
             received["headers"] = dict(self.headers)
             compressed_body = self.rfile.read(length)
             received["payload"] = json.loads(zstd.decompress(compressed_body))
+            completed = {
+                "type": "response.completed",
+                "response": {
+                    "id": "resp_test",
+                    "output": [],
+                    "usage": {
+                        "input_tokens": 2600,
+                        "output_tokens": 180,
+                        "input_tokens_details": {
+                            "cached_tokens": 2000,
+                            "cache_write_tokens": 400,
+                        },
+                    },
+                },
+            }
             body = (
                 b'data: {"type":"response.output_text.delta",'
                 b'"delta":"hello"}\n\n'
                 b'data: {"type":"response.output_text.delta",'
                 b'"delta":" world"}\n\n'
-                b'data: {"type":"response.completed","response":{"usage":'
-                b'{"input_tokens":2600,"output_tokens":180,'
-                b'"input_tokens_details":{"cached_tokens":2000,'
-                b'"cache_write_tokens":400}}}}\n\n'
+                b'data: {"type":"response.output_item.done","item":'
+                b'{"type":"reasoning","encrypted_content":"encrypted",'
+                b'"summary":[]}}\n\n'
+                b'data: {"type":"response.output_item.done","item":'
+                b'{"type":"message","role":"assistant","phase":"final",'
+                b'"content":[{"type":"output_text",'
+                b'"text":"<response>hello world</response>"}]}}\n\n'
+                + f"data: {json.dumps(completed)}\n\n".encode()
             )
             body = zstd.compress(body, level=4)
             self.send_response(200)
@@ -75,18 +94,21 @@ def test_stream_response_sends_session_id_and_yields_deltas(responses_server):
         "system prompt",
         "ABCDEFGH",
     )
+    conversation = [
+        {"role": "user", "content": [{"type": "input_text", "text": "hello?"}]}
+    ]
 
-    stream = client.stream_response("hello?")
+    stream = client.stream_response(conversation)
     deltas = []
     while True:
         try:
             deltas.append(next(stream))
         except StopIteration as completed:
-            usage = completed.value
+            response = completed.value
             break
 
     assert deltas == ["hello", " world"]
-    assert usage == {
+    assert response["usage"] == {
         "input_tokens": 2600,
         "output_tokens": 180,
         "input_tokens_details": {
@@ -94,17 +116,27 @@ def test_stream_response_sends_session_id_and_yields_deltas(responses_server):
             "cache_write_tokens": 400,
         },
     }
+    assert response["output"] == [
+        {"type": "reasoning", "encrypted_content": "encrypted", "summary": []},
+        {
+            "type": "message",
+            "role": "assistant",
+            "phase": "final",
+            "content": [
+                {
+                    "type": "output_text",
+                    "text": "<response>hello world</response>",
+                }
+            ],
+        },
+    ]
     assert received["payload"] == {
         "model": "test-model",
+        "include": ["reasoning.encrypted_content"],
         "instructions": "system prompt",
         "prompt_cache_key": "ABCDEFGH",
-        "reasoning": {"effort": "medium"},
-        "input": [
-            {
-                "role": "user",
-                "content": [{"type": "input_text", "text": "hello?"}],
-            }
-        ],
+        "reasoning": {"effort": "medium", "summary": "auto"},
+        "input": conversation,
         "store": False,
         "stream": True,
     }

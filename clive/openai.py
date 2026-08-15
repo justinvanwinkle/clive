@@ -8,25 +8,28 @@ class ResponsesClient:
         self._headers = dict(headers)
 
     def stream_text(
-        self, *, model, instructions, prompt, prompt_cache_key, reasoning_effort
+        self,
+        *,
+        model,
+        input_items,
+        instructions,
+        prompt_cache_key,
+        reasoning_effort,
     ):
         payload = {
             "model": model,
+            "include": ["reasoning.encrypted_content"],
             "instructions": instructions,
             "prompt_cache_key": prompt_cache_key,
-            "reasoning": {"effort": reasoning_effort},
-            "input": [
-                {
-                    "role": "user",
-                    "content": [{"type": "input_text", "text": prompt}],
-                }
-            ],
+            "reasoning": {"effort": reasoning_effort, "summary": "auto"},
+            "input": input_items,
             "store": False,
             "stream": True,
         }
         with open_json_stream(
             self._endpoint, payload=payload, headers=self._headers
         ) as response:
+            output_items = []
             for event in iter_server_sent_events(response):
                 event_type = event["type"]
                 if event_type == "response.output_text.delta":
@@ -38,7 +41,18 @@ class ResponsesClient:
                 elif event_type == "response.failed":
                     message = f"response failed: {event['response']['error']}"
                     raise RuntimeError(message)
+                elif event_type == "response.output_item.done":
+                    output_items.append(event["item"])
                 elif event_type == "response.completed":
-                    return event["response"]["usage"]
+                    completed = event["response"]
+                    completed_output = completed["output"]
+                    if completed_output and output_items != completed_output:
+                        message = (
+                            "completed response output does not match stream"
+                        )
+                        raise RuntimeError(message)
+                    if not completed_output:
+                        completed = {**completed, "output": output_items}
+                    return completed
         message = "response stream ended before completion"
         raise RuntimeError(message)

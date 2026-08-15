@@ -10,7 +10,7 @@ class Codex:
         self._system_prompt = system_prompt
         self._session_id = session_id
 
-    def stream_response(self, prompt):
+    def stream_response(self, input_items):
         credentials = self.auth.valid_credentials()
         client = ResponsesClient(
             self._config["endpoint"],
@@ -25,8 +25,8 @@ class Codex:
         )
         return client.stream_text(
             model=self._config["model"],
+            input_items=input_items,
             instructions=self._system_prompt,
-            prompt=prompt,
             prompt_cache_key=self._session_id,
             reasoning_effort=self._config["reasoning_effort"],
         )

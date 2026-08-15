@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import re
 import sys
@@ -9,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from clive.shell import _render_jsonl_records
 from clive.shell import _render_meta_fragments
 from clive.shell import _run_session
 from clive.shell import create_session_directory
@@ -33,16 +35,29 @@ class FakeCodex:
 
     def __init__(self, *responses, usage=None):
         self._responses = iter(responses)
-        self.prompts = []
+        self.inputs = []
         self._usage = usage
 
-    def stream_response(self, prompt):
-        self.prompts.append(prompt)
+    def stream_response(self, input_items):
+        self.inputs.append(json.loads(json.dumps(input_items)))
         deltas = next(self._responses)
 
         def stream():
             yield from deltas
-            return self._usage
+            return {
+                "output": [
+                    {
+                        "id": f"msg_{len(self.inputs)}",
+                        "type": "message",
+                        "role": "assistant",
+                        "phase": "final",
+                        "content": [
+                            {"type": "output_text", "text": "".join(deltas)}
+                        ],
+                    }
+                ],
+                "usage": self._usage,
+            }
 
         return stream()
 
@@ -52,6 +67,7 @@ def session_runner(monkeypatch, tmp_path):
     def run(terminal_input, codex, *, color, verbosity=0):
         terminal_output = TerminalOutput() if color else io.StringIO()
         meta_log = io.StringIO()
+        conversation_log = io.StringIO()
         monkeypatch.setattr(sys, "stdin", io.StringIO(terminal_input))
         prefix_path = tmp_path / "prefix.log"
         with prefix_path.open("w+b") as prefix_log:
@@ -60,6 +76,7 @@ def session_runner(monkeypatch, tmp_path):
                     io.StringIO(),
                     prefix_log,
                     meta_log,
+                    conversation_log,
                     codex,
                     tmp_path,
                     "test-model",
@@ -71,6 +88,7 @@ def session_runner(monkeypatch, tmp_path):
             terminal_output.getvalue(),
             prefix_path.read_bytes(),
             meta_log.getvalue(),
+            conversation_log.getvalue(),
         )
 
     return run
@@ -225,7 +243,15 @@ def test_main_uses_configured_session_root_for_shell_output(
         f'<ref type="file" path="{output_files[0]}">'
         f"{output_files[0]}</ref></clive>"
     )
-    assert (session_directory / "prefix.log").read_text() == clive_message
+    prefix = (session_directory / "prefix.log").read_text()
+    assert prefix == f"{clive_message}\n"
+    conversation = [
+        json.loads(line)
+        for line in (session_directory / "conversation.jsonl")
+        .read_text()
+        .splitlines()
+    ]
+    assert conversation[-1]["content"][0]["text"] == clive_message
     assert clive_message in terminal_output
     assert "session-output" in terminal_output
     assert '[clive]\nversion = "0.1.0"' in terminal_output
@@ -273,7 +299,7 @@ def test_model_output_is_colorized_without_a_label(session_runner):
         " world</span></response>",
     ))
 
-    output, _, _ = session_runner("question\nexit\n", codex, color=True)
+    output, _, _, _ = session_runner("question\nexit\n", codex, color=True)
 
     assert "\x1b[38;2;160;160;160mhello world\x1b[0m" in output
     assert "<response>" not in output
@@ -284,7 +310,7 @@ def test_no_color_displays_model_xml_unchanged(session_runner):
     response = "<response>hello &amp; goodbye</response>"
     codex = FakeCodex((response,))
 
-    output, _, _ = session_runner("question\nexit\n", codex, color=False)
+    output, _, _, _ = session_runner("question\nexit\n", codex, color=False)
 
     assert response in output
 
@@ -295,27 +321,47 @@ def test_each_prompt_has_byte_exact_session_history_prefix(session_runner):
         ("<response>second response</response>",),
     )
 
-    _, prefix_bytes, _ = session_runner(
+    _, prefix_bytes, _, conversation_jsonl = session_runner(
         "caf\u00e9\nnext\nexit\n", codex, color=False
     )
 
-    assert codex.prompts == [
-        "<user>caf\u00e9</user>",
-        (
-            "<user>caf\u00e9</user>"
-            "<response>first response\n</response>"
-            "<user>next</user>"
-        ),
+    first_user = {
+        "role": "user",
+        "content": [{"type": "input_text", "text": "<user>caf\u00e9</user>"}],
+    }
+    first_response = {
+        "type": "message",
+        "role": "assistant",
+        "phase": "final",
+        "content": [
+            {
+                "type": "output_text",
+                "text": "<response>first response\n</response>",
+            }
+        ],
+    }
+    second_user = {
+        "role": "user",
+        "content": [{"type": "input_text", "text": "<user>next</user>"}],
+    }
+    assert codex.inputs == [
+        [first_user],
+        [first_user, first_response, second_user],
     ]
     assert (
         prefix_bytes
         == (
-            "<user>caf\u00e9</user>"
-            "<response>first response\n</response>"
-            "<user>next</user>"
-            "<response>second response</response>"
+            "<user>caf\u00e9</user>\n"
+            "<response>first response\n</response>\n"
+            "<user>next</user>\n"
+            "<response>second response</response>\n"
         ).encode()
     )
+    conversation = [
+        json.loads(line) for line in conversation_jsonl.splitlines()
+    ]
+    assert conversation[:3] == [first_user, first_response, second_user]
+    assert all("id" not in item for item in conversation)
 
 
 def test_double_verbose_writes_only_raw_usage_xml_to_meta_log(session_runner):
@@ -329,7 +375,7 @@ def test_double_verbose_writes_only_raw_usage_xml_to_meta_log(session_runner):
     }
     codex = FakeCodex(("<response>answer</response>",), usage=usage)
 
-    output, prefix_bytes, meta = session_runner(
+    output, prefix_bytes, meta, _ = session_runner(
         "question\nexit\n", codex, color=False, verbosity=2
     )
 
@@ -338,7 +384,9 @@ def test_double_verbose_writes_only_raw_usage_xml_to_meta_log(session_runner):
         "input 2600; cached 2000 (76.9%); cache write 400; output 180"
         "</span></clive>\n"
     )
-    assert meta == expected
+    meta_item = json.loads(meta)
+    assert meta_item["role"] == "developer"
+    assert meta_item["content"][0]["text"] == expected.rstrip("\n")
     assert expected not in output
     assert b'meta="true"' not in prefix_bytes
 
@@ -349,6 +397,22 @@ def test_meta_fragments_translate_to_colored_terminal_text(capsys):
     )
 
     _render_meta_fragments((fragment,))
+
+    output = capsys.readouterr().out
+    assert "\x1b[38;2;255;105;180mcache hit\x1b[" in output
+    assert "<clive" not in output
+
+
+def test_jsonl_messages_translate_to_colored_terminal_text(capsys):
+    fragment = (
+        '<clive meta="true"><span color="#FF69B4">cache hit</span></clive>'
+    )
+    record = json.dumps({
+        "role": "developer",
+        "content": [{"type": "input_text", "text": fragment}],
+    })
+
+    _render_jsonl_records((record,))
 
     output = capsys.readouterr().out
     assert "\x1b[38;2;255;105;180mcache hit\x1b[" in output

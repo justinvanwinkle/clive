@@ -27,11 +27,12 @@ panels.
 - Unless `-q` or `--quiet` is passed, startup prints the Clive version, current
   provider and model, authentication status, and session directory as a valid
   `[clive]` TOML table.
-- `-vv` records response-usage metadata as raw XML fragments in `meta.log`
-  inside the session directory. Metadata is never written to terminal output or
-  `prefix.log`.
-- `clive tail FILE` translates FILE's existing XML fragments to ANSI-colored
-  terminal text and follows appended fragments until interrupted.
+- `-vv` records response-usage metadata as JSON message items containing XML in
+  `meta.jsonl` inside the session directory. Metadata is never written to
+  terminal output, `conversation.jsonl`, or `prefix.log`.
+- `clive tail FILE` translates FILE's existing raw XML fragments or JSONL
+  message items to ANSI-colored terminal text and follows appended records until
+  interrupted.
 - Terminal output uses ANSI color when standard output is a terminal,
   `[display].color` is true, and `NO_COLOR` is unset. Redirected output contains
   no color escapes.
@@ -59,16 +60,18 @@ panels.
   `{8-character-id}_session` under the session root.
 - Random IDs use only the uppercase alphabet `ABCDEFGHJKMNPRSTUVWXYZ`, which
   excludes ambiguous letters and all digits.
-- Each session directory contains `prefix.log`, the byte-exact conversation
-  prefix sent with every later interaction in that session.
+- Each session directory contains `conversation.jsonl`, the canonical
+  append-only sequence of Responses API input items sent on later interactions.
+- Each session directory also contains `prefix.log`, a human-readable XML
+  projection with a newline after every complete interaction fragment.
 - `!COMMAND` runs `COMMAND` through the system shell. Its standard output and
   standard error are merged in emitted order, displayed in the terminal, and
   appended to `shell.log` in the session directory.
 - Each `!COMMAND` also receives a random output ID and writes the same merged
   output to `{output-id}_output.log` in the session directory.
 - After the command exits, Clive emits an XML `<clive>` message containing a
-  file `<ref>`, naming the output file. It appends that exact fragment to
-  `prefix.log` for later model interactions.
+  file `<ref>`, naming the output file. It appends the fragment to `prefix.log`
+  and a corresponding developer message to `conversation.jsonl`.
 - Clive prints output to the terminal and never redraws previous output.
 - The prompt is `> `. Standard terminal line editing applies at that prompt.
 - Enter submits a non-empty line. Until model integration is specified, ordinary
