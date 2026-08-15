@@ -1,4 +1,5 @@
 import io
+import os
 import re
 import tempfile
 import unittest
@@ -39,6 +40,17 @@ class ExecuteLineTest(unittest.TestCase):
 
 
 class ConfigTest(unittest.TestCase):
+    def test_missing_config_uses_xdg_runtime_or_system_temporary_directory(
+        self,
+    ) -> None:
+        expected_root = Path(
+            os.environ.get("XDG_RUNTIME_DIR", tempfile.gettempdir())
+        )
+
+        config = load_config(None)
+
+        self.assertEqual(config.session_root, expected_root)
+
     def test_relative_session_root_is_relative_to_config_file(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             config_path = Path(temporary_directory) / "config" / "clive.toml"
@@ -92,12 +104,12 @@ class RunShellCommandTest(unittest.TestCase):
             with log_path.open("w") as shell_log:
                 with redirect_stdout(terminal_output):
                     exit_code = run_shell_command(
-                        "printf 'hello\\n'", shell_log
+                        "printf 'out\\n'; printf 'err\\n' >&2", shell_log
                     )
 
             self.assertEqual(exit_code, 0)
-            self.assertEqual(terminal_output.getvalue(), "hello\n")
-            self.assertEqual(log_path.read_text(), "hello\n")
+            self.assertEqual(terminal_output.getvalue(), "out\nerr\n")
+            self.assertEqual(log_path.read_text(), "out\nerr\n")
 
 
 if __name__ == "__main__":

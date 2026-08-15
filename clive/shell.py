@@ -5,9 +5,7 @@ import subprocess
 import tempfile
 import tomllib
 import webbrowser
-from dataclasses import dataclass
 from pathlib import Path
-from typing import TextIO
 
 from clive.codex import Codex
 from clive.codex_auth import CodexAuth
@@ -27,9 +25,9 @@ HELP = (
 )
 
 
-@dataclass(frozen=True)
 class Config:
-    session_root: Path
+    def __init__(self, session_root):
+        self.session_root = session_root
 
 
 def main() -> None:
@@ -49,7 +47,7 @@ def main() -> None:
         _run_session(shell_log)
 
 
-def _run_session(shell_log: TextIO) -> None:
+def _run_session(shell_log):
     codex = Codex(CodexAuth(CredentialStore.default()))
     print("Clive. Type 'help' for commands.")
     while True:
@@ -100,7 +98,7 @@ def _run_session(shell_log: TextIO) -> None:
             print(error)
 
 
-def load_config(config_path: Path | None) -> Config:
+def load_config(config_path):
     if config_path is None:
         return Config(_default_session_root())
 
@@ -111,16 +109,13 @@ def load_config(config_path: Path | None) -> Config:
     session_root_value = document.get("session_root")
     if session_root_value is None:
         return Config(_default_session_root())
-    if not isinstance(session_root_value, str):
-        raise TypeError("session_root must be a string")
-
     session_root = Path(session_root_value).expanduser()
     if not session_root.is_absolute():
         session_root = (resolved_config_path.parent / session_root).resolve()
     return Config(session_root)
 
 
-def create_session_directory(session_root: Path) -> Path:
+def create_session_directory(session_root):
     session_root.mkdir(parents=True, exist_ok=True)
     while True:
         session_id = secrets.randbelow(100_000_000)
@@ -132,7 +127,7 @@ def create_session_directory(session_root: Path) -> Path:
         return session_directory
 
 
-def run_shell_command(command: str, shell_log: TextIO) -> int:
+def run_shell_command(command, shell_log):
     with subprocess.Popen(
         command,
         shell=True,
@@ -148,7 +143,7 @@ def run_shell_command(command: str, shell_log: TextIO) -> int:
         return process.wait()
 
 
-def _default_session_root() -> Path:
+def _default_session_root():
     xdg_runtime_directory = os.environ.get("XDG_RUNTIME_DIR")
     if xdg_runtime_directory is not None:
         return Path(xdg_runtime_directory)
