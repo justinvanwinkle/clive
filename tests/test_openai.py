@@ -1,5 +1,6 @@
 import json
 import threading
+from compression import zstd
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
 
@@ -26,7 +27,8 @@ def responses_server():
         def do_POST(self):
             length = int(self.headers["Content-Length"])
             received["headers"] = dict(self.headers)
-            received["payload"] = json.loads(self.rfile.read(length))
+            compressed_body = self.rfile.read(length)
+            received["payload"] = json.loads(zstd.decompress(compressed_body))
             body = (
                 b'data: {"type":"response.output_text.delta",'
                 b'"delta":"hello"}\n\n'
@@ -37,8 +39,10 @@ def responses_server():
                 b'"input_tokens_details":{"cached_tokens":2000,'
                 b'"cache_write_tokens":400}}}}\n\n'
             )
+            body = zstd.compress(body, level=4)
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Encoding", "zstd")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -108,4 +112,6 @@ def test_stream_response_sends_session_id_and_yields_deltas(responses_server):
     assert isinstance(received_headers, dict)
     headers = {name.lower(): value for name, value in received_headers.items()}
     assert headers["authorization"] == "Bearer token"
+    assert headers["accept-encoding"] == "zstd"
+    assert headers["content-encoding"] == "zstd"
     assert headers["session_id"] == "ABCDEFGH"

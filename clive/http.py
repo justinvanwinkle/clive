@@ -1,4 +1,6 @@
 import json
+from compression import zstd
+from contextlib import contextmanager
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request
@@ -14,16 +16,18 @@ class HttpError(RuntimeError):
 
 def request_json(url, *, body, headers, timeout=30):
     _validate_http_url(url)
+    request_headers = {"Accept-Encoding": "zstd", **headers}
     request = Request(  # noqa: S310 -- URL validated above.
-        url, data=body, headers=dict(headers), method="POST"
+        url, data=body, headers=request_headers, method="POST"
     )
     try:
         with urlopen(  # noqa: S310 -- URL validated above.
             request, timeout=timeout
         ) as response:
-            value = json.load(response)
+            with _decoded_response(response) as decoded_response:
+                value = json.load(decoded_response)
     except HTTPError as error:
-        error_body = error.read().decode("utf-8", errors="replace")
+        error_body = _read_error_body(error)
         raise HttpError(error.code, error_body) from error
 
     if not isinstance(value, dict):
@@ -32,18 +36,52 @@ def request_json(url, *, body, headers, timeout=30):
     return value
 
 
+@contextmanager
 def open_json_stream(url, *, payload, headers, timeout=300):
-    body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-    request_headers = {"Content-Type": "application/json", **headers}
+    json_body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    body = zstd.compress(json_body, level=4)
+    request_headers = {
+        "Accept-Encoding": "zstd",
+        "Content-Encoding": "zstd",
+        "Content-Type": "application/json",
+        **headers,
+    }
     _validate_http_url(url)
     request = Request(  # noqa: S310 -- URL validated above.
         url, data=body, headers=request_headers, method="POST"
     )
     try:
-        return urlopen(request, timeout=timeout)  # noqa: S310 -- URL validated above.
+        response = urlopen(  # noqa: S310 -- URL validated above.
+            request, timeout=timeout
+        )
     except HTTPError as error:
-        body = error.read().decode("utf-8", errors="replace")
-        raise HttpError(error.code, body) from error
+        error_body = _read_error_body(error)
+        raise HttpError(error.code, error_body) from error
+    try:
+        with _decoded_response(response) as decoded_response:
+            yield decoded_response
+    finally:
+        response.close()
+
+
+@contextmanager
+def _decoded_response(response):
+    content_encoding = response.headers.get("Content-Encoding", "identity")
+    if content_encoding == "identity":
+        yield response
+        return
+    if content_encoding == "zstd":
+        with zstd.ZstdFile(response) as decoded_response:
+            yield decoded_response
+        return
+    message = f"unsupported response content encoding {content_encoding!r}"
+    raise ValueError(message)
+
+
+def _read_error_body(error):
+    with error:
+        with _decoded_response(error) as decoded_response:
+            return decoded_response.read().decode("utf-8", errors="replace")
 
 
 def iter_server_sent_events(lines):

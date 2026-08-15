@@ -30,6 +30,12 @@ Status: IMPLEMENTED
 
 - Clive implements HTTP and server-sent event handling with Python's standard
   library. Core API functionality has no third-party runtime dependencies.
+- Clive compresses Codex JSON request bodies with zstd level 4, advertises
+  `Accept-Encoding: zstd`, and decompresses zstd response streams before SSE
+  parsing.
+- OAuth form requests remain identity-encoded because OpenAI's token endpoint
+  rejects zstd request bodies. Clive advertises and decodes zstd OAuth
+  responses.
 - Clive sends ordinary shell input to the OpenAI Responses-compatible Codex
   endpoint using the `gpt-5.6-sol` model with medium reasoning effort.
 - Requests use the OAuth bearer token and ChatGPT account ID and identify their

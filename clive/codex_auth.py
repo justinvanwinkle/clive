@@ -257,7 +257,7 @@ def _extract_account_id(token):
     try:
         payload = parts[1] + "=" * (-len(parts[1]) % 4)
         claims = json.loads(base64.urlsafe_b64decode(payload).decode("utf-8"))
-    except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
+    except ValueError, UnicodeDecodeError, json.JSONDecodeError:
         return None
     if not isinstance(claims, dict):
         return None

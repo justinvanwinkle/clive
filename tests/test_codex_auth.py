@@ -3,6 +3,7 @@ import json
 import re
 import stat
 import threading
+from compression import zstd
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
@@ -51,8 +52,10 @@ def token_server():
 
         def _json(self, value):
             body = json.dumps(value).encode()
+            body = zstd.compress(body, level=4)
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Encoding", "zstd")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
