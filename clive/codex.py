@@ -1,8 +1,6 @@
-from collections.abc import Iterator
 from importlib.metadata import version
 from uuid import uuid4
 
-from clive.codex_auth import CodexAuth
 from clive.openai import ResponsesClient
 
 CODEX_RESPONSES_ENDPOINT = "https://chatgpt.com/backend-api/codex/responses"
@@ -10,13 +8,11 @@ DEFAULT_MODEL = "gpt-5.4"
 
 
 class Codex:
-    def __init__(
-        self, auth: CodexAuth, *, endpoint: str = CODEX_RESPONSES_ENDPOINT
-    ) -> None:
+    def __init__(self, auth, *, endpoint=CODEX_RESPONSES_ENDPOINT):
         self.auth = auth
         self._endpoint = endpoint
 
-    def stream_response(self, prompt: str) -> Iterator[str]:
+    def stream_response(self, prompt):
         credentials = self.auth.valid_credentials()
         client = ResponsesClient(
             self._endpoint,

@@ -30,7 +30,7 @@ class Config:
         self.session_root = session_root
 
 
-def main() -> None:
+def main():
     import argparse
 
     parser = argparse.ArgumentParser()
@@ -128,7 +128,8 @@ def create_session_directory(session_root):
 
 
 def run_shell_command(command, shell_log):
-    with subprocess.Popen(
+    # A `!` command explicitly requests system-shell parsing.
+    with subprocess.Popen(  # noqa: S602
         command,
         shell=True,
         stdout=subprocess.PIPE,
@@ -150,7 +151,7 @@ def _default_session_root():
     return Path(tempfile.gettempdir())
 
 
-def execute_line(line: str) -> tuple[bool, tuple[str, ...]]:
+def execute_line(line):
     command = line.strip()
     if not command:
         return True, ()
@@ -163,7 +164,7 @@ def execute_line(line: str) -> tuple[bool, tuple[str, ...]]:
     return True, ()
 
 
-def _login(auth: CodexAuth) -> None:
+def _login(auth):
     device = auth.begin_device_authorization()
     print(f"Open {DEVICE_VERIFICATION_URL}")
     print(f"Enter code: {device.user_code}")

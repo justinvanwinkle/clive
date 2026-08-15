@@ -3,9 +3,8 @@ import json
 import os
 import secrets
 import time
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
 from urllib.parse import urlencode
 
 from clive.http import HttpError
@@ -16,19 +15,23 @@ CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 DEVICE_VERIFICATION_URL = f"{ISSUER}/codex/device"
 
 
-@dataclass(frozen=True)
-class Credentials:
-    access_token: str
-    refresh_token: str
-    account_id: str
-    expires_at: float
+class Credentials(SimpleNamespace):
+    def __init__(self, access_token, refresh_token, account_id, expires_at):
+        super().__init__(
+            access_token=access_token,
+            refresh_token=refresh_token,
+            account_id=account_id,
+            expires_at=expires_at,
+        )
 
 
-@dataclass(frozen=True)
-class DeviceAuthorization:
-    device_auth_id: str
-    user_code: str
-    interval_seconds: int
+class DeviceAuthorization(SimpleNamespace):
+    def __init__(self, device_auth_id, user_code, interval_seconds):
+        super().__init__(
+            device_auth_id=device_auth_id,
+            user_code=user_code,
+            interval_seconds=interval_seconds,
+        )
 
 
 class NotAuthenticated(RuntimeError):
@@ -36,18 +39,18 @@ class NotAuthenticated(RuntimeError):
 
 
 class CredentialStore:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path):
         self._path = path
 
     @classmethod
-    def default(cls) -> "CredentialStore":
+    def default(cls):
         data_home = os.environ.get("XDG_DATA_HOME")
         root = (
             Path(data_home) if data_home else Path.home() / ".local" / "share"
         )
         return cls(root / "clive" / "auth.json")
 
-    def load(self) -> Credentials | None:
+    def load(self):
         if not self._path.exists():
             return None
         value = json.loads(self._path.read_text(encoding="utf-8"))
@@ -61,7 +64,7 @@ class CredentialStore:
             expires_at=_required_number(value, "expires_at"),
         )
 
-    def save(self, credentials: Credentials) -> None:
+    def save(self, credentials):
         self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(self._path.parent, 0o700)
         temporary_path = self._path.with_name(
@@ -88,27 +91,21 @@ class CredentialStore:
         finally:
             temporary_path.unlink(missing_ok=True)
 
-    def delete(self) -> None:
+    def delete(self):
         self._path.unlink(missing_ok=True)
 
 
 class CodexAuth:
-    def __init__(
-        self,
-        store: CredentialStore,
-        *,
-        issuer: str = ISSUER,
-        client_id: str = CLIENT_ID,
-    ) -> None:
+    def __init__(self, store, *, issuer=ISSUER, client_id=CLIENT_ID):
         self._store = store
         self._issuer = issuer
         self._client_id = client_id
 
     @property
-    def is_authenticated(self) -> bool:
+    def is_authenticated(self):
         return self._store.load() is not None
 
-    def begin_device_authorization(self) -> DeviceAuthorization:
+    def begin_device_authorization(self):
         payload = json.dumps({"client_id": self._client_id}).encode("utf-8")
         response = request_json(
             f"{self._issuer}/api/accounts/deviceauth/usercode",
@@ -122,9 +119,7 @@ class CodexAuth:
             interval_seconds=max(interval, 1),
         )
 
-    def complete_device_authorization(
-        self, device: DeviceAuthorization
-    ) -> Credentials:
+    def complete_device_authorization(self, device):
         deadline = time.monotonic() + 15 * 60
         while time.monotonic() < deadline:
             try:
@@ -147,7 +142,7 @@ class CodexAuth:
         message = "Codex login timed out"
         raise TimeoutError(message)
 
-    def valid_credentials(self) -> Credentials:
+    def valid_credentials(self):
         credentials = self._store.load()
         if credentials is None:
             message = "Not signed in. Run 'login'."
@@ -159,12 +154,10 @@ class CodexAuth:
         self._store.save(refreshed)
         return refreshed
 
-    def logout(self) -> None:
+    def logout(self):
         self._store.delete()
 
-    def _poll_device_authorization(
-        self, device: DeviceAuthorization
-    ) -> dict[str, Any]:
+    def _poll_device_authorization(self, device):
         payload = json.dumps({
             "device_auth_id": device.device_auth_id,
             "user_code": device.user_code,
@@ -176,8 +169,8 @@ class CodexAuth:
         )
 
     def _exchange_authorization_code(
-        self, *, authorization_code: str, code_verifier: str
-    ) -> Credentials:
+        self, *, authorization_code, code_verifier
+    ):
         response = self._request_token({
             "grant_type": "authorization_code",
             "code": authorization_code,
@@ -187,7 +180,7 @@ class CodexAuth:
         })
         return _credentials_from_token_response(response)
 
-    def _refresh(self, credentials: Credentials) -> Credentials:
+    def _refresh(self, credentials):
         response = self._request_token({
             "grant_type": "refresh_token",
             "refresh_token": credentials.refresh_token,
@@ -197,7 +190,7 @@ class CodexAuth:
             response, fallback_account_id=credentials.account_id
         )
 
-    def _request_token(self, fields: dict[str, str]) -> dict[str, Any]:
+    def _request_token(self, fields):
         return request_json(
             f"{self._issuer}/oauth/token",
             body=urlencode(fields).encode("ascii"),
@@ -205,9 +198,7 @@ class CodexAuth:
         )
 
 
-def _credentials_from_token_response(
-    response: dict[str, Any], *, fallback_account_id: str | None = None
-) -> Credentials:
+def _credentials_from_token_response(response, *, fallback_account_id=None):
     access_token = _required_string(response, "access_token")
     account_id = _extract_account_id(response.get("id_token"))
     if account_id is None:
@@ -225,7 +216,7 @@ def _credentials_from_token_response(
     )
 
 
-def _extract_account_id(token: object) -> str | None:
+def _extract_account_id(token):
     if not isinstance(token, str):
         return None
     parts = token.split(".")
@@ -257,7 +248,7 @@ def _extract_account_id(token: object) -> str | None:
     return None
 
 
-def _required_string(value: dict[str, Any], key: str) -> str:
+def _required_string(value, key):
     item = value[key]
     if not isinstance(item, str):
         message = f"{key} must be a string"
@@ -265,7 +256,7 @@ def _required_string(value: dict[str, Any], key: str) -> str:
     return item
 
 
-def _required_number(value: dict[str, Any], key: str) -> float:
+def _required_number(value, key):
     item = value[key]
     if isinstance(item, bool) or not isinstance(item, int | float):
         message = f"{key} must be a number"

@@ -1,6 +1,7 @@
 import io
 import os
 import re
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -10,6 +11,7 @@ from clive.shell import create_session_directory
 from clive.shell import execute_line
 from clive.shell import HELP
 from clive.shell import load_config
+from clive.shell import main
 from clive.shell import run_shell_command
 
 
@@ -110,6 +112,32 @@ class RunShellCommandTest(unittest.TestCase):
             self.assertEqual(exit_code, 0)
             self.assertEqual(terminal_output.getvalue(), "out\nerr\n")
             self.assertEqual(log_path.read_text(), "out\nerr\n")
+
+    def test_main_uses_configured_session_root_for_shell_output(self) -> None:
+        terminal_output = io.StringIO()
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_path = Path(temporary_directory) / "clive.toml"
+            config_path.write_text('session_root = "sessions"\n')
+            original_argv = sys.argv
+            original_stdin = sys.stdin
+            try:
+                sys.argv = ["clive", "--config", str(config_path)]
+                sys.stdin = io.StringIO("!printf session-output\nexit\n")
+                with redirect_stdout(terminal_output):
+                    main()
+            finally:
+                sys.argv = original_argv
+                sys.stdin = original_stdin
+
+            session_directories = list(
+                (Path(temporary_directory) / "sessions").glob("*_session")
+            )
+            self.assertEqual(len(session_directories), 1)
+            self.assertEqual(
+                (session_directories[0] / "shell.log").read_text(),
+                "session-output",
+            )
+            self.assertIn("session-output", terminal_output.getvalue())
 
 
 if __name__ == "__main__":

@@ -1,16 +1,13 @@
-from collections.abc import Iterator
-from collections.abc import Mapping
-
 from clive.http import iter_server_sent_events
 from clive.http import open_json_stream
 
 
 class ResponsesClient:
-    def __init__(self, endpoint: str, headers: Mapping[str, str]) -> None:
+    def __init__(self, endpoint, headers):
         self._endpoint = endpoint
         self._headers = dict(headers)
 
-    def stream_text(self, *, model: str, prompt: str) -> Iterator[str]:
+    def stream_text(self, *, model, prompt):
         payload = {
             "model": model,
             "input": [
