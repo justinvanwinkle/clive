@@ -21,6 +21,9 @@ from pathlib import Path
 from clive.patch import apply_update
 from clive.patch import parse_document
 from clive.patch import PatchError
+from clive.undo import UndoConflict
+from clive.undo import UndoManager
+from clive.undo import UndoUnavailable
 
 MAX_READ_BYTES = 200_000
 PROTOCOL_VERSION = "2025-06-18"
@@ -67,10 +70,10 @@ FS_INPUT_SCHEMA = {
 
 
 class BuiltinToolServer:
-    def __init__(self, root):
+    def __init__(self, root, undo_manager: UndoManager):
         self._root = Path(root)
         self._served = {}
-        self._journal = {}
+        self._undo_manager = undo_manager
         self._used_keys = set()
         self._subscribers = []
 
@@ -213,8 +216,7 @@ class BuiltinToolServer:
             self._apply_section(section, records, changes)
             for section in sections
         ]
-        if records:
-            self._journal[key] = records
+        undoable = bool(records) and self._undo_manager.remember(key, records)
         applied = sum(1 for file in files if file["status"] == "applied")
         if applied == len(files):
             status = "applied"
@@ -222,7 +224,12 @@ class BuiltinToolServer:
             status = "partial"
         else:
             status = "failed"
-        return {"key": key, "status": status, "files": files}
+        return {
+            "key": key,
+            "status": status,
+            "files": files,
+            "undoable": undoable,
+        }
 
     def _apply_section(self, section, records, changes):
         action = section["action"]
@@ -284,38 +291,22 @@ class BuiltinToolServer:
 
     def _undo(self, key, op, changes):
         of = op.get("of")
-        records = self._journal.pop(of, None)
-        if records is None:
-            return {
-                "key": key,
-                "status": "error",
-                "reason": f"no undoable changes for key {of!r}",
-            }
+        try:
+            reverted_changes = self._undo_manager.undo(of)
+        except UndoUnavailable as error:
+            return {"key": key, "status": "error", "reason": str(error)}
+        except UndoConflict as error:
+            return {"key": key, "status": "conflict", "reason": str(error)}
         files = []
-        for path, before, after in reversed(records):
-            current = self._read_text(path)
-            if current != after:
-                files.append({
-                    "path": str(path),
-                    "status": "conflict",
-                    "reason": "file changed after the patch",
-                })
-                continue
-            if before is None:
-                path.unlink()
-                self._served.pop(str(path), None)
-                changes.append({"path": str(path), "kind": "deleted"})
+        for change in reverted_changes:
+            path = Path(change["path"])
+            if change["kind"] == "deleted":
+                self._served.pop(change["path"], None)
             else:
-                self._write_bytes(path, before)
-                kind = "created" if after is None else "modified"
-                changes.append({"path": str(path), "kind": kind})
-            files.append({"path": str(path), "status": "reverted"})
-        reverted = all(file["status"] == "reverted" for file in files)
-        return {
-            "key": key,
-            "status": "reverted" if reverted else "partial",
-            "files": files,
-        }
+                self._served[change["path"]] = self._read_text(path)
+            changes.append(change)
+            files.append({"path": change["path"], "status": "reverted"})
+        return {"key": key, "status": "reverted", "files": files}
 
     def _write(self, path, content, records, changes, *, before, kind):
         self._write_bytes(path, content)

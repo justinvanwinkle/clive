@@ -22,6 +22,7 @@ from clive.shell import main
 from clive.shell import run_shell_command
 from clive.tools import BuiltinToolServer
 from clive.tools import ToolClient
+from clive.undo import UndoManager
 
 
 class TerminalOutput(io.StringIO):
@@ -154,7 +155,8 @@ def session_runner(monkeypatch, tmp_path):
 
 def test_tool_calls_run_and_feed_results_back(session_runner, tmp_path):
     codex = FakeToolCodex()
-    tool_client = ToolClient(BuiltinToolServer(tmp_path))
+    undo_manager = UndoManager(tmp_path / "session" / "undo")
+    tool_client = ToolClient(BuiltinToolServer(tmp_path, undo_manager))
 
     output, prefix_bytes, _, conversation_jsonl = session_runner(
         "make it\nexit\n", codex, color=False, tool_client=tool_client
@@ -265,6 +267,7 @@ def test_user_config_recursively_overrides_defaults(tmp_path):
     assert config.codex["reasoning_effort"] == "medium"
     assert config.codex["oauth"]["callback_port"] == 9876
     assert not config.display["color"]
+    assert config.undo["max_bytes"] == 10 * 1024 * 1024
     assert config.codex["oauth"]["issuer"] == "https://auth.openai.com"
     assert config.anthropic == {
         "authentication": "api_key",

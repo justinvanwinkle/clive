@@ -18,12 +18,21 @@ file-tool interface and does not select or communicate with modes directly.
   binary.
 - A missing file is text so a plain-text mode can create it.
 
-## Mode Contract
+## Mode MCP Servers
 
-- A mode server has a stable name and declares the file types it understands.
-- A mode server accepts MCP-shaped JSON messages and returns a JSON response for
-  requests or no response for notifications.
-- Built-in and future external mode servers implement the same contract.
+- A mode MCP server is a transport adapter around a file plugin.
+- Built-in and future external mode servers expose equivalent MCP behavior.
+- MCP message parsing, tool dispatch, and transport do not belong to plugins.
+
+## Plugin Contract
+
+- A file plugin has a stable name and declares the file types it understands.
+- Every file plugin implements file reads, patches, undo, and change
+  notifications.
+- A language plugin additionally implements symbol reads, definition lookup,
+  reference lookup, diagnostics, and structural import insertion.
+- The mode MCP server translates MCP tool calls into these plugin operations and
+  translates plugin results back into MCP content.
 
 ## Selection
 
@@ -35,3 +44,24 @@ file-tool interface and does not select or communicate with modes directly.
 - If no registered mode supports the file type, Clive uses the configured
   fallback mode.
 - Duplicate mode names are rejected.
+
+## Undo
+
+- Undo remains part of the file-plugin contract.
+- Clive provides `UndoManager` as the standard implementation so language
+  plugins do not reimplement persistence, eviction, reverse edits, or conflict
+  detection.
+- The session owns one undo manager with a default global budget of 10 MiB,
+  configurable through `[undo].max_bytes`.
+- The same undo manager is passed through all modes. Each mode invokes it from
+  its `undo` implementation, then synchronizes its language servers for every
+  resulting file change.
+- History is stored in the session directory and remains available if the mode
+  server is restarted during the session.
+- Undo applies reverse edits rather than replacing an entire modified file.
+  Unrelated concurrent edits outside the reversed areas are preserved.
+- Undo fails before writing any file when an affected area no longer matches
+  the state produced by the original edit. A failed undo remains available for
+  a later retry.
+- The oldest complete operations are evicted first. An individual operation
+  larger than the history limit is not retained.

@@ -9,6 +9,9 @@ color = true
 enabled = true
 max_rounds = 20
 
+[undo]
+max_bytes = 10485760
+
 [codex]
 endpoint = "https://chatgpt.com/backend-api/codex/responses"
 model = "gpt-5.6-sol"

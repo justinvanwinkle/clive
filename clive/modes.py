@@ -2,13 +2,22 @@
 
 import shlex
 from pathlib import Path
+from typing import Literal
+from typing import NotRequired
 from typing import Protocol
+from typing import TypedDict
 
 type JsonObject = dict[str, object]
 
 
-class ModeServer(Protocol):
-    """An MCP server that provides tools for a set of file types."""
+class FileChange(TypedDict):
+    path: str
+    kind: Literal["created", "modified", "deleted", "moved"]
+    moved_to: NotRequired[str]
+
+
+class FilePlugin(Protocol):
+    """File behavior implemented behind a mode MCP server."""
 
     @property
     def name(self) -> str: ...
@@ -16,7 +25,44 @@ class ModeServer(Protocol):
     @property
     def file_types(self) -> frozenset[str]: ...
 
-    def handle_message(self, message: JsonObject) -> JsonObject | None: ...
+    def read_file(self, path: Path) -> JsonObject: ...
+
+    def apply_patch(
+        self, key: str, sections: tuple[JsonObject, ...]
+    ) -> JsonObject: ...
+
+    def undo(self, key: str) -> JsonObject: ...
+
+    def notify_changes(self, changes: tuple[FileChange, ...]) -> None: ...
+
+
+class LanguagePlugin(FilePlugin, Protocol):
+    """Semantic operations implemented by programming-language modes."""
+
+    def read_symbol(
+        self, name: str, *, path: Path | None = None
+    ) -> JsonObject: ...
+
+    def goto_definition(
+        self, path: Path, line: int, column: int = 0
+    ) -> JsonObject: ...
+
+    def find_references(
+        self,
+        path: Path,
+        line: int,
+        column: int = 0,
+        *,
+        include_declaration: bool = False,
+    ) -> JsonObject: ...
+
+    def diagnostics(
+        self, paths: tuple[Path, ...] | None = None
+    ) -> JsonObject: ...
+
+    def add_imports(
+        self, imports: tuple[str, ...], paths: tuple[Path, ...]
+    ) -> JsonObject: ...
 
 
 class FileIdentifier:
@@ -94,7 +140,7 @@ class ModeRegistry:
         self._modes = {}
         self.register(fallback)
 
-    def register(self, mode: ModeServer):
+    def register(self, mode: FilePlugin):
         if mode.name in self._modes:
             message = f"mode {mode.name!r} is already registered"
             raise ValueError(message)

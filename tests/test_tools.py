@@ -4,11 +4,13 @@ import pytest
 
 from clive.tools import BuiltinToolServer
 from clive.tools import ToolClient
+from clive.undo import UndoManager
 
 
 @pytest.fixture
 def workspace(tmp_path):
-    server = BuiltinToolServer(tmp_path)
+    undo_manager = UndoManager(tmp_path / "session" / "undo")
+    server = BuiltinToolServer(tmp_path, undo_manager)
     return tmp_path, server, ToolClient(server)
 
 
@@ -195,11 +197,102 @@ def test_undo_conflicts_when_disk_moved_on(workspace):
 
     results = run_ops(client, {"key": "u1", "op": "undo", "of": "p1"})
 
-    assert results[0]["status"] == "partial"
-    assert results[0]["files"][0]["status"] == "conflict"
+    assert results[0]["status"] == "conflict"
     assert (tmp_path / "file.py").read_text() == "c\n"
     unknown = run_ops(client, {"key": "u2", "op": "undo", "of": "p9"})
     assert unknown[0]["status"] == "error"
+
+
+def test_undo_preserves_concurrent_edit_outside_reversed_area(workspace):
+    tmp_path, _, client = workspace
+    path = tmp_path / "file.py"
+    path.write_text("first = 1\nsecond = 1\n")
+    document = patch_document(
+        "*** Update File: file.py", "@@", "-first = 1", "+first = 2"
+    )
+    run_ops(client, {"key": "p1", "op": "patch", "document": document})
+    path.write_text("first = 2\nsecond = 9\n")
+
+    result = run_ops(client, {"key": "u1", "op": "undo", "of": "p1"})
+
+    assert result[0]["status"] == "reverted"
+    assert path.read_text() == "first = 1\nsecond = 9\n"
+
+
+def test_failed_undo_remains_available_after_conflict_is_removed(workspace):
+    tmp_path, _, client = workspace
+    path = tmp_path / "file.py"
+    path.write_text("value = 1\n")
+    document = patch_document(
+        "*** Update File: file.py", "@@", "-value = 1", "+value = 2"
+    )
+    run_ops(client, {"key": "p1", "op": "patch", "document": document})
+    path.write_text("value = 3\n")
+
+    conflict = run_ops(client, {"key": "u1", "op": "undo", "of": "p1"})
+    path.write_text("value = 2\n")
+    retry = run_ops(client, {"key": "u2", "op": "undo", "of": "p1"})
+
+    assert conflict[0]["status"] == "conflict"
+    assert retry[0]["status"] == "reverted"
+    assert path.read_text() == "value = 1\n"
+
+
+def test_undo_conflicts_on_whitespace_edit_in_reversed_area(workspace):
+    tmp_path, _, client = workspace
+    path = tmp_path / "file.py"
+    path.write_text("value = 1\n")
+    document = patch_document(
+        "*** Update File: file.py", "@@", "-value = 1", "+value = 2"
+    )
+    run_ops(client, {"key": "p1", "op": "patch", "document": document})
+    path.write_text("value = 2  \n")
+
+    result = run_ops(client, {"key": "u1", "op": "undo", "of": "p1"})
+
+    assert result[0]["status"] == "conflict"
+    assert path.read_text() == "value = 2  \n"
+
+
+def test_undo_history_survives_server_restart(tmp_path):
+    undo_directory = tmp_path / "session" / "undo"
+    path = tmp_path / "file.py"
+    path.write_text("before\n")
+    first_manager = UndoManager(undo_directory)
+    first_client = ToolClient(BuiltinToolServer(tmp_path, first_manager))
+    document = patch_document(
+        "*** Update File: file.py", "@@", "-before", "+after"
+    )
+    run_ops(first_client, {"key": "p1", "op": "patch", "document": document})
+
+    second_manager = UndoManager(undo_directory)
+    second_client = ToolClient(BuiltinToolServer(tmp_path, second_manager))
+    result = run_ops(second_client, {"key": "u1", "op": "undo", "of": "p1"})
+
+    assert result[0]["status"] == "reverted"
+    assert path.read_text() == "before\n"
+    assert undo_directory.is_dir()
+
+
+def test_patch_reports_when_undo_history_was_evicted(tmp_path):
+    undo_manager = UndoManager(tmp_path / "session" / "undo", max_bytes=150)
+    server = BuiltinToolServer(tmp_path, undo_manager)
+    client = ToolClient(server)
+    (tmp_path / "file.py").write_text("a\n")
+    first = patch_document("*** Update File: file.py", "@@", "-a", "+bb")
+    second = patch_document("*** Update File: file.py", "@@", "-bb", "+cccc")
+
+    first_result = run_ops(
+        client, {"key": "p1", "op": "patch", "document": first}
+    )
+    second_result = run_ops(
+        client, {"key": "p2", "op": "patch", "document": second}
+    )
+    old_undo = run_ops(client, {"key": "u1", "op": "undo", "of": "p1"})
+
+    assert first_result[0]["undoable"] is True
+    assert second_result[0]["undoable"] is True
+    assert old_undo[0]["status"] == "error"
 
 
 def test_mutations_notify_subscribers_with_changed_paths(workspace):

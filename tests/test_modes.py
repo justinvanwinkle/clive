@@ -9,8 +9,17 @@ class FakeModeServer:
         self.name = name
         self.file_types = frozenset(file_types)
 
-    def handle_message(self, message):
-        return {"message": message}
+    def read_file(self, path):
+        return {"path": str(path)}
+
+    def apply_patch(self, key, sections):
+        return {"key": key, "sections": sections}
+
+    def undo(self, key):
+        return {"key": key}
+
+    def notify_changes(self, changes):
+        self.changes = changes
 
 
 @pytest.mark.parametrize(

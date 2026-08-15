@@ -1,262 +1,307 @@
 import curses
-import readline
+import os
+import select
 import shutil
+import sys
+import termios
+import tty
+import unicodedata
 
-PASTE_TRIGGER = "__CLIVE_PASTE_TRIGGER__"
-MULTILINE_TRIGGER = "__CLIVE_MULTILINE_TRIGGER__"
-PASTE_START_KEY = curses.KEY_MAX + 1
-PASTE_END_KEY = curses.KEY_MAX + 2
-SHIFT_RETURN_KEY = curses.KEY_MAX + 3
+_HISTORY = []
 
 
-def configure_readline():
-    if readline.backend == "editline":
-        readline.parse_and_bind(rf'bind -s "\e[200~" "{PASTE_TRIGGER}"')
-        readline.parse_and_bind(rf'bind -s "\e[13;2u" "{MULTILINE_TRIGGER}^J"')
-        readline.parse_and_bind(
-            rf'bind -s "\e[27;2;13~" "{MULTILINE_TRIGGER}^J"'
-        )
-        return
-    readline.parse_and_bind(rf'"\e[200~": "{PASTE_TRIGGER}"')
-    readline.parse_and_bind(rf'"\e[13;2u": "{MULTILINE_TRIGGER}\C-j"')
-    readline.parse_and_bind(rf'"\e[27;2;13~": "{MULTILINE_TRIGGER}\C-j"')
+def add_history(value):
+    _HISTORY.append(value)
 
 
 def read_input(prompt):
-    value = input(prompt)
-    if PASTE_TRIGGER in value:
-        initial = value.replace(PASTE_TRIGGER, "", 1) + "\n"
-        return _open_modal(prompt, value, initial, is_pasting=True)
-    if MULTILINE_TRIGGER in value:
-        initial = value.replace(MULTILINE_TRIGGER, "\n", 1)
-        return _open_modal(prompt, value, initial, is_pasting=False)
-    return value
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        return input(prompt)
+    return TerminalEditor(prompt).read()
 
 
-def _open_modal(prompt, readline_value, initial, *, is_pasting):
-    _erase_readline_input(readline_value)
-    value = curses.wrapper(
-        lambda screen: ModalEditor(screen, initial, is_pasting).read()
-    )
-    visible_prompt = prompt.replace("\x01", "").replace("\x02", "")
-    print(f"{visible_prompt}{value}")
-    return value
-
-
-def _erase_readline_input(value):
-    columns = shutil.get_terminal_size().columns
-    occupied_rows = max(1, (2 + len(value)) // columns + 1)
-    print(f"\x1b[{occupied_rows}A\r\x1b[J", end="", flush=True)
-
-
-class ModalEditor:
-    def __init__(self, screen, initial, is_pasting):
-        self._screen = screen
-        self._characters = list(initial)
-        self._cursor = len(self._characters)
-        self._is_pasting = is_pasting
-        self._preferred_column = None
+class TerminalEditor:
+    def __init__(self, prompt):
+        self._prompt = prompt.replace("\x01", "").replace("\x02", "")
+        self._prompt_columns = 2
+        self._characters = []
+        self._cursor = 0
+        self._cursor_row = 0
+        self._history_index = len(_HISTORY)
+        self._draft = ""
+        self._is_pasting = False
 
     def read(self):
-        curses.curs_set(1)
-        curses.use_default_colors()
-        self._screen.keypad(1)
-        while True:
-            self._render()
-            key = self._read_key()
-            if key == PASTE_START_KEY:
-                self._is_pasting = True
-                continue
-            if key == PASTE_END_KEY:
-                self._is_pasting = False
-                continue
-            if key == SHIFT_RETURN_KEY:
-                self._insert("\n")
-                continue
-            if key in {"\r", "\n", curses.KEY_ENTER}:
-                if self._is_pasting:
-                    self._insert("\n")
-                    continue
-                return "".join(self._characters)
-            if key == "\x03":
-                raise KeyboardInterrupt
-            if key == "\x1b":
-                raise KeyboardInterrupt
-            if key == "\x04":
-                if not self._characters:
-                    raise EOFError
-                self._delete_at_cursor()
-                continue
-            if key in {"\b", "\x7f", curses.KEY_BACKSPACE}:
-                self._delete_before_cursor()
-                continue
-            if key == curses.KEY_DC:
-                self._delete_at_cursor()
-                continue
-            if key == curses.KEY_LEFT:
-                self._cursor = max(0, self._cursor - 1)
-                self._preferred_column = None
-                continue
-            if key == curses.KEY_RIGHT:
-                self._cursor = min(len(self._characters), self._cursor + 1)
-                self._preferred_column = None
-                continue
-            if key in {curses.KEY_UP, curses.KEY_DOWN}:
-                self._move_vertical(-1 if key == curses.KEY_UP else 1)
-                continue
-            if key in {curses.KEY_HOME, "\x01"}:
-                self._cursor = self._line_start()
-                self._preferred_column = None
-                continue
-            if key in {curses.KEY_END, "\x05"}:
-                self._cursor = self._line_end()
-                self._preferred_column = None
-                continue
-            if key == "\x0b":
-                del self._characters[self._cursor : self._line_end()]
-                continue
-            if key == "\x15":
-                start = self._line_start()
-                del self._characters[start : self._cursor]
-                self._cursor = start
-                continue
-            if key == curses.KEY_RESIZE:
-                continue
-            if isinstance(key, str) and (key.isprintable() or key == "\t"):
-                self._insert(key)
-
-    def _read_key(self):
-        key = self._screen.get_wch()
-        if key != "\x1b":
-            return key
-        sequence = ""
-        self._screen.timeout(30)
+        input_descriptor = sys.stdin.fileno()
+        sys.stdout.flush()
+        curses.setupterm(fd=sys.stdout.fileno())
+        previous_settings = termios.tcgetattr(input_descriptor)
+        tty.setraw(input_descriptor)
+        _write("\x1b[>1u\x1b[?2004h")
         try:
+            self._render()
             while True:
-                character = self._screen.get_wch()
-                if not isinstance(character, str):
-                    return "\x1b"
-                sequence += character
-                if character.isalpha() or character == "~":
-                    break
-        except curses.error:
-            return "\x1b"
+                key = self._read_key(input_descriptor)
+                result = self._handle_key(key)
+                if result is not None:
+                    return result
         finally:
-            self._screen.timeout(-1)
-        return {
-            "[200~": PASTE_START_KEY,
-            "[201~": PASTE_END_KEY,
-            "[13;2u": SHIFT_RETURN_KEY,
-            "[27;2;13~": SHIFT_RETURN_KEY,
-        }.get(sequence, "\x1b")
+            _write("\x1b[?2004l\x1b[<u")
+            termios.tcsetattr(
+                input_descriptor, termios.TCSADRAIN, previous_settings
+            )
 
-    def _insert(self, text):
-        self._characters[self._cursor : self._cursor] = text
-        self._cursor += len(text)
-        self._preferred_column = None
+    def _read_key(self, descriptor):
+        character = os.read(descriptor, 1)
+        if not character:
+            return "EOF"
+        if character != b"\x1b":
+            return _decode_character(descriptor, character)
+        sequence = _read_escape_sequence(descriptor)
+        return {
+            b"[200~": "PASTE_START",
+            b"[201~": "PASTE_END",
+            b"[13;2u": "SHIFT_RETURN",
+            b"[27;2;13~": "SHIFT_RETURN",
+            b"\r": "SHIFT_RETURN",
+            b"[A": "UP",
+            b"[B": "DOWN",
+            b"[C": "RIGHT",
+            b"[D": "LEFT",
+            b"[H": "HOME",
+            b"[F": "END",
+            b"[3~": "DELETE",
+        }.get(sequence, _decode_csi_u_key(sequence))
+
+    def _handle_key(self, key):
+        if key == "PASTE_START":
+            self._is_pasting = True
+            return None
+        if key == "PASTE_END":
+            self._is_pasting = False
+            self._render()
+            return None
+        if key == "SHIFT_RETURN":
+            self._insert("\n")
+            return None
+        if key == "\n":
+            self._insert("\n", render=not self._is_pasting)
+            return None
+        if key == "\r":
+            if self._is_pasting:
+                self._insert("\n", render=False)
+                return None
+            return self._submit()
+        if key in {"\x03", "ESCAPE"}:
+            self._cancel()
+            raise KeyboardInterrupt
+        if key in {"\x04", "EOF"}:
+            if not self._characters:
+                self._cancel()
+                raise EOFError
+            self._delete_at_cursor()
+            return None
+        if key in {"\x08", "\x7f"}:
+            self._delete_before_cursor()
+            return None
+        if key == "DELETE":
+            self._delete_at_cursor()
+            return None
+        if key == "LEFT":
+            self._cursor = max(0, self._cursor - 1)
+            self._render()
+            return None
+        if key == "RIGHT":
+            self._cursor = min(len(self._characters), self._cursor + 1)
+            self._render()
+            return None
+        if key == "UP":
+            self._move_history(-1)
+            return None
+        if key == "DOWN":
+            self._move_history(1)
+            return None
+        if key in {"HOME", "\x01"}:
+            self._cursor = 0
+            self._render()
+            return None
+        if key in {"END", "\x05"}:
+            self._cursor = len(self._characters)
+            self._render()
+            return None
+        if key == "\x0b":
+            del self._characters[self._cursor :]
+            self._render()
+            return None
+        if key == "\x15":
+            del self._characters[: self._cursor]
+            self._cursor = 0
+            self._render()
+            return None
+        if isinstance(key, str) and (key.isprintable() or key == "\t"):
+            self._insert(key, render=not self._is_pasting)
+        return None
+
+    def _insert(self, value, *, render=True):
+        self._characters[self._cursor : self._cursor] = value
+        self._cursor += len(value)
+        if render:
+            self._render()
 
     def _delete_before_cursor(self):
         if not self._cursor:
             return
         self._cursor -= 1
         del self._characters[self._cursor]
-        self._preferred_column = None
+        self._render()
 
     def _delete_at_cursor(self):
-        if self._cursor < len(self._characters):
-            del self._characters[self._cursor]
-        self._preferred_column = None
+        if self._cursor == len(self._characters):
+            return
+        del self._characters[self._cursor]
+        self._render()
 
-    def _line_start(self):
-        text = "".join(self._characters)
-        return text.rfind("\n", 0, self._cursor) + 1
+    def _move_history(self, direction):
+        next_index = self._history_index + direction
+        if next_index < 0 or next_index > len(_HISTORY):
+            return
+        if self._history_index == len(_HISTORY):
+            self._draft = "".join(self._characters)
+        self._history_index = next_index
+        value = (
+            self._draft if next_index == len(_HISTORY) else _HISTORY[next_index]
+        )
+        self._characters = list(value)
+        self._cursor = len(self._characters)
+        self._render()
 
-    def _line_end(self):
-        text = "".join(self._characters)
-        end = text.find("\n", self._cursor)
-        return len(text) if end == -1 else end
+    def _submit(self):
+        value = "".join(self._characters)
+        self._cursor = len(self._characters)
+        self._render()
+        _write("\r\n")
+        return value
 
-    def _move_vertical(self, direction):
-        start = self._line_start()
-        column = self._cursor - start
-        if self._preferred_column is None:
-            self._preferred_column = column
-        if direction < 0:
-            if start == 0:
-                return
-            target_end = start - 1
-            target_start = (
-                "".join(self._characters).rfind("\n", 0, target_end) + 1
-            )
-        else:
-            current_end = self._line_end()
-            if current_end == len(self._characters):
-                return
-            target_start = current_end + 1
-            target_end = "".join(self._characters).find("\n", target_start)
-            if target_end == -1:
-                target_end = len(self._characters)
-        self._cursor = min(target_start + self._preferred_column, target_end)
+    def _cancel(self):
+        self._return_to_origin()
+        _put_cap("ed", b"\x1b[J")
 
     def _render(self):
-        rows, columns = self._screen.getmaxyx()
-        self._screen.erase()
-        if rows < 6 or columns < 20:
-            self._screen.addstr(0, 0, "Terminal too small for multiline input")
-            self._screen.refresh()
-            return
-        top = 1
-        left = 2
-        height = rows - 2
-        width = columns - 4
-        _draw_border(self._screen, top, left, height, width)
-        self._screen.attron(curses.A_BOLD)
-        self._screen.addstr(top, left + 2, " Multiline input ")
-        self._screen.attroff(curses.A_BOLD)
-        content_height = height - 3
-        content_width = width - 2
-        lines, positions = _layout("".join(self._characters), content_width)
-        cursor_row, cursor_column = positions[self._cursor]
-        scroll = max(0, cursor_row - content_height + 1)
-        for index, line in enumerate(lines[scroll : scroll + content_height]):
-            self._screen.addnstr(top + 1 + index, left + 1, line, content_width)
-        help_text = "Return send | Shift-Return newline | Esc cancel"
-        self._screen.addnstr(
-            top + height - 2, left + 1, help_text, content_width
+        self._return_to_origin()
+        _put_cap("ed", b"\x1b[J")
+        text = "".join(self._characters)
+        _write(self._prompt)
+        _write(text.replace("\n", "\r\n"))
+        columns = shutil.get_terminal_size().columns
+        end_row, _ = _screen_position(text, columns, self._prompt_columns)
+        cursor_row, cursor_column = _screen_position(
+            text[: self._cursor], columns, self._prompt_columns
         )
-        self._screen.move(
-            top + 1 + cursor_row - scroll, left + 1 + cursor_column
-        )
-        self._screen.refresh()
+        if end_row > cursor_row:
+            _move_up(end_row - cursor_row)
+        _write("\r")
+        _move_right(cursor_column)
+        self._cursor_row = cursor_row
+
+    def _return_to_origin(self):
+        if self._cursor_row:
+            _move_up(self._cursor_row)
+        _write("\r")
 
 
-def _draw_border(window, top, left, height, width):
-    window.addch(top, left, curses.ACS_ULCORNER)
-    window.hline(top, left + 1, curses.ACS_HLINE, width - 2)
-    window.addch(top, left + width - 1, curses.ACS_URCORNER)
-    window.vline(top + 1, left, curses.ACS_VLINE, height - 2)
-    window.vline(top + 1, left + width - 1, curses.ACS_VLINE, height - 2)
-    window.addch(top + height - 1, left, curses.ACS_LLCORNER)
-    window.hline(top + height - 1, left + 1, curses.ACS_HLINE, width - 2)
-    window.addch(top + height - 1, left + width - 1, curses.ACS_LRCORNER)
+def _read_escape_sequence(descriptor):
+    sequence = b""
+    while True:
+        readable, _, _ = select.select([descriptor], [], [], 0.03)
+        if not readable:
+            return sequence
+        character = os.read(descriptor, 1)
+        sequence += character
+        if character.isalpha() or character in {b"~", b"\r", b"\n"}:
+            return sequence
 
 
-def _layout(text, width):
-    lines = [""]
-    positions = [(0, 0)]
+def _decode_character(descriptor, first_byte):
+    first = first_byte[0]
+    if first < 0x80:
+        return first_byte.decode()
+    if first < 0xE0:
+        remaining = 1
+    elif first < 0xF0:
+        remaining = 2
+    else:
+        remaining = 3
+    return (first_byte + os.read(descriptor, remaining)).decode("utf-8")
+
+
+def _decode_csi_u_key(sequence):
+    if not sequence.startswith(b"[") or not sequence.endswith(b"u"):
+        return "ESCAPE"
+    fields = sequence[1:-1].split(b";")
+    try:
+        codepoint = int(fields[0].split(b":", maxsplit=1)[0])
+        modifiers = int(fields[1].split(b":", maxsplit=1)[0]) - 1
+    except IndexError, ValueError:
+        return "ESCAPE"
+    if codepoint == 13 and modifiers & 1:
+        return "SHIFT_RETURN"
+    if modifiers & 4 and 64 <= codepoint <= 127:
+        return chr(codepoint & 0x1F)
+    try:
+        return chr(codepoint)
+    except ValueError:
+        return "ESCAPE"
+
+
+def _screen_position(text, columns, prompt_columns):
     row = 0
-    column = 0
+    column = prompt_columns
     for character in text:
         if character == "\n":
             row += 1
             column = 0
-            lines.append("")
-        else:
-            if column == width:
-                row += 1
-                column = 0
-                lines.append("")
-            lines[row] += character
-            column += 1
-        positions.append((row, column))
-    return lines, positions
+            continue
+        width = _character_width(character)
+        if column + width > columns:
+            row += 1
+            column = 0
+        column += width
+    return row, column
+
+
+def _character_width(character):
+    if unicodedata.combining(character):
+        return 0
+    if unicodedata.east_asian_width(character) in {"F", "W"}:
+        return 2
+    return 1
+
+
+def _put_cap(name, fallback):
+    capability = curses.tigetstr(name) or fallback
+    _write(capability)
+
+
+def _move_up(lines):
+    capability = curses.tigetstr("cuu")
+    if capability is not None:
+        _write(curses.tparm(capability, lines))
+        return
+    for _ in range(lines):
+        _put_cap("cuu1", b"\x1b[A")
+
+
+def _move_right(columns):
+    if not columns:
+        return
+    capability = curses.tigetstr("cuf")
+    if capability is not None:
+        _write(curses.tparm(capability, columns))
+        return
+    for _ in range(columns):
+        _put_cap("cuf1", b"\x1b[C")
+
+
+def _write(value):
+    data = value.encode() if isinstance(value, str) else value
+    os.write(sys.stdout.fileno(), data)

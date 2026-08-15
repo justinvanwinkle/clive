@@ -11,10 +11,8 @@ panels.
 ## Supported Environment
 
 - Clive uses ordinary terminal input and output for its base interface.
-- Clive delegates line editing, command history, scrolling, selection, wrapping,
-  and resizing to the terminal and Python's standard-library `readline` support.
-- `curses` may be used for a specific enhancement, but it does not own or redraw
-  the session.
+- Clive uses curses terminal capabilities for prompt editing. Curses does not
+  own or redraw the session outside the active prompt.
 - Clive supports Linux, macOS, and Windows Subsystem for Linux.
 - Native Windows is not supported.
 - Clive does not use Python async functionality. Future concurrent I/O will use
@@ -65,6 +63,8 @@ panels.
   interactions.
 - Each session directory also contains `prefix.log`, a human-readable XML
   projection with a newline after every complete interaction fragment.
+- Each session directory contains bounded undo data under `undo/`. The global
+  byte budget defaults to 10 MiB and is configured by `[undo].max_bytes`.
 - `!COMMAND` runs `COMMAND` through the system shell. Its standard output and
   standard error are merged in emitted order, displayed in the terminal, and
   appended to `shell.log` in the session directory.
@@ -74,15 +74,20 @@ panels.
   file `<ref>`, naming the output file. It appends the fragment to `prefix.log`
   and a corresponding developer message to `conversation.jsonl`.
 - Clive prints output to the terminal and never redraws previous output.
-- The prompt is `> `. Standard terminal line editing applies at that prompt.
-- A bracketed multi-line paste or Shift-Return opens a clear curses modal
-  editor seeded with the current prompt contents. The modal overlays the
-  terminal without changing the transcript beneath it.
-- Shift-Return inserts a newline in the modal. Pasted newlines remain editable
+- The prompt is `> `. Interactive prompt input uses curses terminal
+  capabilities while remaining visually identical to an ordinary inline line
+  editor. It does not enter the alternate screen or draw a separate window.
+- Shift-Return inserts a newline in the editor. Pasted newlines remain editable
   and never submit individual lines.
-- Plain Return submits the complete modal buffer. Clive dismisses the modal,
-  restores the previous terminal state, displays the accepted multiline input
-  at the original prompt, and handles it like ordinary prompt input.
+- Ctrl-J inserts a newline on every supported terminal. Option-Return also
+  inserts a newline when the terminal encodes it as Escape followed by Return.
+- Plain Return submits the complete editor buffer, leaves its text in its
+  current terminal position, restores normal terminal input mode, and handles
+  it like ordinary prompt input.
+- Enhanced keyboard reporting and bracketed-paste mode are enabled when prompt
+  editing starts and disabled before any model, shell, or runtime output.
+- Newlines and wrapped input scroll the normal terminal window. Model and shell
+  output continue immediately below the accepted input.
 - Enter submits a non-empty line. Until model integration is specified, ordinary
   input produces `No model is configured.`
 - `help` displays the available commands.

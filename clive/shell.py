@@ -1,6 +1,5 @@
 import json
 import os
-import readline as _readline
 import secrets
 import subprocess
 import sys
@@ -8,7 +7,6 @@ import tempfile
 import time
 import tomllib
 import webbrowser
-from contextlib import contextmanager
 from contextlib import suppress
 from importlib.metadata import version
 from importlib.resources import files
@@ -25,11 +23,12 @@ from clive.auth import NotAuthenticated
 from clive.codex import Codex
 from clive.codex_auth import CodexAuth
 from clive.codex_auth import CredentialStore
-from clive.input import configure_readline
+from clive.input import add_history
 from clive.input import read_input
 from clive.meridian import MeridianEndpoint
 from clive.tools import BuiltinToolServer
 from clive.tools import ToolClient
+from clive.undo import UndoManager
 
 CYAN = "38;2;86;182;194"
 GREEN = "38;2;120;200;140"
@@ -56,6 +55,7 @@ class Config:
         system_prompt,
         display,
         tools,
+        undo,
         provider,
         codex,
         anthropic,
@@ -64,6 +64,7 @@ class Config:
         self.system_prompt = system_prompt
         self.display = display
         self.tools = tools
+        self.undo = undo
         self.provider = provider
         self.codex = codex
         self.anthropic = anthropic
@@ -179,14 +180,16 @@ def main():
     )
     tool_client = None
     if config.tools["enabled"] and config.provider == "codex":
-        tool_client = ToolClient(BuiltinToolServer(Path.cwd()))
+        undo_manager = UndoManager(
+            session_directory / "undo", max_bytes=config.undo["max_bytes"]
+        )
+        tool_client = ToolClient(BuiltinToolServer(Path.cwd(), undo_manager))
     color = (
         config.display["color"]
         and os.environ.get("NO_COLOR") is None
         and sys.stdout.isatty()
     )
     with (
-        _terminal_input(),
         model_client,
         (session_directory / "shell.log").open(
             "w", encoding="utf-8"
@@ -248,7 +251,7 @@ def _run_session(
             return
 
         if line:
-            _readline.add_history(line)
+            add_history(line)
         command = line.strip()
         if command == "login":
             try:
@@ -537,6 +540,7 @@ def load_config(config_path):
             system_prompt,
             document["display"],
             document["tools"],
+            document["undo"],
             provider,
             document["codex"],
             document["anthropic"],
@@ -552,6 +556,7 @@ def load_config(config_path):
         system_prompt,
         document["display"],
         document["tools"],
+        document["undo"],
         provider,
         document["codex"],
         document["anthropic"],
@@ -683,19 +688,6 @@ def _prompt(color):
     if not color:
         return "> "
     return f"\x01\x1b[{CYAN}m\x02>\x01\x1b[0m\x02 "
-
-
-@contextmanager
-def _terminal_input():
-    configure_readline()
-    uses_terminal = sys.stdin.isatty() and sys.stdout.isatty()
-    if uses_terminal:
-        print("\x1b[>1u\x1b[?2004h", end="", flush=True)
-    try:
-        yield
-    finally:
-        if uses_terminal:
-            print("\x1b[?2004l\x1b[<u", end="", flush=True)
 
 
 def execute_line(line):
