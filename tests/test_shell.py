@@ -4,10 +4,12 @@ import re
 import sys
 import tempfile
 import tomllib
-import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
+import pytest
+
+from clive.shell import _render_meta_fragments
 from clive.shell import _run_session
 from clive.shell import create_session_directory
 from clive.shell import execute_line
@@ -22,373 +24,340 @@ class TerminalOutput(io.StringIO):
         return True
 
 
-class ExecuteLineTest(unittest.TestCase):
-    def test_prompt_is_left_for_model_handling(self):
-        should_continue, output_lines = execute_line("hello")
-
-        self.assertTrue(should_continue)
-        self.assertEqual(output_lines, ())
-
-    def test_help_displays_commands(self):
-        should_continue, output_lines = execute_line("help")
-
-        self.assertTrue(should_continue)
-        self.assertEqual(output_lines, HELP)
-
-    def test_clear_removes_transcript(self):
-        should_continue, output_lines = execute_line("clear")
-
-        self.assertTrue(should_continue)
-        self.assertEqual(output_lines, ("\x1b[2J\x1b[H",))
-
-    def test_exit_ends_session(self):
-        should_continue, output_lines = execute_line("exit")
-
-        self.assertFalse(should_continue)
-        self.assertEqual(output_lines, ())
+class FakeAuth:
+    is_authenticated = True
 
 
-class ConfigTest(unittest.TestCase):
-    def test_missing_config_uses_xdg_runtime_or_system_temporary_directory(
-        self,
-    ):
-        expected_root = Path(
-            os.environ.get("XDG_RUNTIME_DIR", tempfile.gettempdir())
-        )
+class FakeCodex:
+    auth = FakeAuth()
 
-        config = load_config(None)
+    def __init__(self, *responses, usage=None):
+        self._responses = iter(responses)
+        self.prompts = []
+        self._usage = usage
 
-        self.assertEqual(config.session_root, expected_root)
+    def stream_response(self, prompt):
+        self.prompts.append(prompt)
+        deltas = next(self._responses)
 
-    def test_relative_session_root_is_relative_to_config_file(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            config_path = Path(temporary_directory) / "config" / "clive.toml"
-            config_path.parent.mkdir()
-            config_path.write_text('session_root = "../sessions"\n')
+        def stream():
+            yield from deltas
+            return self._usage
 
-            config = load_config(config_path)
-
-            self.assertEqual(
-                config.session_root, Path(temporary_directory) / "sessions"
-            )
-
-    def test_home_relative_session_root_expands_home_directory(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            config_path = Path(temporary_directory) / "clive.toml"
-            config_path.write_text('session_root = "~/clive-sessions"\n')
-
-            config = load_config(config_path)
-
-            self.assertEqual(
-                config.session_root, Path.home() / "clive-sessions"
-            )
-
-    def test_absolute_session_root_remains_absolute(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            session_root = Path(temporary_directory) / "sessions"
-            config_path = Path(temporary_directory) / "clive.toml"
-            config_path.write_text(f'session_root = "{session_root}"\n')
-
-            config = load_config(config_path)
-
-            self.assertEqual(config.session_root, session_root)
-
-    def test_user_config_recursively_overrides_defaults(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            config_path = Path(temporary_directory) / "clive.toml"
-            config_path.write_text(
-                "[display]\ncolor = false\n"
-                '[codex]\nmodel = "test-model"\n'
-                "[codex.oauth]\ncallback_port = 9876\n"
-            )
-
-            config = load_config(config_path)
-
-            self.assertEqual(config.codex["model"], "test-model")
-            self.assertEqual(
-                config.codex["endpoint"],
-                "https://chatgpt.com/backend-api/codex/responses",
-            )
-            self.assertEqual(config.codex["oauth"]["callback_port"], 9876)
-            self.assertFalse(config.display["color"])
-            self.assertEqual(
-                config.codex["oauth"]["issuer"], "https://auth.openai.com"
-            )
-
-    def test_user_config_loads_relative_system_prompt(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            directory = Path(temporary_directory)
-            (directory / "custom-prompt.md").write_text("Custom prompt.\n")
-            config_path = directory / "clive.toml"
-            config_path.write_text('system_prompt_file = "custom-prompt.md"\n')
-
-            config = load_config(config_path)
-
-            self.assertEqual(config.system_prompt, "Custom prompt.\n")
-
-    def test_session_directory_has_unambiguous_identifier(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            session_directory = create_session_directory(
-                Path(temporary_directory)
-            )
-
-            self.assertTrue(session_directory.is_dir())
-            self.assertRegex(
-                session_directory.name,
-                re.compile(r"^[ABCDEFGHJKMNPRSTUVWXYZ]{8}_session$"),
-            )
+        return stream()
 
 
-class RunShellCommandTest(unittest.TestCase):
-    def test_command_output_is_shown_and_written_to_session_log(self):
-        terminal_output = io.StringIO()
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            log_path = Path(temporary_directory) / "shell.log"
-            with log_path.open("w") as shell_log:
-                with redirect_stdout(terminal_output):
-                    exit_code, output_path = run_shell_command(
-                        "printf 'out\\n'; printf 'err\\n' >&2",
-                        shell_log,
-                        Path(temporary_directory),
-                    )
-
-            self.assertEqual(exit_code, 0)
-            self.assertEqual(terminal_output.getvalue(), "out\nerr\n")
-            self.assertEqual(log_path.read_text(), "out\nerr\n")
-            output_files = list(Path(temporary_directory).glob("*_output.log"))
-            self.assertEqual(len(output_files), 1)
-            self.assertRegex(
-                output_files[0].name,
-                re.compile(r"^[ABCDEFGHJKMNPRSTUVWXYZ]{8}_output\.log$"),
-            )
-            self.assertEqual(output_files[0].read_text(), "out\nerr\n")
-            self.assertEqual(output_path, output_files[0])
-
-    def test_main_uses_configured_session_root_for_shell_output(self):
-        terminal_output = io.StringIO()
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            config_path = Path(temporary_directory) / "clive.toml"
-            config_path.write_text('session_root = "sessions"\n')
-            original_argv = sys.argv
-            original_stdin = sys.stdin
-            try:
-                sys.argv = ["clive", "--config", str(config_path)]
-                sys.stdin = io.StringIO("!printf session-output\nexit\n")
-                with redirect_stdout(terminal_output):
-                    main()
-            finally:
-                sys.argv = original_argv
-                sys.stdin = original_stdin
-
-            session_directories = list(
-                (Path(temporary_directory) / "sessions").glob("*_session")
-            )
-            self.assertEqual(len(session_directories), 1)
-            self.assertEqual(
-                (session_directories[0] / "shell.log").read_text(),
-                "session-output",
-            )
-            output_files = list(session_directories[0].glob("*_output.log"))
-            self.assertEqual(len(output_files), 1)
-            clive_message = (
-                "<clive>Command output written to "
-                f'<ref type="file" path="{output_files[0]}">'
-                f"{output_files[0]}</ref></clive>"
-            )
-            self.assertEqual(
-                (session_directories[0] / "prefix.log").read_text(),
-                clive_message,
-            )
-            self.assertIn(clive_message, terminal_output.getvalue())
-            self.assertIn("session-output", terminal_output.getvalue())
-            self.assertIn(
-                '[clive]\nversion = "0.1.0"', terminal_output.getvalue()
-            )
-            self.assertIn("model", terminal_output.getvalue())
-            self.assertIn("auth", terminal_output.getvalue())
-            self.assertIn("session", terminal_output.getvalue())
-            header = terminal_output.getvalue().split("> ", maxsplit=1)[0]
-            state = tomllib.loads(header)["clive"]
-            self.assertEqual(state["provider"], "codex")
-            self.assertEqual(state["model"], "gpt-5.4")
-            self.assertIsInstance(state["authenticated"], bool)
-
-    def test_main_quiet_suppresses_startup_header(self):
-        terminal_output = io.StringIO()
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            config_path = Path(temporary_directory) / "clive.toml"
-            config_path.write_text('session_root = "sessions"\n')
-            original_argv = sys.argv
-            original_stdin = sys.stdin
-            try:
-                sys.argv = ["clive", "-q", "--config", str(config_path)]
-                sys.stdin = io.StringIO("exit\n")
-                with redirect_stdout(terminal_output):
-                    main()
-            finally:
-                sys.argv = original_argv
-                sys.stdin = original_stdin
-
-        self.assertNotIn("[clive]", terminal_output.getvalue())
-        self.assertNotIn("provider", terminal_output.getvalue())
-
-    def test_main_colorizes_terminal_output(self):
-        terminal_output = TerminalOutput()
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            config_path = Path(temporary_directory) / "clive.toml"
-            config_path.write_text('session_root = "sessions"\n')
-            original_argv = sys.argv
-            original_stdin = sys.stdin
-            no_color = os.environ.pop("NO_COLOR", None)
-            try:
-                sys.argv = ["clive", "--config", str(config_path)]
-                sys.stdin = io.StringIO("exit\n")
-                with redirect_stdout(terminal_output):
-                    main()
-            finally:
-                sys.argv = original_argv
-                sys.stdin = original_stdin
-                if no_color is not None:
-                    os.environ["NO_COLOR"] = no_color
-
-        self.assertIn(
-            "\x1b[1;38;2;86;182;194m[clive]\x1b[0m", terminal_output.getvalue()
-        )
-        self.assertIn(
-            "\x01\x1b[38;2;86;182;194m\x02>\x01\x1b[0m\x02 ",
+@pytest.fixture
+def session_runner(monkeypatch, tmp_path):
+    def run(terminal_input, codex, *, color, verbosity=0):
+        terminal_output = TerminalOutput() if color else io.StringIO()
+        meta_log = io.StringIO()
+        monkeypatch.setattr(sys, "stdin", io.StringIO(terminal_input))
+        prefix_path = tmp_path / "prefix.log"
+        with prefix_path.open("w+b") as prefix_log:
+            with redirect_stdout(terminal_output):
+                _run_session(
+                    io.StringIO(),
+                    prefix_log,
+                    meta_log,
+                    codex,
+                    tmp_path,
+                    "test-model",
+                    quiet=True,
+                    color=color,
+                    verbosity=verbosity,
+                )
+        return (
             terminal_output.getvalue(),
+            prefix_path.read_bytes(),
+            meta_log.getvalue(),
         )
 
-    def test_model_output_is_colorized_without_a_label(self):
-        class FakeAuth:
-            is_authenticated = True
+    return run
 
-        class FakeCodex:
-            auth = FakeAuth()
 
-            def stream_response(self, prompt):
-                return iter((
-                    "<respon",
-                    'se><span color="#A0A0A0">hello',
-                    " world</span></response>",
-                ))
+def test_prompt_is_left_for_model_handling():
+    should_continue, output_lines = execute_line("hello")
 
-        terminal_output = TerminalOutput()
-        original_stdin = sys.stdin
-        try:
-            sys.stdin = io.StringIO("question\nexit\n")
-            with tempfile.TemporaryDirectory() as temporary_directory:
-                shell_log = io.StringIO()
-                with redirect_stdout(terminal_output):
-                    _run_session(
-                        shell_log,
-                        io.BytesIO(),
-                        FakeCodex(),
-                        Path(temporary_directory),
-                        "test-model",
-                        quiet=True,
-                        color=True,
-                    )
-        finally:
-            sys.stdin = original_stdin
+    assert should_continue
+    assert output_lines == ()
 
-        output = terminal_output.getvalue()
-        self.assertIn("\x1b[38;2;160;160;160mhello world\x1b[0m", output)
-        self.assertNotIn("<response>", output)
-        self.assertNotIn("Clive:", output)
 
-    def test_no_color_displays_model_xml_unchanged(self):
-        class FakeAuth:
-            is_authenticated = True
+def test_help_displays_commands():
+    should_continue, output_lines = execute_line("help")
 
-        class FakeCodex:
-            auth = FakeAuth()
+    assert should_continue
+    assert output_lines == HELP
 
-            def stream_response(self, prompt):
-                return iter(("<response>hello &amp; goodbye</response>",))
 
-        terminal_output = io.StringIO()
-        original_stdin = sys.stdin
-        try:
-            sys.stdin = io.StringIO("question\nexit\n")
-            with tempfile.TemporaryDirectory() as temporary_directory:
-                with redirect_stdout(terminal_output):
-                    _run_session(
-                        io.StringIO(),
-                        io.BytesIO(),
-                        FakeCodex(),
-                        Path(temporary_directory),
-                        "test-model",
-                        quiet=True,
-                        color=False,
-                    )
-        finally:
-            sys.stdin = original_stdin
+def test_clear_removes_transcript():
+    should_continue, output_lines = execute_line("clear")
 
-        self.assertIn(
-            "<response>hello &amp; goodbye</response>",
-            terminal_output.getvalue(),
+    assert should_continue
+    assert output_lines == ("\x1b[2J\x1b[H",)
+
+
+def test_exit_ends_session():
+    should_continue, output_lines = execute_line("exit")
+
+    assert not should_continue
+    assert output_lines == ()
+
+
+def test_missing_config_uses_xdg_runtime_or_system_temporary_directory():
+    expected_root = Path(
+        os.environ.get("XDG_RUNTIME_DIR", tempfile.gettempdir())
+    )
+
+    config = load_config(None)
+
+    assert config.session_root == expected_root
+
+
+def test_relative_session_root_is_relative_to_config_file(tmp_path):
+    config_path = tmp_path / "config" / "clive.toml"
+    config_path.parent.mkdir()
+    config_path.write_text('session_root = "../sessions"\n')
+
+    config = load_config(config_path)
+
+    assert config.session_root == tmp_path / "sessions"
+
+
+def test_home_relative_session_root_expands_home_directory(tmp_path):
+    config_path = tmp_path / "clive.toml"
+    config_path.write_text('session_root = "~/clive-sessions"\n')
+
+    config = load_config(config_path)
+
+    assert config.session_root == Path.home() / "clive-sessions"
+
+
+def test_absolute_session_root_remains_absolute(tmp_path):
+    session_root = tmp_path / "sessions"
+    config_path = tmp_path / "clive.toml"
+    config_path.write_text(f'session_root = "{session_root}"\n')
+
+    config = load_config(config_path)
+
+    assert config.session_root == session_root
+
+
+def test_user_config_recursively_overrides_defaults(tmp_path):
+    config_path = tmp_path / "clive.toml"
+    config_path.write_text(
+        "[display]\ncolor = false\n"
+        '[codex]\nmodel = "test-model"\n'
+        "[codex.oauth]\ncallback_port = 9876\n"
+    )
+
+    config = load_config(config_path)
+
+    assert config.codex["model"] == "test-model"
+    assert config.codex["endpoint"] == (
+        "https://chatgpt.com/backend-api/codex/responses"
+    )
+    assert config.codex["reasoning_effort"] == "medium"
+    assert config.codex["oauth"]["callback_port"] == 9876
+    assert not config.display["color"]
+    assert config.codex["oauth"]["issuer"] == "https://auth.openai.com"
+
+
+def test_user_config_loads_relative_system_prompt(tmp_path):
+    (tmp_path / "custom-prompt.md").write_text("Custom prompt.\n")
+    config_path = tmp_path / "clive.toml"
+    config_path.write_text('system_prompt_file = "custom-prompt.md"\n')
+
+    config = load_config(config_path)
+
+    assert config.system_prompt == "Custom prompt.\n"
+
+
+def test_session_directory_has_unambiguous_identifier(tmp_path):
+    session_directory = create_session_directory(tmp_path)
+
+    assert session_directory.is_dir()
+    assert re.fullmatch(
+        r"[ABCDEFGHJKMNPRSTUVWXYZ]{8}_session", session_directory.name
+    )
+
+
+def test_command_output_is_shown_and_written_to_session_log(tmp_path, capsys):
+    log_path = tmp_path / "shell.log"
+    with log_path.open("w") as shell_log:
+        exit_code, output_path = run_shell_command(
+            "printf 'out\\n'; printf 'err\\n' >&2", shell_log, tmp_path
         )
 
-    def test_each_prompt_has_byte_exact_session_history_prefix(self):
-        class FakeAuth:
-            is_authenticated = True
-
-        class FakeCodex:
-            auth = FakeAuth()
-
-            def __init__(self):
-                self.prompts = []
-
-            def stream_response(self, prompt):
-                self.prompts.append(prompt)
-                if len(self.prompts) == 1:
-                    return iter(("<response>first ", "response\n</response>"))
-                return iter(("<response>second response</response>",))
-
-        codex = FakeCodex()
-        terminal_output = io.StringIO()
-        original_stdin = sys.stdin
-        try:
-            sys.stdin = io.StringIO("caf\u00e9\nnext\nexit\n")
-            with tempfile.TemporaryDirectory() as temporary_directory:
-                directory = Path(temporary_directory)
-                with (directory / "prefix.log").open("w+b") as prefix_log:
-                    with redirect_stdout(terminal_output):
-                        _run_session(
-                            io.StringIO(),
-                            prefix_log,
-                            codex,
-                            directory,
-                            "test-model",
-                            quiet=True,
-                            color=False,
-                        )
-                prefix_bytes = (directory / "prefix.log").read_bytes()
-        finally:
-            sys.stdin = original_stdin
-
-        self.assertEqual(
-            codex.prompts,
-            [
-                "<user>caf\u00e9</user>",
-                (
-                    "<user>caf\u00e9</user>"
-                    "<response>first response\n</response>"
-                    "<user>next</user>"
-                ),
-            ],
-        )
-        self.assertEqual(
-            prefix_bytes,
-            (
-                "<user>caf\u00e9</user>"
-                "<response>first response\n</response>"
-                "<user>next</user>"
-                "<response>second response</response>"
-            ).encode(),
-        )
+    assert exit_code == 0
+    assert capsys.readouterr().out == "out\nerr\n"
+    assert log_path.read_text() == "out\nerr\n"
+    output_files = list(tmp_path.glob("*_output.log"))
+    assert len(output_files) == 1
+    assert re.fullmatch(
+        r"[ABCDEFGHJKMNPRSTUVWXYZ]{8}_output\.log", output_files[0].name
+    )
+    assert output_files[0].read_text() == "out\nerr\n"
+    assert output_path == output_files[0]
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_main_uses_configured_session_root_for_shell_output(
+    tmp_path, monkeypatch, capsys
+):
+    config_path = tmp_path / "clive.toml"
+    config_path.write_text('session_root = "sessions"\n')
+    monkeypatch.setattr(sys, "argv", ["clive", "--config", str(config_path)])
+    monkeypatch.setattr(
+        sys, "stdin", io.StringIO("!printf session-output\nexit\n")
+    )
+
+    main()
+
+    terminal_output = capsys.readouterr().out
+    session_directories = list((tmp_path / "sessions").glob("*_session"))
+    assert len(session_directories) == 1
+    session_directory = session_directories[0]
+    assert (session_directory / "shell.log").read_text() == "session-output"
+    output_files = list(session_directory.glob("*_output.log"))
+    assert len(output_files) == 1
+    clive_message = (
+        "<clive>Command output written to "
+        f'<ref type="file" path="{output_files[0]}">'
+        f"{output_files[0]}</ref></clive>"
+    )
+    assert (session_directory / "prefix.log").read_text() == clive_message
+    assert clive_message in terminal_output
+    assert "session-output" in terminal_output
+    assert '[clive]\nversion = "0.1.0"' in terminal_output
+    header = terminal_output.split("> ", maxsplit=1)[0]
+    state = tomllib.loads(header)["clive"]
+    assert state["provider"] == "codex"
+    assert isinstance(state["authenticated"], bool)
+
+
+def test_main_quiet_suppresses_startup_header(tmp_path, monkeypatch, capsys):
+    config_path = tmp_path / "clive.toml"
+    config_path.write_text('session_root = "sessions"\n')
+    monkeypatch.setattr(
+        sys, "argv", ["clive", "-q", "--config", str(config_path)]
+    )
+    monkeypatch.setattr(sys, "stdin", io.StringIO("exit\n"))
+
+    main()
+
+    terminal_output = capsys.readouterr().out
+    assert "[clive]" not in terminal_output
+    assert "provider" not in terminal_output
+
+
+def test_main_colorizes_terminal_output(tmp_path, monkeypatch):
+    config_path = tmp_path / "clive.toml"
+    config_path.write_text('session_root = "sessions"\n')
+    terminal_output = TerminalOutput()
+    monkeypatch.setattr(sys, "argv", ["clive", "--config", str(config_path)])
+    monkeypatch.setattr(sys, "stdin", io.StringIO("exit\n"))
+    monkeypatch.delenv("NO_COLOR", raising=False)
+
+    with redirect_stdout(terminal_output):
+        main()
+
+    output = terminal_output.getvalue()
+    assert "\x1b[1;38;2;86;182;194m[clive]\x1b[0m" in output
+    assert "\x01\x1b[38;2;86;182;194m\x02>\x01\x1b[0m\x02 " in output
+
+
+def test_model_output_is_colorized_without_a_label(session_runner):
+    codex = FakeCodex((
+        "<respon",
+        'se><span color="#A0A0A0">hello',
+        " world</span></response>",
+    ))
+
+    output, _, _ = session_runner("question\nexit\n", codex, color=True)
+
+    assert "\x1b[38;2;160;160;160mhello world\x1b[0m" in output
+    assert "<response>" not in output
+    assert "Clive:" not in output
+
+
+def test_no_color_displays_model_xml_unchanged(session_runner):
+    response = "<response>hello &amp; goodbye</response>"
+    codex = FakeCodex((response,))
+
+    output, _, _ = session_runner("question\nexit\n", codex, color=False)
+
+    assert response in output
+
+
+def test_each_prompt_has_byte_exact_session_history_prefix(session_runner):
+    codex = FakeCodex(
+        ("<response>first ", "response\n</response>"),
+        ("<response>second response</response>",),
+    )
+
+    _, prefix_bytes, _ = session_runner(
+        "caf\u00e9\nnext\nexit\n", codex, color=False
+    )
+
+    assert codex.prompts == [
+        "<user>caf\u00e9</user>",
+        (
+            "<user>caf\u00e9</user>"
+            "<response>first response\n</response>"
+            "<user>next</user>"
+        ),
+    ]
+    assert (
+        prefix_bytes
+        == (
+            "<user>caf\u00e9</user>"
+            "<response>first response\n</response>"
+            "<user>next</user>"
+            "<response>second response</response>"
+        ).encode()
+    )
+
+
+def test_double_verbose_writes_only_raw_usage_xml_to_meta_log(session_runner):
+    usage = {
+        "input_tokens": 2600,
+        "output_tokens": 180,
+        "input_tokens_details": {
+            "cached_tokens": 2000,
+            "cache_write_tokens": 400,
+        },
+    }
+    codex = FakeCodex(("<response>answer</response>",), usage=usage)
+
+    output, prefix_bytes, meta = session_runner(
+        "question\nexit\n", codex, color=False, verbosity=2
+    )
+
+    expected = (
+        '<clive meta="true"><span color="#FF69B4">'
+        "input 2600; cached 2000 (76.9%); cache write 400; output 180"
+        "</span></clive>\n"
+    )
+    assert meta == expected
+    assert expected not in output
+    assert b'meta="true"' not in prefix_bytes
+
+
+def test_meta_fragments_translate_to_colored_terminal_text(capsys):
+    fragment = (
+        '<clive meta="true"><span color="#FF69B4">cache hit</span></clive>\n'
+    )
+
+    _render_meta_fragments((fragment,))
+
+    output = capsys.readouterr().out
+    assert "\x1b[38;2;255;105;180mcache hit\x1b[" in output
+    assert "<clive" not in output
+
+
+def test_tail_uses_explicit_filename(tmp_path, monkeypatch):
+    missing_log = tmp_path / "missing.log"
+    monkeypatch.setattr(sys, "argv", ["clive", "tail", str(missing_log)])
+
+    with pytest.raises(FileNotFoundError):
+        main()

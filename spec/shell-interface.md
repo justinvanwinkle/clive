@@ -27,6 +27,11 @@ panels.
 - Unless `-q` or `--quiet` is passed, startup prints the Clive version, current
   provider and model, authentication status, and session directory as a valid
   `[clive]` TOML table.
+- `-vv` records response-usage metadata as raw XML fragments in `meta.log`
+  inside the session directory. Metadata is never written to terminal output or
+  `prefix.log`.
+- `clive tail FILE` translates FILE's existing XML fragments to ANSI-colored
+  terminal text and follows appended fragments until interrupted.
 - Terminal output uses ANSI color when standard output is a terminal,
   `[display].color` is true, and `NO_COLOR` is unset. Redirected output contains
   no color escapes.

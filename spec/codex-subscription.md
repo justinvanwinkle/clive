@@ -31,14 +31,18 @@ Status: IMPLEMENTED
 - Clive implements HTTP and server-sent event handling with Python's standard
   library. Core API functionality has no third-party runtime dependencies.
 - Clive sends ordinary shell input to the OpenAI Responses-compatible Codex
-  endpoint using the `gpt-5.4` model.
+  endpoint using the `gpt-5.6-sol` model with medium reasoning effort.
 - Requests use the OAuth bearer token and ChatGPT account ID and identify their
   origin as `clive`.
 - Every request in one Clive session uses that session's 8-character ID as its
   Codex `session_id` header.
+- Every request also sends that same stable session ID as `prompt_cache_key` to
+  improve routing to matching GPT-5.6 prompt-cache entries.
 - Requests do not ask the server to store responses.
 - Clive prints response text deltas as they arrive and prints a newline when
   the response completes.
+- Clive reads token and prompt-cache usage from the final `response.completed`
+  event so verbose sessions can record it separately from conversation history.
 - Before each request, Clive prefixes a legal XML `<user>` fragment containing
   the new input with the exact contents of the session's `prefix.log`. The
   resulting input starts byte-for-byte with all preceding conversation

@@ -27,4 +27,6 @@ class Codex:
             model=self._config["model"],
             instructions=self._system_prompt,
             prompt=prompt,
+            prompt_cache_key=self._session_id,
+            reasoning_effort=self._config["reasoning_effort"],
         )

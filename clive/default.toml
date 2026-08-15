@@ -6,8 +6,9 @@ color = true
 
 [codex]
 endpoint = "https://chatgpt.com/backend-api/codex/responses"
-model = "gpt-5.4"
+model = "gpt-5.6-sol"
 originator = "opencode"
+reasoning_effort = "medium"
 
 [codex.oauth]
 issuer = "https://auth.openai.com"

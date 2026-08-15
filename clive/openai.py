@@ -7,10 +7,14 @@ class ResponsesClient:
         self._endpoint = endpoint
         self._headers = dict(headers)
 
-    def stream_text(self, *, model, instructions, prompt):
+    def stream_text(
+        self, *, model, instructions, prompt, prompt_cache_key, reasoning_effort
+    ):
         payload = {
             "model": model,
             "instructions": instructions,
+            "prompt_cache_key": prompt_cache_key,
+            "reasoning": {"effort": reasoning_effort},
             "input": [
                 {
                     "role": "user",
@@ -34,3 +38,7 @@ class ResponsesClient:
                 elif event_type == "response.failed":
                     message = f"response failed: {event['response']['error']}"
                     raise RuntimeError(message)
+                elif event_type == "response.completed":
+                    return event["response"]["usage"]
+        message = "response stream ended before completion"
+        raise RuntimeError(message)

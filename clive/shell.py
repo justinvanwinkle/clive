@@ -5,8 +5,10 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import webbrowser
+from contextlib import suppress
 from importlib.metadata import version
 from importlib.resources import files
 from pathlib import Path
@@ -134,7 +136,19 @@ def main():
     parser.add_argument(
         "-q", "--quiet", action="store_true", help="suppress startup state"
     )
+    parser.add_argument(
+        "-v", "--verbose", action="count", default=0, help="record metadata"
+    )
+    parser.add_argument("command", nargs="?", choices=("tail",))
+    parser.add_argument("file", nargs="?", type=Path)
     arguments = parser.parse_args()
+
+    if arguments.command == "tail":
+        if arguments.file is None:
+            parser.error("tail requires a file")
+        with suppress(KeyboardInterrupt):
+            _tail_meta_log(arguments.file.expanduser())
+        return
 
     config = load_config(arguments.config)
     session_directory = create_session_directory(config.session_root)
@@ -154,20 +168,34 @@ def main():
             "w", encoding="utf-8"
         ) as shell_log,
         (session_directory / "prefix.log").open("w+b") as prefix_log,
+        (session_directory / "meta.log").open(
+            "w", encoding="utf-8"
+        ) as meta_log,
     ):
         _run_session(
             shell_log,
             prefix_log,
+            meta_log,
             codex,
             session_directory,
             config.codex["model"],
             quiet=arguments.quiet,
             color=color,
+            verbosity=arguments.verbose,
         )
 
 
 def _run_session(
-    shell_log, prefix_log, codex, session_directory, model, *, quiet, color
+    shell_log,
+    prefix_log,
+    meta_log,
+    codex,
+    session_directory,
+    model,
+    *,
+    quiet,
+    color,
+    verbosity,
 ):
     if not quiet:
         _print_header(codex.auth, session_directory, model, color)
@@ -226,10 +254,21 @@ def _run_session(
             continue
 
         _append_prefix(prefix_log, user_message)
-        with _XmlTerminalFilter(color) as terminal_filter:
-            for delta in response:
-                _append_prefix(prefix_log, delta)
-                terminal_filter.feed(delta)
+        usage = _stream_response(response, prefix_log, color)
+        if verbosity >= 2:
+            meta_log.write(f"{_usage_meta_message(usage)}\n")
+            meta_log.flush()
+
+
+def _stream_response(response, prefix_log, color):
+    with _XmlTerminalFilter(color) as terminal_filter:
+        while True:
+            try:
+                delta = next(response)
+            except StopIteration as completed:
+                return completed.value
+            _append_prefix(prefix_log, delta)
+            terminal_filter.feed(delta)
 
 
 def _prompt_with_history(prefix_log, line):
@@ -247,6 +286,42 @@ def _append_prefix(prefix_log, text):
 def _display_xml(fragment, color):
     with _XmlTerminalFilter(color) as terminal_filter:
         terminal_filter.feed(fragment)
+
+
+def _usage_meta_message(usage):
+    input_tokens = usage["input_tokens"]
+    output_tokens = usage["output_tokens"]
+    details = usage["input_tokens_details"]
+    cached_tokens = details["cached_tokens"]
+    cache_write_tokens = details["cache_write_tokens"]
+    cache_rate = 100 * cached_tokens / input_tokens if input_tokens else 0
+    text = (
+        f"input {input_tokens}; cached {cached_tokens} ({cache_rate:.1f}%); "
+        f"cache write {cache_write_tokens}; output {output_tokens}"
+    )
+    return (
+        '<clive meta="true"><span color="#FF69B4">'
+        f"{escape(text)}</span></clive>"
+    )
+
+
+def _render_meta_fragments(fragments):
+    for fragment in fragments:
+        _display_xml(fragment, color=True)
+
+
+def _tail_meta_log(meta_path):
+    pending = ""
+    with meta_path.open(encoding="utf-8") as meta_log:
+        while True:
+            chunk = meta_log.read()
+            if not chunk:
+                time.sleep(0.1)
+                continue
+            pending += chunk
+            while "\n" in pending:
+                fragment, pending = pending.split("\n", maxsplit=1)
+                _render_meta_fragments((f"{fragment}\n",))
 
 
 def _truecolor(value):
