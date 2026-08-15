@@ -1,6 +1,15 @@
+import io
+import re
+import tempfile
 import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
 
-from clive.shell import HELP, execute_line
+from clive.shell import create_session_directory
+from clive.shell import execute_line
+from clive.shell import HELP
+from clive.shell import load_config
+from clive.shell import run_shell_command
 
 
 class ExecuteLineTest(unittest.TestCase):
@@ -27,6 +36,68 @@ class ExecuteLineTest(unittest.TestCase):
 
         self.assertFalse(should_continue)
         self.assertEqual(output_lines, ())
+
+
+class ConfigTest(unittest.TestCase):
+    def test_relative_session_root_is_relative_to_config_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_path = Path(temporary_directory) / "config" / "clive.toml"
+            config_path.parent.mkdir()
+            config_path.write_text('session_root = "../sessions"\n')
+
+            config = load_config(config_path)
+
+            self.assertEqual(
+                config.session_root, Path(temporary_directory) / "sessions"
+            )
+
+    def test_home_relative_session_root_expands_home_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_path = Path(temporary_directory) / "clive.toml"
+            config_path.write_text('session_root = "~/clive-sessions"\n')
+
+            config = load_config(config_path)
+
+            self.assertEqual(
+                config.session_root, Path.home() / "clive-sessions"
+            )
+
+    def test_absolute_session_root_remains_absolute(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            session_root = Path(temporary_directory) / "sessions"
+            config_path = Path(temporary_directory) / "clive.toml"
+            config_path.write_text(f'session_root = "{session_root}"\n')
+
+            config = load_config(config_path)
+
+            self.assertEqual(config.session_root, session_root)
+
+    def test_session_directory_has_eight_digit_identifier(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            session_directory = create_session_directory(
+                Path(temporary_directory)
+            )
+
+            self.assertTrue(session_directory.is_dir())
+            self.assertRegex(
+                session_directory.name, re.compile(r"^\d{8}_session$")
+            )
+
+
+class RunShellCommandTest(unittest.TestCase):
+    def test_command_output_is_shown_and_written_to_session_log(self) -> None:
+        terminal_output = io.StringIO()
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            log_path = Path(temporary_directory) / "shell.log"
+            with log_path.open("w") as shell_log:
+                with redirect_stdout(terminal_output):
+                    exit_code = run_shell_command(
+                        "printf 'hello\\n'", shell_log
+                    )
+
+            self.assertEqual(exit_code, 0)
+            self.assertEqual(terminal_output.getvalue(), "hello\n")
+            self.assertEqual(log_path.read_text(), "hello\n")
 
 
 if __name__ == "__main__":

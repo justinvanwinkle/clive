@@ -8,11 +8,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
 
-from clive.codex_auth import CodexAuth, CredentialStore, Credentials
+from clive.codex_auth import CodexAuth, Credentials, CredentialStore
 
 
 def jwt(claims: dict[str, object]) -> str:
-    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    payload = (
+        base64
+        .urlsafe_b64encode(json.dumps(claims).encode())
+        .decode()
+        .rstrip("=")
+    )
     return f"header.{payload}.signature"
 
 
@@ -31,9 +36,13 @@ class CredentialStoreTest(unittest.TestCase):
 
 
 class CodexAuthTest(unittest.TestCase):
-    def test_device_authorization_exchanges_and_stores_credentials(self) -> None:
+    def test_device_authorization_exchanges_and_stores_credentials(
+        self,
+    ) -> None:
         requests: list[tuple[str, object]] = []
-        token = jwt({"https://api.openai.com/auth": {"chatgpt_account_id": "acct-1"}})
+        token = jwt({
+            "https://api.openai.com/auth": {"chatgpt_account_id": "acct-1"}
+        })
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:
@@ -41,30 +50,27 @@ class CodexAuthTest(unittest.TestCase):
                 body = self.rfile.read(length)
                 if self.path == "/api/accounts/deviceauth/usercode":
                     requests.append((self.path, json.loads(body)))
-                    self._json(
-                        {
-                            "device_auth_id": "device-1",
-                            "user_code": "ABCD-EFGH",
-                            "interval": "1",
-                        }
-                    )
+                    self._json({
+                        "device_auth_id": "device-1",
+                        "user_code": "ABCD-EFGH",
+                        "interval": "1",
+                    })
                     return
                 if self.path == "/api/accounts/deviceauth/token":
                     requests.append((self.path, json.loads(body)))
-                    self._json(
-                        {"authorization_code": "code-1", "code_verifier": "verify-1"}
-                    )
+                    self._json({
+                        "authorization_code": "code-1",
+                        "code_verifier": "verify-1",
+                    })
                     return
                 if self.path == "/oauth/token":
                     requests.append((self.path, parse_qs(body.decode())))
-                    self._json(
-                        {
-                            "id_token": token,
-                            "access_token": "access-1",
-                            "refresh_token": "refresh-1",
-                            "expires_in": 3600,
-                        }
-                    )
+                    self._json({
+                        "id_token": token,
+                        "access_token": "access-1",
+                        "refresh_token": "refresh-1",
+                        "expires_in": 3600,
+                    })
                     return
                 self.send_error(404)
 
@@ -106,6 +112,7 @@ class CodexAuthTest(unittest.TestCase):
         )
         token_fields = requests[2][1]
         self.assertIsInstance(token_fields, dict)
+        assert isinstance(token_fields, dict)
         self.assertEqual(token_fields["grant_type"], ["authorization_code"])
         self.assertEqual(token_fields["code_verifier"], ["verify-1"])
 

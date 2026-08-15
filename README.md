@@ -17,3 +17,16 @@ functionality:
 
 This one-to-one relationship is mandatory. Neither unspecified functionality nor
 unimplemented, unmarked specifications may be merged.
+
+## Code Rules
+
+- Keep lines at or below 80 characters.
+- Use absolute imports. Do not use relative imports.
+- Do not use dataclasses.
+- Omit type annotations unless ty cannot validate an important contract through
+  inference. Run ty on unannotated code and fix every diagnostic; do not suppress
+  ty rules without a concrete reason.
+- Do not use Python async functionality. Use threads and thread-safe queues when
+  concurrency is required.
+- Core functionality uses the Python standard library. In particular, HTTP uses
+  `urllib`; do not add `requests` or another HTTP dependency.

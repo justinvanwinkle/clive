@@ -16,10 +16,10 @@ class ResponsesClientTest(unittest.TestCase):
                 received["headers"] = dict(self.headers)
                 received["payload"] = json.loads(self.rfile.read(length))
                 body = (
-                    'data: {"type":"response.output_text.delta","delta":"hello"}\n\n'
-                    'data: {"type":"response.output_text.delta","delta":" world"}\n\n'
-                    'data: {"type":"response.completed","response":{}}\n\n'
-                ).encode()
+                    b'data: {"type":"response.output_text.delta","delta":"hello"}\n\n'
+                    b'data: {"type":"response.output_text.delta","delta":" world"}\n\n'
+                    b'data: {"type":"response.completed","response":{}}\n\n'
+                )
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Content-Length", str(len(body)))
@@ -34,9 +34,13 @@ class ResponsesClientTest(unittest.TestCase):
         thread.start()
         try:
             endpoint = f"http://127.0.0.1:{server.server_port}/responses"
-            client = ResponsesClient(endpoint, {"Authorization": "Bearer token"})
+            client = ResponsesClient(
+                endpoint, {"Authorization": "Bearer token"}
+            )
 
-            deltas = list(client.stream_text(model="test-model", prompt="hello?"))
+            deltas = list(
+                client.stream_text(model="test-model", prompt="hello?")
+            )
         finally:
             server.shutdown()
             thread.join()
@@ -59,6 +63,7 @@ class ResponsesClientTest(unittest.TestCase):
         )
         headers = received["headers"]
         self.assertIsInstance(headers, dict)
+        assert isinstance(headers, dict)
         self.assertEqual(headers["Authorization"], "Bearer token")
 
 

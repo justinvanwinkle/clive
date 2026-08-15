@@ -8,12 +8,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
-from .http import HttpError, request_json
+from clive.http import HttpError
+from clive.http import request_json
 
 ISSUER = "https://auth.openai.com"
 CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 DEVICE_VERIFICATION_URL = f"{ISSUER}/codex/device"
-DEVICE_REDIRECT_URL = f"{ISSUER}/deviceauth/callback"
 
 
 @dataclass(frozen=True)
@@ -31,6 +31,10 @@ class DeviceAuthorization:
     interval_seconds: int
 
 
+class NotAuthenticated(RuntimeError):
+    pass
+
+
 class CredentialStore:
     def __init__(self, path: Path) -> None:
         self._path = path
@@ -38,7 +42,9 @@ class CredentialStore:
     @classmethod
     def default(cls) -> "CredentialStore":
         data_home = os.environ.get("XDG_DATA_HOME")
-        root = Path(data_home) if data_home else Path.home() / ".local" / "share"
+        root = (
+            Path(data_home) if data_home else Path.home() / ".local" / "share"
+        )
         return cls(root / "clive" / "auth.json")
 
     def load(self) -> Credentials | None:
@@ -46,7 +52,8 @@ class CredentialStore:
             return None
         value = json.loads(self._path.read_text(encoding="utf-8"))
         if not isinstance(value, dict):
-            raise ValueError(f"expected JSON object in {self._path}")
+            message = f"expected JSON object in {self._path}"
+            raise TypeError(message)
         return Credentials(
             access_token=_required_string(value, "access_token"),
             refresh_token=_required_string(value, "refresh_token"),
@@ -115,7 +122,9 @@ class CodexAuth:
             interval_seconds=max(interval, 1),
         )
 
-    def complete_device_authorization(self, device: DeviceAuthorization) -> Credentials:
+    def complete_device_authorization(
+        self, device: DeviceAuthorization
+    ) -> Credentials:
         deadline = time.monotonic() + 15 * 60
         while time.monotonic() < deadline:
             try:
@@ -127,18 +136,22 @@ class CodexAuth:
                 continue
 
             credentials = self._exchange_authorization_code(
-                authorization_code=_required_string(response, "authorization_code"),
+                authorization_code=_required_string(
+                    response, "authorization_code"
+                ),
                 code_verifier=_required_string(response, "code_verifier"),
             )
             self._store.save(credentials)
             return credentials
 
-        raise TimeoutError("Codex device authorization timed out after 15 minutes")
+        message = "Codex login timed out"
+        raise TimeoutError(message)
 
     def valid_credentials(self) -> Credentials:
         credentials = self._store.load()
         if credentials is None:
-            raise RuntimeError("not signed in; run 'login'")
+            message = "Not signed in. Run 'login'."
+            raise NotAuthenticated(message)
         if credentials.expires_at >= time.time() + 60:
             return credentials
 
@@ -149,13 +162,13 @@ class CodexAuth:
     def logout(self) -> None:
         self._store.delete()
 
-    def _poll_device_authorization(self, device: DeviceAuthorization) -> dict[str, Any]:
-        payload = json.dumps(
-            {
-                "device_auth_id": device.device_auth_id,
-                "user_code": device.user_code,
-            }
-        ).encode("utf-8")
+    def _poll_device_authorization(
+        self, device: DeviceAuthorization
+    ) -> dict[str, Any]:
+        payload = json.dumps({
+            "device_auth_id": device.device_auth_id,
+            "user_code": device.user_code,
+        }).encode("utf-8")
         return request_json(
             f"{self._issuer}/api/accounts/deviceauth/token",
             body=payload,
@@ -165,25 +178,21 @@ class CodexAuth:
     def _exchange_authorization_code(
         self, *, authorization_code: str, code_verifier: str
     ) -> Credentials:
-        response = self._request_token(
-            {
-                "grant_type": "authorization_code",
-                "code": authorization_code,
-                "redirect_uri": DEVICE_REDIRECT_URL,
-                "client_id": self._client_id,
-                "code_verifier": code_verifier,
-            }
-        )
+        response = self._request_token({
+            "grant_type": "authorization_code",
+            "code": authorization_code,
+            "redirect_uri": f"{self._issuer}/deviceauth/callback",
+            "client_id": self._client_id,
+            "code_verifier": code_verifier,
+        })
         return _credentials_from_token_response(response)
 
     def _refresh(self, credentials: Credentials) -> Credentials:
-        response = self._request_token(
-            {
-                "grant_type": "refresh_token",
-                "refresh_token": credentials.refresh_token,
-                "client_id": self._client_id,
-            }
-        )
+        response = self._request_token({
+            "grant_type": "refresh_token",
+            "refresh_token": credentials.refresh_token,
+            "client_id": self._client_id,
+        })
         return _credentials_from_token_response(
             response, fallback_account_id=credentials.account_id
         )
@@ -206,7 +215,8 @@ def _credentials_from_token_response(
     if account_id is None:
         account_id = fallback_account_id
     if account_id is None:
-        raise ValueError("OpenAI token response contains no ChatGPT account ID")
+        message = "OpenAI response has no account ID"
+        raise ValueError(message)
     return Credentials(
         access_token=access_token,
         refresh_token=_required_string(response, "refresh_token"),
@@ -240,7 +250,9 @@ def _extract_account_id(token: object) -> str | None:
     organizations = claims.get("organizations")
     if isinstance(organizations, list) and organizations:
         organization = organizations[0]
-        if isinstance(organization, dict) and isinstance(organization.get("id"), str):
+        if isinstance(organization, dict) and isinstance(
+            organization.get("id"), str
+        ):
             return organization["id"]
     return None
 
@@ -248,12 +260,14 @@ def _extract_account_id(token: object) -> str | None:
 def _required_string(value: dict[str, Any], key: str) -> str:
     item = value[key]
     if not isinstance(item, str):
-        raise ValueError(f"{key} must be a string")
+        message = f"{key} must be a string"
+        raise TypeError(message)
     return item
 
 
 def _required_number(value: dict[str, Any], key: str) -> float:
     item = value[key]
-    if not isinstance(item, int | float):
-        raise ValueError(f"{key} must be a number")
+    if isinstance(item, bool) or not isinstance(item, int | float):
+        message = f"{key} must be a number"
+        raise TypeError(message)
     return float(item)

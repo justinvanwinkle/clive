@@ -1,6 +1,8 @@
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
+from collections.abc import Mapping
 
-from .http import iter_server_sent_events, open_json_stream
+from clive.http import iter_server_sent_events
+from clive.http import open_json_stream
 
 
 class ResponsesClient:
@@ -21,16 +23,16 @@ class ResponsesClient:
             "stream": True,
         }
         with open_json_stream(
-            self._endpoint,
-            payload=payload,
-            headers=self._headers,
+            self._endpoint, payload=payload, headers=self._headers
         ) as response:
             for event in iter_server_sent_events(response):
                 event_type = event["type"]
                 if event_type == "response.output_text.delta":
                     delta = event["delta"]
                     if not isinstance(delta, str):
-                        raise ValueError("response text delta must be a string")
+                        message = "response delta must be text"
+                        raise TypeError(message)
                     yield delta
                 elif event_type == "response.failed":
-                    raise RuntimeError(f"response failed: {event['response']['error']}")
+                    message = f"response failed: {event['response']['error']}"
+                    raise RuntimeError(message)
