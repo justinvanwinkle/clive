@@ -12,6 +12,7 @@ from urllib.parse import parse_qs
 from urllib.parse import urlencode
 from urllib.parse import urlsplit
 
+from clive.auth import NotAuthenticated
 from clive.http import request_json
 
 
@@ -23,10 +24,6 @@ class Credentials(SimpleNamespace):
             account_id=account_id,
             expires_at=expires_at,
         )
-
-
-class NotAuthenticated(RuntimeError):
-    pass
 
 
 class CredentialStore:

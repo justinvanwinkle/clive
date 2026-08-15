@@ -16,10 +16,13 @@ from xml.parsers import expat
 from xml.sax.saxutils import escape
 from xml.sax.saxutils import quoteattr
 
+from clive.anthropic import Anthropic
+from clive.anthropic import AnthropicAuth
+from clive.auth import AuthenticationUnavailable
+from clive.auth import NotAuthenticated
 from clive.codex import Codex
 from clive.codex_auth import CodexAuth
 from clive.codex_auth import CredentialStore
-from clive.codex_auth import NotAuthenticated
 
 CYAN = "38;2;86;182;194"
 GREEN = "38;2;120;200;140"
@@ -40,11 +43,15 @@ HELP = (
 
 
 class Config:
-    def __init__(self, session_root, system_prompt, display, codex):
+    def __init__(
+        self, session_root, system_prompt, display, provider, codex, anthropic
+    ):
         self.session_root = session_root
         self.system_prompt = system_prompt
         self.display = display
+        self.provider = provider
         self.codex = codex
+        self.anthropic = anthropic
 
 
 class _XmlTerminalFilter:
@@ -152,11 +159,8 @@ def main():
 
     config = load_config(arguments.config)
     session_directory = create_session_directory(config.session_root)
-    codex = Codex(
-        CodexAuth(CredentialStore.default(), config.codex["oauth"]),
-        config.codex,
-        config.system_prompt,
-        session_directory.name.removesuffix("_session"),
+    model_client = _create_model_client(
+        config, session_directory.name.removesuffix("_session")
     )
     color = (
         config.display["color"]
@@ -180,9 +184,10 @@ def main():
             prefix_log,
             meta_log,
             conversation_log,
-            codex,
+            model_client,
             session_directory,
-            config.codex["model"],
+            model_client.provider,
+            model_client.model,
             quiet=arguments.quiet,
             color=color,
             verbosity=arguments.verbose,
@@ -194,8 +199,9 @@ def _run_session(
     prefix_log,
     meta_log,
     conversation_log,
-    codex,
+    model_client,
     session_directory,
+    provider,
     model,
     *,
     quiet,
@@ -204,7 +210,9 @@ def _run_session(
 ):
     conversation = []
     if not quiet:
-        _print_header(codex.auth, session_directory, model, color)
+        _print_header(
+            model_client.auth, session_directory, provider, model, color
+        )
     while True:
         try:
             line = input(_prompt(color))
@@ -219,19 +227,28 @@ def _run_session(
             _readline.add_history(line)
         command = line.strip()
         if command == "login":
-            _login(codex.auth, color)
+            try:
+                _login(model_client.auth, color)
+            except AuthenticationUnavailable as error:
+                print(_style(str(error), YELLOW, color))
             continue
         if command == "logout":
-            codex.auth.logout()
-            print(_style("Signed out.", YELLOW, color))
+            try:
+                model_client.auth.logout()
+            except AuthenticationUnavailable as error:
+                print(_style(str(error), YELLOW, color))
+            else:
+                print(_style("Signed out.", YELLOW, color))
             continue
         if command == "status":
             status = (
-                "Signed in."
-                if codex.auth.is_authenticated
-                else "Not signed in."
+                "Authenticated."
+                if model_client.auth.is_authenticated
+                else "Not authenticated."
             )
-            status_color = GREEN if codex.auth.is_authenticated else YELLOW
+            status_color = (
+                GREEN if model_client.auth.is_authenticated else YELLOW
+            )
             print(_style(status, status_color, color))
             continue
         if command.startswith("!"):
@@ -258,7 +275,7 @@ def _run_session(
         user_message = f"<user>{escape(line)}</user>"
         user_item = _message_item("user", user_message)
         try:
-            response = codex.stream_response([*conversation, user_item])
+            response = model_client.stream_response([*conversation, user_item])
         except NotAuthenticated as error:
             print(_style(str(error), YELLOW, color))
             continue
@@ -414,13 +431,20 @@ def load_config(config_path):
             )
         system_prompt = system_prompt_path.read_text(encoding="utf-8")
 
+    provider = document["provider"]
+    if provider not in {"anthropic", "codex"}:
+        message = f"unsupported provider {provider!r}"
+        raise ValueError(message)
+
     session_root_value = document["session_root"]
     if not session_root_value:
         return Config(
             _default_session_root(),
             system_prompt,
             document["display"],
+            provider,
             document["codex"],
+            document["anthropic"],
         )
     session_root = Path(session_root_value).expanduser()
     if not session_root.is_absolute():
@@ -429,8 +453,21 @@ def load_config(config_path):
             raise ValueError(message)
         session_root = (resolved_config_path.parent / session_root).resolve()
     return Config(
-        session_root, system_prompt, document["display"], document["codex"]
+        session_root,
+        system_prompt,
+        document["display"],
+        provider,
+        document["codex"],
+        document["anthropic"],
     )
+
+
+def _create_model_client(config, session_id):
+    if config.provider == "anthropic":
+        auth = AnthropicAuth(os.environ.get("ANTHROPIC_API_KEY"))
+        return Anthropic(auth, config.anthropic, config.system_prompt)
+    auth = CodexAuth(CredentialStore.default(), config.codex["oauth"])
+    return Codex(auth, config.codex, config.system_prompt, session_id)
 
 
 def _merge_config(defaults, overrides):
@@ -504,10 +541,10 @@ def _default_session_root():
     return Path(tempfile.gettempdir())
 
 
-def _print_header(auth, session_directory, model, color):
+def _print_header(auth, session_directory, provider, model, color):
     print(_style("[clive]", f"1;{CYAN}", color))
     _print_toml_string("version", version("clive"), color)
-    _print_toml_string("provider", "codex", color)
+    _print_toml_string("provider", provider, color)
     _print_toml_string("model", model, color)
     key = _style("authenticated", CYAN, color)
     authenticated = "true" if auth.is_authenticated else "false"

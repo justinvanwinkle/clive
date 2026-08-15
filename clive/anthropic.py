@@ -1,0 +1,170 @@
+from importlib.metadata import version
+
+from clive.auth import AuthenticationUnavailable
+from clive.auth import NotAuthenticated
+from clive.http import iter_server_sent_events
+from clive.http import open_json_stream
+
+
+class AnthropicAuth:
+    def __init__(self, api_key):
+        self._api_key = api_key
+
+    @property
+    def is_authenticated(self):
+        return bool(self._api_key)
+
+    def valid_api_key(self):
+        if self._api_key:
+            return self._api_key
+        message = "Set ANTHROPIC_API_KEY to use the Anthropic provider."
+        raise NotAuthenticated(message)
+
+    def login(self, visit):
+        message = (
+            "Anthropic uses ANTHROPIC_API_KEY; browser login is unavailable."
+        )
+        raise AuthenticationUnavailable(message)
+
+    def logout(self):
+        message = "Anthropic uses ANTHROPIC_API_KEY; Clive cannot remove it."
+        raise AuthenticationUnavailable(message)
+
+
+class Anthropic:
+    def __init__(self, auth, config, system_prompt):
+        self.auth = auth
+        self.provider = "anthropic"
+        self.model = config["model"]
+        self._config = config
+        self._system_prompt = system_prompt
+
+    def stream_response(self, input_items):
+        client = MessagesClient(
+            self._config["endpoint"],
+            {
+                "x-api-key": self.auth.valid_api_key(),
+                "anthropic-version": "2023-06-01",
+                "User-Agent": f"clive/{version('clive')}",
+            },
+        )
+        return client.stream_text(
+            model=self._config["model"],
+            messages=_messages(input_items),
+            system_prompt=self._system_prompt,
+            max_tokens=self._config["max_tokens"],
+        )
+
+
+class MessagesClient:
+    def __init__(self, endpoint, headers):
+        self._endpoint = endpoint
+        self._headers = dict(headers)
+
+    def stream_text(self, *, model, messages, system_prompt, max_tokens):
+        payload = {
+            "model": model,
+            "system": [
+                {
+                    "type": "text",
+                    "text": system_prompt,
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ],
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "stream": True,
+        }
+        with open_json_stream(
+            self._endpoint,
+            payload=payload,
+            headers=self._headers,
+            request_encoding="identity",
+        ) as response:
+            message_id = None
+            text_parts = []
+            usage = {}
+            for event in iter_server_sent_events(response):
+                event_type = event["type"]
+                if event_type == "message_start":
+                    message = event["message"]
+                    message_id = message["id"]
+                    usage.update(message["usage"])
+                elif event_type == "content_block_start":
+                    block = event["content_block"]
+                    if block["type"] == "text" and block["text"]:
+                        text = block["text"]
+                        text_parts.append(text)
+                        yield text
+                elif event_type == "content_block_delta":
+                    delta = event["delta"]
+                    if delta["type"] == "text_delta":
+                        text = delta["text"]
+                        text_parts.append(text)
+                        yield text
+                elif event_type == "message_delta":
+                    usage.update(event["usage"])
+                elif event_type == "error":
+                    error = event["error"]
+                    message = f"{error['type']}: {error['message']}"
+                    raise RuntimeError(message)
+                elif event_type == "message_stop":
+                    if message_id is None:
+                        message = (
+                            "Anthropic stream stopped before message start"
+                        )
+                        raise RuntimeError(message)
+                    return _completed_message(
+                        message_id, "".join(text_parts), usage
+                    )
+        message = "Anthropic stream ended before message stop"
+        raise RuntimeError(message)
+
+
+def _messages(input_items):
+    messages = []
+    for item in input_items:
+        role = item["role"]
+        if role not in {"assistant", "developer", "user"}:
+            message = f"unsupported conversation role {role!r}"
+            raise ValueError(message)
+        anthropic_role = "assistant" if role == "assistant" else "user"
+        content = []
+        for part in item["content"]:
+            if part["type"] not in {"input_text", "output_text"}:
+                message = f"unsupported conversation content {part['type']!r}"
+                raise ValueError(message)
+            text = part["text"]
+            if not isinstance(text, str):
+                message = "conversation content must be text"
+                raise TypeError(message)
+            content.append({"type": "text", "text": text})
+        messages.append({"role": anthropic_role, "content": content})
+    return messages
+
+
+def _completed_message(message_id, text, usage):
+    non_cached_tokens = usage["input_tokens"]
+    cached_tokens = usage.get("cache_read_input_tokens", 0)
+    cache_write_tokens = usage.get("cache_creation_input_tokens", 0)
+    return {
+        "output": [
+            {
+                "id": message_id,
+                "type": "message",
+                "role": "assistant",
+                "phase": "final",
+                "content": [{"type": "output_text", "text": text}],
+            }
+        ],
+        "usage": {
+            "input_tokens": (
+                non_cached_tokens + cached_tokens + cache_write_tokens
+            ),
+            "output_tokens": usage["output_tokens"],
+            "input_tokens_details": {
+                "cached_tokens": cached_tokens,
+                "cache_write_tokens": cache_write_tokens,
+            },
+        },
+    }

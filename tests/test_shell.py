@@ -79,6 +79,7 @@ def session_runner(monkeypatch, tmp_path):
                     conversation_log,
                     codex,
                     tmp_path,
+                    "codex",
                     "test-model",
                     quiet=True,
                     color=color,
@@ -171,6 +172,7 @@ def test_user_config_recursively_overrides_defaults(tmp_path):
 
     config = load_config(config_path)
 
+    assert config.provider == "codex"
     assert config.codex["model"] == "test-model"
     assert config.codex["endpoint"] == (
         "https://chatgpt.com/backend-api/codex/responses"
@@ -179,6 +181,28 @@ def test_user_config_recursively_overrides_defaults(tmp_path):
     assert config.codex["oauth"]["callback_port"] == 9876
     assert not config.display["color"]
     assert config.codex["oauth"]["issuer"] == "https://auth.openai.com"
+    assert config.anthropic == {
+        "endpoint": "https://api.anthropic.com/v1/messages",
+        "model": "claude-sonnet-4-6",
+        "max_tokens": 64_000,
+    }
+
+
+def test_user_config_selects_anthropic_provider(tmp_path):
+    config_path = tmp_path / "clive.toml"
+    config_path.write_text(
+        'provider = "anthropic"\n'
+        '[anthropic]\nmodel = "claude-opus-4-7"\nmax_tokens = 32000\n'
+    )
+
+    config = load_config(config_path)
+
+    assert config.provider == "anthropic"
+    assert config.anthropic["model"] == "claude-opus-4-7"
+    assert config.anthropic["max_tokens"] == 32_000
+    assert config.anthropic["endpoint"] == (
+        "https://api.anthropic.com/v1/messages"
+    )
 
 
 def test_user_config_loads_relative_system_prompt(tmp_path):
@@ -274,6 +298,33 @@ def test_main_quiet_suppresses_startup_header(tmp_path, monkeypatch, capsys):
     terminal_output = capsys.readouterr().out
     assert "[clive]" not in terminal_output
     assert "provider" not in terminal_output
+
+
+def test_main_reports_anthropic_provider_and_api_key_authentication(
+    tmp_path, monkeypatch, capsys
+):
+    config_path = tmp_path / "clive.toml"
+    config_path.write_text(
+        'session_root = "sessions"\nprovider = "anthropic"\n'
+        '[anthropic]\nmodel = "test-claude"\n'
+    )
+    monkeypatch.setattr(sys, "argv", ["clive", "--config", str(config_path)])
+    monkeypatch.setattr(
+        sys, "stdin", io.StringIO("status\nlogin\nlogout\nexit\n")
+    )
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    main()
+
+    terminal_output = capsys.readouterr().out
+    header = terminal_output.split("> ", maxsplit=1)[0]
+    state = tomllib.loads(header)["clive"]
+    assert state["provider"] == "anthropic"
+    assert state["model"] == "test-claude"
+    assert not state["authenticated"]
+    assert "Not authenticated." in terminal_output
+    assert "browser login is unavailable" in terminal_output
+    assert "Clive cannot remove it" in terminal_output
 
 
 def test_main_colorizes_terminal_output(tmp_path, monkeypatch):

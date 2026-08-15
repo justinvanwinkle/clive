@@ -37,12 +37,20 @@ def request_json(url, *, body, headers, timeout=30):
 
 
 @contextmanager
-def open_json_stream(url, *, payload, headers, timeout=300):
+def open_json_stream(
+    url, *, payload, headers, request_encoding="zstd", timeout=300
+):
     json_body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-    body = zstd.compress(json_body, level=4)
+    if request_encoding == "zstd":
+        body = zstd.compress(json_body, level=4)
+    elif request_encoding == "identity":
+        body = json_body
+    else:
+        message = f"unsupported request content encoding {request_encoding!r}"
+        raise ValueError(message)
     request_headers = {
-        "Accept-Encoding": "zstd",
-        "Content-Encoding": "zstd",
+        "Accept-Encoding": request_encoding,
+        "Content-Encoding": request_encoding,
         "Content-Type": "application/json",
         **headers,
     }

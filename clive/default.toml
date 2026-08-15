@@ -1,5 +1,6 @@
 session_root = ""
 system_prompt_file = "system_prompt.md"
+provider = "codex"
 
 [display]
 color = true
@@ -18,3 +19,8 @@ originator = "opencode"
 scope = "openid profile email offline_access"
 login_timeout_seconds = 300
 refresh_margin_seconds = 60
+
+[anthropic]
+endpoint = "https://api.anthropic.com/v1/messages"
+model = "claude-sonnet-4-6"
+max_tokens = 64000

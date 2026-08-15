@@ -6,6 +6,8 @@ from clive.openai import ResponsesClient
 class Codex:
     def __init__(self, auth, config, system_prompt, session_id):
         self.auth = auth
+        self.provider = "codex"
+        self.model = config["model"]
         self._config = config
         self._system_prompt = system_prompt
         self._session_id = session_id

@@ -61,7 +61,8 @@ panels.
 - Random IDs use only the uppercase alphabet `ABCDEFGHJKMNPRSTUVWXYZ`, which
   excludes ambiguous letters and all digits.
 - Each session directory contains `conversation.jsonl`, the canonical
-  append-only sequence of Responses API input items sent on later interactions.
+  append-only sequence of provider-independent conversation items sent on later
+  interactions.
 - Each session directory also contains `prefix.log`, a human-readable XML
   projection with a newline after every complete interaction fragment.
 - `!COMMAND` runs `COMMAND` through the system shell. Its standard output and
@@ -78,9 +79,12 @@ panels.
   input produces `No model is configured.`
 - `help` displays the available commands.
 - `clear` clears the transcript.
-- `login` authenticates a Codex subscription.
-- `logout` removes stored Codex credentials.
-- `status` reports whether Codex credentials are stored.
+- `login` authenticates a Codex subscription. Anthropic authentication comes
+  from `ANTHROPIC_API_KEY`, so the command reports that browser login is
+  unavailable under Anthropic.
+- `logout` removes stored Codex credentials. Under Anthropic it reports that an
+  environment-provided key cannot be removed by Clive.
+- `status` reports whether the active provider is authenticated.
 - `!COMMAND` runs a shell command.
 - `exit` exits Clive.
 - Ctrl-C cancels the current input without exiting and prints `^C`.
