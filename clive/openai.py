@@ -7,9 +7,10 @@ class ResponsesClient:
         self._endpoint = endpoint
         self._headers = dict(headers)
 
-    def stream_text(self, *, model, prompt):
+    def stream_text(self, *, model, instructions, prompt):
         payload = {
             "model": model,
+            "instructions": instructions,
             "input": [
                 {
                     "role": "user",

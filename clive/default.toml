@@ -1,0 +1,19 @@
+session_root = ""
+system_prompt_file = "system_prompt.md"
+
+[display]
+color = true
+
+[codex]
+endpoint = "https://chatgpt.com/backend-api/codex/responses"
+model = "gpt-5.4"
+originator = "opencode"
+
+[codex.oauth]
+issuer = "https://auth.openai.com"
+client_id = "app_EMoamEEZ73f0CkXaXp7hrann"
+callback_port = 1455
+originator = "opencode"
+scope = "openid profile email offline_access"
+login_timeout_seconds = 300
+refresh_margin_seconds = 60

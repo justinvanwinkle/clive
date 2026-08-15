@@ -42,7 +42,11 @@ class ResponsesClientTest(unittest.TestCase):
             )
 
             deltas = list(
-                client.stream_text(model="test-model", prompt="hello?")
+                client.stream_text(
+                    model="test-model",
+                    instructions="system prompt",
+                    prompt="hello?",
+                )
             )
         finally:
             server.shutdown()
@@ -54,6 +58,7 @@ class ResponsesClientTest(unittest.TestCase):
             received["payload"],
             {
                 "model": "test-model",
+                "instructions": "system prompt",
                 "input": [
                     {
                         "role": "user",

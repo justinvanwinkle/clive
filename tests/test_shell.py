@@ -3,16 +3,23 @@ import os
 import re
 import sys
 import tempfile
+import tomllib
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
+from clive.shell import _run_session
 from clive.shell import create_session_directory
 from clive.shell import execute_line
 from clive.shell import HELP
 from clive.shell import load_config
 from clive.shell import main
 from clive.shell import run_shell_command
+
+
+class TerminalOutput(io.StringIO):
+    def isatty(self):
+        return True
 
 
 class ExecuteLineTest(unittest.TestCase):
@@ -86,6 +93,39 @@ class ConfigTest(unittest.TestCase):
 
             self.assertEqual(config.session_root, session_root)
 
+    def test_user_config_recursively_overrides_defaults(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_path = Path(temporary_directory) / "clive.toml"
+            config_path.write_text(
+                "[display]\ncolor = false\n"
+                '[codex]\nmodel = "test-model"\n'
+                "[codex.oauth]\ncallback_port = 9876\n"
+            )
+
+            config = load_config(config_path)
+
+            self.assertEqual(config.codex["model"], "test-model")
+            self.assertEqual(
+                config.codex["endpoint"],
+                "https://chatgpt.com/backend-api/codex/responses",
+            )
+            self.assertEqual(config.codex["oauth"]["callback_port"], 9876)
+            self.assertFalse(config.display["color"])
+            self.assertEqual(
+                config.codex["oauth"]["issuer"], "https://auth.openai.com"
+            )
+
+    def test_user_config_loads_relative_system_prompt(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            directory = Path(temporary_directory)
+            (directory / "custom-prompt.md").write_text("Custom prompt.\n")
+            config_path = directory / "clive.toml"
+            config_path.write_text('system_prompt_file = "custom-prompt.md"\n')
+
+            config = load_config(config_path)
+
+            self.assertEqual(config.system_prompt, "Custom prompt.\n")
+
     def test_session_directory_has_eight_digit_identifier(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             session_directory = create_session_directory(
@@ -138,6 +178,95 @@ class RunShellCommandTest(unittest.TestCase):
                 "session-output",
             )
             self.assertIn("session-output", terminal_output.getvalue())
+            self.assertIn(
+                '[clive]\nversion = "0.1.0"', terminal_output.getvalue()
+            )
+            self.assertIn("model", terminal_output.getvalue())
+            self.assertIn("auth", terminal_output.getvalue())
+            self.assertIn("session", terminal_output.getvalue())
+            header = terminal_output.getvalue().split("> ", maxsplit=1)[0]
+            state = tomllib.loads(header)["clive"]
+            self.assertEqual(state["provider"], "codex")
+            self.assertEqual(state["model"], "gpt-5.4")
+            self.assertIsInstance(state["authenticated"], bool)
+
+    def test_main_quiet_suppresses_startup_header(self):
+        terminal_output = io.StringIO()
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_path = Path(temporary_directory) / "clive.toml"
+            config_path.write_text('session_root = "sessions"\n')
+            original_argv = sys.argv
+            original_stdin = sys.stdin
+            try:
+                sys.argv = ["clive", "-q", "--config", str(config_path)]
+                sys.stdin = io.StringIO("exit\n")
+                with redirect_stdout(terminal_output):
+                    main()
+            finally:
+                sys.argv = original_argv
+                sys.stdin = original_stdin
+
+        self.assertNotIn("[clive]", terminal_output.getvalue())
+        self.assertNotIn("provider", terminal_output.getvalue())
+
+    def test_main_colorizes_terminal_output(self):
+        terminal_output = TerminalOutput()
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_path = Path(temporary_directory) / "clive.toml"
+            config_path.write_text('session_root = "sessions"\n')
+            original_argv = sys.argv
+            original_stdin = sys.stdin
+            no_color = os.environ.pop("NO_COLOR", None)
+            try:
+                sys.argv = ["clive", "--config", str(config_path)]
+                sys.stdin = io.StringIO("exit\n")
+                with redirect_stdout(terminal_output):
+                    main()
+            finally:
+                sys.argv = original_argv
+                sys.stdin = original_stdin
+                if no_color is not None:
+                    os.environ["NO_COLOR"] = no_color
+
+        self.assertIn(
+            "\x1b[1;38;2;86;182;194m[clive]\x1b[0m", terminal_output.getvalue()
+        )
+        self.assertIn(
+            "\x01\x1b[38;2;86;182;194m\x02>\x01\x1b[0m\x02 ",
+            terminal_output.getvalue(),
+        )
+
+    def test_model_output_is_colorized_without_a_label(self):
+        class FakeAuth:
+            is_authenticated = True
+
+        class FakeCodex:
+            auth = FakeAuth()
+
+            def stream_response(self, prompt):
+                return iter(("hello", " world"))
+
+        terminal_output = TerminalOutput()
+        original_stdin = sys.stdin
+        try:
+            sys.stdin = io.StringIO("question\nexit\n")
+            with tempfile.TemporaryDirectory() as temporary_directory:
+                shell_log = io.StringIO()
+                with redirect_stdout(terminal_output):
+                    _run_session(
+                        shell_log,
+                        FakeCodex(),
+                        Path(temporary_directory),
+                        "test-model",
+                        quiet=True,
+                        color=True,
+                    )
+        finally:
+            sys.stdin = original_stdin
+
+        output = terminal_output.getvalue()
+        self.assertIn("\x1b[38;2;160;160;160mhello world\x1b[0m", output)
+        self.assertNotIn("Clive:", output)
 
 
 if __name__ == "__main__":

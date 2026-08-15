@@ -14,9 +14,6 @@ from urllib.parse import urlsplit
 
 from clive.http import request_json
 
-ISSUER = "https://auth.openai.com"
-CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
-
 
 class Credentials(SimpleNamespace):
     def __init__(self, access_token, refresh_token, account_id, expires_at):
@@ -90,10 +87,9 @@ class CredentialStore:
 
 
 class CodexAuth:
-    def __init__(self, store, *, issuer=ISSUER, client_id=CLIENT_ID):
+    def __init__(self, store, config):
         self._store = store
-        self._issuer = issuer
-        self._client_id = client_id
+        self._config = config
 
     @property
     def is_authenticated(self):
@@ -142,12 +138,14 @@ class CodexAuth:
             def log_message(self, format, *args):
                 pass
 
-        server = HTTPServer(("localhost", 0), CallbackHandler)
+        server = HTTPServer(
+            ("localhost", self._config["callback_port"]), CallbackHandler
+        )
         redirect_uri = f"http://localhost:{server.server_port}/auth/callback"
         authorization_url = self._authorization_url(
             redirect_uri, challenge, state
         )
-        deadline = time.monotonic() + 5 * 60
+        deadline = time.monotonic() + self._config["login_timeout_seconds"]
         try:
             visit(authorization_url)
             while not callback and time.monotonic() < deadline:
@@ -174,7 +172,10 @@ class CodexAuth:
         if credentials is None:
             message = "Not signed in. Run 'login'."
             raise NotAuthenticated(message)
-        if credentials.expires_at >= time.time() + 60:
+        if (
+            credentials.expires_at
+            >= time.time() + self._config["refresh_margin_seconds"]
+        ):
             return credentials
 
         refreshed = self._refresh(credentials)
@@ -191,7 +192,7 @@ class CodexAuth:
             "grant_type": "authorization_code",
             "code": authorization_code,
             "redirect_uri": redirect_uri,
-            "client_id": self._client_id,
+            "client_id": self._config["client_id"],
             "code_verifier": code_verifier,
         })
         return _credentials_from_token_response(response)
@@ -199,23 +200,23 @@ class CodexAuth:
     def _authorization_url(self, redirect_uri, challenge, state):
         query = urlencode({
             "response_type": "code",
-            "client_id": self._client_id,
+            "client_id": self._config["client_id"],
             "redirect_uri": redirect_uri,
-            "scope": "openid profile email offline_access",
+            "scope": self._config["scope"],
             "code_challenge": challenge,
             "code_challenge_method": "S256",
             "id_token_add_organizations": "true",
             "codex_cli_simplified_flow": "true",
             "state": state,
-            "originator": "clive",
+            "originator": self._config["originator"],
         })
-        return f"{self._issuer}/oauth/authorize?{query}"
+        return f"{self._config['issuer']}/oauth/authorize?{query}"
 
     def _refresh(self, credentials):
         response = self._request_token({
             "grant_type": "refresh_token",
             "refresh_token": credentials.refresh_token,
-            "client_id": self._client_id,
+            "client_id": self._config["client_id"],
         })
         return _credentials_from_token_response(
             response, fallback_account_id=credentials.account_id
@@ -223,7 +224,7 @@ class CodexAuth:
 
     def _request_token(self, fields):
         return request_json(
-            f"{self._issuer}/oauth/token",
+            f"{self._config['issuer']}/oauth/token",
             body=urlencode(fields).encode("ascii"),
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )

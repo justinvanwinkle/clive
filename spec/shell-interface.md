@@ -24,12 +24,26 @@ panels.
 
 - Running `clive` starts a line-oriented read-evaluate-print loop in the current
   terminal.
-- Clive accepts an optional TOML configuration file through `--config PATH`.
+- Unless `-q` or `--quiet` is passed, startup prints the Clive version, current
+  provider and model, authentication status, and session directory as a valid
+  `[clive]` TOML table.
+- Terminal output uses ANSI color when standard output is a terminal,
+  `[display].color` is true, and `NO_COLOR` is unset. Redirected output contains
+  no color escapes.
+- Colored output uses 24-bit RGB escape sequences without 16-color or
+  256-color fallbacks.
+- Model response text is colored so it remains visually distinct from user
+  input and shell output. Clive adds no label or typing animation.
+- The interactive `>` prompt is colored.
+- Clive loads packaged defaults from `clive/default.toml`, then recursively
+  merges an optional user TOML file supplied through `--config PATH` over those
+  defaults. A user file can override any default key without repeating sibling
+  keys.
 - The configuration key `session_root` sets the directory under which Clive
   stores session output. A relative path is relative to the configuration file,
   a path beginning with `~/` is relative to the user's home directory, and an
   absolute path is unchanged.
-- Without `--config`, or when `session_root` is omitted, the session root is
+- When the merged `session_root` is empty, the session root is
   `$XDG_RUNTIME_DIR`. On systems that do not define `XDG_RUNTIME_DIR`, Clive uses
   the operating system's temporary directory.
 - At startup Clive creates a new session directory named

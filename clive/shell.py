@@ -1,16 +1,25 @@
+import json
 import os
 import readline as _readline
 import secrets
 import subprocess
+import sys
 import tempfile
 import tomllib
 import webbrowser
+from importlib.metadata import version
+from importlib.resources import files
 from pathlib import Path
 
 from clive.codex import Codex
 from clive.codex_auth import CodexAuth
 from clive.codex_auth import CredentialStore
 from clive.codex_auth import NotAuthenticated
+
+CYAN = "38;2;86;182;194"
+GREEN = "38;2;120;200;140"
+LIGHT_GREY = "38;2;160;160;160"
+YELLOW = "38;2;220;180;80"
 
 HELP = (
     "Commands:",
@@ -25,8 +34,11 @@ HELP = (
 
 
 class Config:
-    def __init__(self, session_root):
+    def __init__(self, session_root, system_prompt, display, codex):
         self.session_root = session_root
+        self.system_prompt = system_prompt
+        self.display = display
+        self.codex = codex
 
 
 def main():
@@ -36,22 +48,42 @@ def main():
     parser.add_argument(
         "--config", type=Path, help="path to a TOML configuration file"
     )
+    parser.add_argument(
+        "-q", "--quiet", action="store_true", help="suppress startup state"
+    )
     arguments = parser.parse_args()
 
     config = load_config(arguments.config)
     session_directory = create_session_directory(config.session_root)
+    codex = Codex(
+        CodexAuth(CredentialStore.default(), config.codex["oauth"]),
+        config.codex,
+        config.system_prompt,
+    )
+    color = (
+        config.display["color"]
+        and os.environ.get("NO_COLOR") is None
+        and sys.stdout.isatty()
+    )
     with (session_directory / "shell.log").open(
         "w", encoding="utf-8"
     ) as shell_log:
-        _run_session(shell_log)
+        _run_session(
+            shell_log,
+            codex,
+            session_directory,
+            config.codex["model"],
+            quiet=arguments.quiet,
+            color=color,
+        )
 
 
-def _run_session(shell_log):
-    codex = Codex(CodexAuth(CredentialStore.default()))
-    print("Clive. Type 'help' for commands.")
+def _run_session(shell_log, codex, session_directory, model, *, quiet, color):
+    if not quiet:
+        _print_header(codex.auth, session_directory, model, color)
     while True:
         try:
-            line = input("> ")
+            line = input(_prompt(color))
         except KeyboardInterrupt:
             print("^C")
             continue
@@ -63,11 +95,11 @@ def _run_session(shell_log):
             _readline.add_history(line)
         command = line.strip()
         if command == "login":
-            _login(codex.auth)
+            _login(codex.auth, color)
             continue
         if command == "logout":
             codex.auth.logout()
-            print("Signed out.")
+            print(_style("Signed out.", YELLOW, color))
             continue
         if command == "status":
             status = (
@@ -75,7 +107,8 @@ def _run_session(shell_log):
                 if codex.auth.is_authenticated
                 else "Not signed in."
             )
-            print(status)
+            status_color = GREEN if codex.auth.is_authenticated else YELLOW
+            print(_style(status, status_color, color))
             continue
         if command.startswith("!"):
             run_shell_command(command[1:].lstrip(), shell_log)
@@ -89,29 +122,79 @@ def _run_session(shell_log):
         if output_lines or not command:
             continue
 
+        stream_error = None
+        if color:
+            print(f"\x1b[{LIGHT_GREY}m", end="")
         try:
             for delta in codex.stream_response(line):
                 print(delta, end="", flush=True)
-            print()
         except NotAuthenticated as error:
-            print(error)
+            stream_error = error
+        finally:
+            if color:
+                print("\x1b[0m", end="")
+        if stream_error is None:
+            print()
+        else:
+            print(_style(str(stream_error), YELLOW, color))
 
 
 def load_config(config_path):
-    if config_path is None:
-        return Config(_default_session_root())
+    package_files = files("clive")
+    with package_files.joinpath("default.toml").open("rb") as default_file:
+        document = tomllib.load(default_file)
 
-    resolved_config_path = config_path.expanduser().resolve()
-    with resolved_config_path.open("rb") as config_file:
-        document = tomllib.load(config_file)
+    resolved_config_path = None
+    if config_path is not None:
+        resolved_config_path = config_path.expanduser().resolve()
+        with resolved_config_path.open("rb") as config_file:
+            overrides = tomllib.load(config_file)
+        document = _merge_config(document, overrides)
 
-    session_root_value = document.get("session_root")
-    if session_root_value is None:
-        return Config(_default_session_root())
+    system_prompt_file = document["system_prompt_file"]
+    if config_path is None or "system_prompt_file" not in overrides:
+        system_prompt = package_files.joinpath(system_prompt_file).read_text(
+            encoding="utf-8"
+        )
+    else:
+        system_prompt_path = Path(system_prompt_file).expanduser()
+        if not system_prompt_path.is_absolute():
+            if resolved_config_path is None:
+                message = "relative prompt requires a user config path"
+                raise ValueError(message)
+            system_prompt_path = (
+                resolved_config_path.parent / system_prompt_path
+            )
+        system_prompt = system_prompt_path.read_text(encoding="utf-8")
+
+    session_root_value = document["session_root"]
+    if not session_root_value:
+        return Config(
+            _default_session_root(),
+            system_prompt,
+            document["display"],
+            document["codex"],
+        )
     session_root = Path(session_root_value).expanduser()
     if not session_root.is_absolute():
+        if resolved_config_path is None:
+            message = "default session_root must be absolute"
+            raise ValueError(message)
         session_root = (resolved_config_path.parent / session_root).resolve()
-    return Config(session_root)
+    return Config(
+        session_root, system_prompt, document["display"], document["codex"]
+    )
+
+
+def _merge_config(defaults, overrides):
+    merged = dict(defaults)
+    for key, value in overrides.items():
+        default = merged.get(key)
+        if isinstance(default, dict) and isinstance(value, dict):
+            merged[key] = _merge_config(default, value)
+        else:
+            merged[key] = value
+    return merged
 
 
 def create_session_directory(session_root):
@@ -150,6 +233,35 @@ def _default_session_root():
     return Path(tempfile.gettempdir())
 
 
+def _print_header(auth, session_directory, model, color):
+    print(_style("[clive]", f"1;{CYAN}", color))
+    _print_toml_string("version", version("clive"), color)
+    _print_toml_string("provider", "codex", color)
+    _print_toml_string("model", model, color)
+    key = _style("authenticated", CYAN, color)
+    authenticated = "true" if auth.is_authenticated else "false"
+    print(f"{key} = {_style(authenticated, YELLOW, color)}")
+    _print_toml_string("session", str(session_directory), color)
+
+
+def _print_toml_string(key, value, color):
+    styled_key = _style(key, CYAN, color)
+    styled_value = _style(json.dumps(value), GREEN, color)
+    print(f"{styled_key} = {styled_value}")
+
+
+def _style(text, code, color):
+    if not color:
+        return text
+    return f"\x1b[{code}m{text}\x1b[0m"
+
+
+def _prompt(color):
+    if not color:
+        return "> "
+    return f"\x01\x1b[{CYAN}m\x02>\x01\x1b[0m\x02 "
+
+
 def execute_line(line):
     command = line.strip()
     if not command:
@@ -163,10 +275,10 @@ def execute_line(line):
     return True, ()
 
 
-def _login(auth):
+def _login(auth, color):
     def visit(url):
-        print(f"Open {url}")
+        print(f"Open {_style(url, CYAN, color)}")
         webbrowser.open(url)
 
     auth.login(visit)
-    print("Signed in.")
+    print(_style("Signed in.", GREEN, color))

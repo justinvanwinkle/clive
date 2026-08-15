@@ -103,7 +103,18 @@ class CodexAuthTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as directory:
                 store = CredentialStore(Path(directory) / "auth.json")
                 issuer = f"http://127.0.0.1:{server.server_port}"
-                auth = CodexAuth(store, issuer=issuer, client_id="client-1")
+                auth = CodexAuth(
+                    store,
+                    {
+                        "issuer": issuer,
+                        "client_id": "client-1",
+                        "callback_port": 0,
+                        "originator": "opencode",
+                        "scope": "openid profile email offline_access",
+                        "login_timeout_seconds": 300,
+                        "refresh_margin_seconds": 60,
+                    },
+                )
 
                 credentials = auth.login(visit)
 
@@ -128,6 +139,7 @@ class CodexAuthTest(unittest.TestCase):
             authorization_parameters["redirect_uri"][0],
             r"^http://localhost:\d+/auth/callback$",
         )
+        self.assertEqual(authorization_parameters["originator"], ["opencode"])
         token_fields = requests[0][1]
         self.assertIsInstance(token_fields, dict)
         assert isinstance(token_fields, dict)

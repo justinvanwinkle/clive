@@ -30,3 +30,10 @@ unimplemented, unmarked specifications may be merged.
   concurrency is required.
 - Core functionality uses the Python standard library. In particular, HTTP uses
   `urllib`; do not add `requests` or another HTTP dependency.
+- When implementing behavior already supported by a third-party terminal LLM
+  client, inspect the OpenCode source at `~/checkout/opencode` before designing
+  it independently. Its working provider integrations are the reference for
+  undocumented external protocols.
+- Never load configuration or derive configuration values at module import
+  time. `main()` loads configuration once and passes it to the objects that use
+  it.

@@ -4,11 +4,14 @@ Status: IMPLEMENTED
 
 ## Authentication
 
+- Codex API and OAuth defaults live under `[codex]` and `[codex.oauth]` in
+  `clive/default.toml`. The merged `[codex]` section is passed to the Codex
+  adapter, and only its `[oauth]` subsection is passed to authentication.
 - `login` starts OpenAI's browser authorization flow with Proof Key for Code
   Exchange (PKCE) for a ChatGPT subscription.
-- Clive starts a temporary callback server on `localhost` using an
-  operating-system-assigned port, prints the authorization URL, and attempts to
-  open it in the default browser.
+- Clive starts a temporary callback server on `localhost:1455`, prints the
+  authorization URL, and attempts to open it in the default browser. OpenAI
+  allow-lists this redirect URI; arbitrary callback ports are not accepted.
 - Clive validates the callback state before accepting its authorization code.
 - Login ends when authorization succeeds, OpenAI returns an error, the user
   interrupts it, or five minutes pass.
