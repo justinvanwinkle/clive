@@ -10,7 +10,6 @@ from pathlib import Path
 from clive.codex import Codex
 from clive.codex_auth import CodexAuth
 from clive.codex_auth import CredentialStore
-from clive.codex_auth import DEVICE_VERIFICATION_URL
 from clive.codex_auth import NotAuthenticated
 
 HELP = (
@@ -165,9 +164,9 @@ def execute_line(line):
 
 
 def _login(auth):
-    device = auth.begin_device_authorization()
-    print(f"Open {DEVICE_VERIFICATION_URL}")
-    print(f"Enter code: {device.user_code}")
-    webbrowser.open(DEVICE_VERIFICATION_URL)
-    auth.complete_device_authorization(device)
+    def visit(url):
+        print(f"Open {url}")
+        webbrowser.open(url)
+
+    auth.login(visit)
     print("Signed in.")

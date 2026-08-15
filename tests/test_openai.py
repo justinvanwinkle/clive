@@ -8,17 +8,19 @@ from clive.openai import ResponsesClient
 
 
 class ResponsesClientTest(unittest.TestCase):
-    def test_stream_text_sends_response_request_and_yields_deltas(self) -> None:
-        received: dict[str, object] = {}
+    def test_stream_text_sends_response_request_and_yields_deltas(self):
+        received = {}
 
         class Handler(BaseHTTPRequestHandler):
-            def do_POST(self) -> None:
+            def do_POST(self):
                 length = int(self.headers["Content-Length"])
                 received["headers"] = dict(self.headers)
                 received["payload"] = json.loads(self.rfile.read(length))
                 body = (
-                    b'data: {"type":"response.output_text.delta","delta":"hello"}\n\n'
-                    b'data: {"type":"response.output_text.delta","delta":" world"}\n\n'
+                    b'data: {"type":"response.output_text.delta",'
+                    b'"delta":"hello"}\n\n'
+                    b'data: {"type":"response.output_text.delta",'
+                    b'"delta":" world"}\n\n'
                     b'data: {"type":"response.completed","response":{}}\n\n'
                 )
                 self.send_response(200)
@@ -27,7 +29,7 @@ class ResponsesClientTest(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(body)
 
-            def log_message(self, format: str, *args: object) -> None:
+            def log_message(self, format, *args):
                 pass
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

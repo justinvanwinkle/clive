@@ -4,12 +4,14 @@ Status: IMPLEMENTED
 
 ## Authentication
 
-- `login` starts OpenAI's Codex device authorization flow for a ChatGPT
-  subscription.
-- Clive prints the verification URL and user code and attempts to open the URL
-  in the default browser.
-- Clive polls until authorization succeeds, the user interrupts it, or 15
-  minutes pass.
+- `login` starts OpenAI's browser authorization flow with Proof Key for Code
+  Exchange (PKCE) for a ChatGPT subscription.
+- Clive starts a temporary callback server on `localhost` using an
+  operating-system-assigned port, prints the authorization URL, and attempts to
+  open it in the default browser.
+- Clive validates the callback state before accepting its authorization code.
+- Login ends when authorization succeeds, OpenAI returns an error, the user
+  interrupts it, or five minutes pass.
 - Clive exchanges the authorization code for access, refresh, and ID tokens.
 - Clive derives the ChatGPT account ID from the returned ID or access token.
 - Clive stores the access token, refresh token, account ID, and expiration time

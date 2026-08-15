@@ -1,18 +1,21 @@
 import base64
+import hashlib
 import json
 import os
 import secrets
 import time
+from http.server import BaseHTTPRequestHandler
+from http.server import HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import parse_qs
 from urllib.parse import urlencode
+from urllib.parse import urlsplit
 
-from clive.http import HttpError
 from clive.http import request_json
 
 ISSUER = "https://auth.openai.com"
 CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
-DEVICE_VERIFICATION_URL = f"{ISSUER}/codex/device"
 
 
 class Credentials(SimpleNamespace):
@@ -22,15 +25,6 @@ class Credentials(SimpleNamespace):
             refresh_token=refresh_token,
             account_id=account_id,
             expires_at=expires_at,
-        )
-
-
-class DeviceAuthorization(SimpleNamespace):
-    def __init__(self, device_auth_id, user_code, interval_seconds):
-        super().__init__(
-            device_auth_id=device_auth_id,
-            user_code=user_code,
-            interval_seconds=interval_seconds,
         )
 
 
@@ -105,42 +99,75 @@ class CodexAuth:
     def is_authenticated(self):
         return self._store.load() is not None
 
-    def begin_device_authorization(self):
-        payload = json.dumps({"client_id": self._client_id}).encode("utf-8")
-        response = request_json(
-            f"{self._issuer}/api/accounts/deviceauth/usercode",
-            body=payload,
-            headers={"Content-Type": "application/json", "User-Agent": "clive"},
+    def login(self, visit):
+        verifier = secrets.token_urlsafe(64)
+        challenge = _base64_url(hashlib.sha256(verifier.encode()).digest())
+        state = secrets.token_urlsafe(32)
+        callback = {}
+
+        class CallbackHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                request_url = urlsplit(self.path)
+                if request_url.path != "/auth/callback":
+                    self.send_error(404)
+                    return
+                parameters = parse_qs(request_url.query)
+                if parameters.get("state") != [state]:
+                    callback["error"] = "Invalid OAuth state"
+                    self._respond(400, b"Invalid OAuth state. Return to Clive.")
+                    return
+                if "error" in parameters:
+                    callback["error"] = parameters.get(
+                        "error_description", parameters["error"]
+                    )[0]
+                    self._respond(
+                        400, b"Authorization failed. Return to Clive."
+                    )
+                    return
+                codes = parameters.get("code")
+                if not codes:
+                    callback["error"] = "Missing authorization code"
+                    self._respond(400, b"Missing authorization code.")
+                    return
+                callback["code"] = codes[0]
+                self._respond(200, b"Authorization complete. Return to Clive.")
+
+            def _respond(self, status, body):
+                self.send_response(status)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *args):
+                pass
+
+        server = HTTPServer(("localhost", 0), CallbackHandler)
+        redirect_uri = f"http://localhost:{server.server_port}/auth/callback"
+        authorization_url = self._authorization_url(
+            redirect_uri, challenge, state
         )
-        interval = int(_required_string(response, "interval"))
-        return DeviceAuthorization(
-            device_auth_id=_required_string(response, "device_auth_id"),
-            user_code=_required_string(response, "user_code"),
-            interval_seconds=max(interval, 1),
+        deadline = time.monotonic() + 5 * 60
+        try:
+            visit(authorization_url)
+            while not callback and time.monotonic() < deadline:
+                server.timeout = min(1, deadline - time.monotonic())
+                server.handle_request()
+        finally:
+            server.server_close()
+
+        if "error" in callback:
+            raise RuntimeError(callback["error"])
+        if "code" not in callback:
+            message = "Codex login timed out"
+            raise TimeoutError(message)
+        credentials = self._exchange_authorization_code(
+            authorization_code=callback["code"],
+            code_verifier=verifier,
+            redirect_uri=redirect_uri,
         )
-
-    def complete_device_authorization(self, device):
-        deadline = time.monotonic() + 15 * 60
-        while time.monotonic() < deadline:
-            try:
-                response = self._poll_device_authorization(device)
-            except HttpError as error:
-                if error.status not in (403, 404):
-                    raise
-                time.sleep(device.interval_seconds + 3)
-                continue
-
-            credentials = self._exchange_authorization_code(
-                authorization_code=_required_string(
-                    response, "authorization_code"
-                ),
-                code_verifier=_required_string(response, "code_verifier"),
-            )
-            self._store.save(credentials)
-            return credentials
-
-        message = "Codex login timed out"
-        raise TimeoutError(message)
+        self._store.save(credentials)
+        return credentials
 
     def valid_credentials(self):
         credentials = self._store.load()
@@ -157,28 +184,32 @@ class CodexAuth:
     def logout(self):
         self._store.delete()
 
-    def _poll_device_authorization(self, device):
-        payload = json.dumps({
-            "device_auth_id": device.device_auth_id,
-            "user_code": device.user_code,
-        }).encode("utf-8")
-        return request_json(
-            f"{self._issuer}/api/accounts/deviceauth/token",
-            body=payload,
-            headers={"Content-Type": "application/json", "User-Agent": "clive"},
-        )
-
     def _exchange_authorization_code(
-        self, *, authorization_code, code_verifier
+        self, *, authorization_code, code_verifier, redirect_uri
     ):
         response = self._request_token({
             "grant_type": "authorization_code",
             "code": authorization_code,
-            "redirect_uri": f"{self._issuer}/deviceauth/callback",
+            "redirect_uri": redirect_uri,
             "client_id": self._client_id,
             "code_verifier": code_verifier,
         })
         return _credentials_from_token_response(response)
+
+    def _authorization_url(self, redirect_uri, challenge, state):
+        query = urlencode({
+            "response_type": "code",
+            "client_id": self._client_id,
+            "redirect_uri": redirect_uri,
+            "scope": "openid profile email offline_access",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "id_token_add_organizations": "true",
+            "codex_cli_simplified_flow": "true",
+            "state": state,
+            "originator": "clive",
+        })
+        return f"{self._issuer}/oauth/authorize?{query}"
 
     def _refresh(self, credentials):
         response = self._request_token({
@@ -262,3 +293,7 @@ def _required_number(value, key):
         message = f"{key} must be a number"
         raise TypeError(message)
     return float(item)
+
+
+def _base64_url(value):
+    return base64.urlsafe_b64encode(value).decode("ascii").rstrip("=")

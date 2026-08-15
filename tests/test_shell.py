@@ -16,25 +16,25 @@ from clive.shell import run_shell_command
 
 
 class ExecuteLineTest(unittest.TestCase):
-    def test_prompt_is_left_for_model_handling(self) -> None:
+    def test_prompt_is_left_for_model_handling(self):
         should_continue, output_lines = execute_line("hello")
 
         self.assertTrue(should_continue)
         self.assertEqual(output_lines, ())
 
-    def test_help_displays_commands(self) -> None:
+    def test_help_displays_commands(self):
         should_continue, output_lines = execute_line("help")
 
         self.assertTrue(should_continue)
         self.assertEqual(output_lines, HELP)
 
-    def test_clear_removes_transcript(self) -> None:
+    def test_clear_removes_transcript(self):
         should_continue, output_lines = execute_line("clear")
 
         self.assertTrue(should_continue)
         self.assertEqual(output_lines, ("\x1b[2J\x1b[H",))
 
-    def test_exit_ends_session(self) -> None:
+    def test_exit_ends_session(self):
         should_continue, output_lines = execute_line("exit")
 
         self.assertFalse(should_continue)
@@ -44,7 +44,7 @@ class ExecuteLineTest(unittest.TestCase):
 class ConfigTest(unittest.TestCase):
     def test_missing_config_uses_xdg_runtime_or_system_temporary_directory(
         self,
-    ) -> None:
+    ):
         expected_root = Path(
             os.environ.get("XDG_RUNTIME_DIR", tempfile.gettempdir())
         )
@@ -53,7 +53,7 @@ class ConfigTest(unittest.TestCase):
 
         self.assertEqual(config.session_root, expected_root)
 
-    def test_relative_session_root_is_relative_to_config_file(self) -> None:
+    def test_relative_session_root_is_relative_to_config_file(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             config_path = Path(temporary_directory) / "config" / "clive.toml"
             config_path.parent.mkdir()
@@ -65,7 +65,7 @@ class ConfigTest(unittest.TestCase):
                 config.session_root, Path(temporary_directory) / "sessions"
             )
 
-    def test_home_relative_session_root_expands_home_directory(self) -> None:
+    def test_home_relative_session_root_expands_home_directory(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             config_path = Path(temporary_directory) / "clive.toml"
             config_path.write_text('session_root = "~/clive-sessions"\n')
@@ -76,7 +76,7 @@ class ConfigTest(unittest.TestCase):
                 config.session_root, Path.home() / "clive-sessions"
             )
 
-    def test_absolute_session_root_remains_absolute(self) -> None:
+    def test_absolute_session_root_remains_absolute(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             session_root = Path(temporary_directory) / "sessions"
             config_path = Path(temporary_directory) / "clive.toml"
@@ -86,7 +86,7 @@ class ConfigTest(unittest.TestCase):
 
             self.assertEqual(config.session_root, session_root)
 
-    def test_session_directory_has_eight_digit_identifier(self) -> None:
+    def test_session_directory_has_eight_digit_identifier(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             session_directory = create_session_directory(
                 Path(temporary_directory)
@@ -99,7 +99,7 @@ class ConfigTest(unittest.TestCase):
 
 
 class RunShellCommandTest(unittest.TestCase):
-    def test_command_output_is_shown_and_written_to_session_log(self) -> None:
+    def test_command_output_is_shown_and_written_to_session_log(self):
         terminal_output = io.StringIO()
         with tempfile.TemporaryDirectory() as temporary_directory:
             log_path = Path(temporary_directory) / "shell.log"
@@ -113,7 +113,7 @@ class RunShellCommandTest(unittest.TestCase):
             self.assertEqual(terminal_output.getvalue(), "out\nerr\n")
             self.assertEqual(log_path.read_text(), "out\nerr\n")
 
-    def test_main_uses_configured_session_root_for_shell_output(self) -> None:
+    def test_main_uses_configured_session_root_for_shell_output(self):
         terminal_output = io.StringIO()
         with tempfile.TemporaryDirectory() as temporary_directory:
             config_path = Path(temporary_directory) / "clive.toml"
