@@ -75,6 +75,14 @@ panels.
   and a corresponding developer message to `conversation.jsonl`.
 - Clive prints output to the terminal and never redraws previous output.
 - The prompt is `> `. Standard terminal line editing applies at that prompt.
+- A bracketed multi-line paste or Shift-Return opens a clear curses modal
+  editor seeded with the current prompt contents. The modal overlays the
+  terminal without changing the transcript beneath it.
+- Shift-Return inserts a newline in the modal. Pasted newlines remain editable
+  and never submit individual lines.
+- Plain Return submits the complete modal buffer. Clive dismisses the modal,
+  restores the previous terminal state, displays the accepted multiline input
+  at the original prompt, and handles it like ordinary prompt input.
 - Enter submits a non-empty line. Until model integration is specified, ordinary
   input produces `No model is configured.`
 - `help` displays the available commands.

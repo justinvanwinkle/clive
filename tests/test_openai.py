@@ -176,8 +176,6 @@ def test_stream_response_includes_tools_in_payload(responses_server):
         [{"role": "user", "content": [{"type": "input_text", "text": "x"}]}],
         tools=tools,
     )
-    with pytest.raises(StopIteration):
-        while True:
-            next(stream)
+    list(stream)
 
     assert received["payload"]["tools"] == tools

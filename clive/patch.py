@@ -93,7 +93,7 @@ def _parse_update(lines, index, end, sections):
         move_to = lines[index].removeprefix("*** Move to: ").strip()
         index += 1
     hunks = []
-    current = None
+    current_lines = None
     while index < end:
         body = lines[index]
         if body == END_OF_FILE_MARKER:
@@ -103,8 +103,8 @@ def _parse_update(lines, index, end, sections):
             break
         if body.startswith("@@"):
             anchor = body[2:].strip() or None
-            current = {"anchor": anchor, "lines": []}
-            hunks.append(current)
+            current_lines = []
+            hunks.append({"anchor": anchor, "lines": current_lines})
         else:
             if body == "":
                 kind, text = " ", ""
@@ -113,10 +113,10 @@ def _parse_update(lines, index, end, sections):
             else:
                 message = f"line {index + 1}: unexpected patch line"
                 raise PatchError(message)
-            if current is None:
-                current = {"anchor": None, "lines": []}
-                hunks.append(current)
-            current["lines"].append((kind, text))
+            if current_lines is None:
+                current_lines = []
+                hunks.append({"anchor": None, "lines": current_lines})
+            current_lines.append((kind, text))
         index += 1
     if not hunks:
         message = f"update for {path} has no hunks"

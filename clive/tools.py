@@ -401,7 +401,8 @@ class ToolClient:
         )
         if "error" in response:
             message = response["error"]["message"]
-            raise RuntimeError(f"tool server error: {message}")
+            error_message = f"tool server error: {message}"
+            raise RuntimeError(error_message)
         return response["result"]
 
 
