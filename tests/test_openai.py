@@ -147,3 +147,37 @@ def test_stream_response_sends_session_id_and_yields_deltas(responses_server):
     assert headers["accept-encoding"] == "zstd"
     assert headers["content-encoding"] == "zstd"
     assert headers["session_id"] == "ABCDEFGH"
+
+
+def test_stream_response_includes_tools_in_payload(responses_server):
+    endpoint, received = responses_server
+    client = Codex(
+        FakeAuth(),
+        {
+            "endpoint": endpoint,
+            "model": "test-model",
+            "originator": "clive",
+            "reasoning_effort": "medium",
+        },
+        "system prompt",
+        "ABCDEFGH",
+    )
+    tools = [
+        {
+            "type": "function",
+            "name": "fs",
+            "description": "file operations",
+            "parameters": {"type": "object"},
+            "strict": False,
+        }
+    ]
+
+    stream = client.stream_response(
+        [{"role": "user", "content": [{"type": "input_text", "text": "x"}]}],
+        tools=tools,
+    )
+    with pytest.raises(StopIteration):
+        while True:
+            next(stream)
+
+    assert received["payload"]["tools"] == tools

@@ -2,6 +2,7 @@ import io
 import json
 import os
 import re
+import stat
 import sys
 import tempfile
 import tomllib
@@ -19,6 +20,8 @@ from clive.shell import HELP
 from clive.shell import load_config
 from clive.shell import main
 from clive.shell import run_shell_command
+from clive.tools import BuiltinToolServer
+from clive.tools import ToolClient
 
 
 class TerminalOutput(io.StringIO):
@@ -62,9 +65,62 @@ class FakeCodex:
         return stream()
 
 
+ADD_FILE_DOCUMENT = (
+    "*** Begin Patch\n*** Add File: made.txt\n+hello\n*** End Patch\n"
+)
+
+
+class FakeToolCodex:
+    auth = FakeAuth()
+
+    def __init__(self):
+        self.inputs = []
+        self.tools = []
+
+    def stream_response(self, input_items, tools=None):
+        self.inputs.append(json.loads(json.dumps(input_items)))
+        self.tools.append(tools)
+        if len(self.inputs) == 1:
+            return self._tool_call_turn()
+        return self._final_turn()
+
+    def _tool_call_turn(self):
+        yield from ()
+        arguments = json.dumps({
+            "ops": [{"key": "a1", "op": "patch", "document": ADD_FILE_DOCUMENT}]
+        })
+        return {
+            "output": [
+                {
+                    "id": "fc_1",
+                    "type": "function_call",
+                    "call_id": "call_1",
+                    "name": "fs",
+                    "arguments": arguments,
+                }
+            ],
+            "usage": None,
+        }
+
+    def _final_turn(self):
+        text = "<response>done</response>"
+        yield text
+        return {
+            "output": [
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "final",
+                    "content": [{"type": "output_text", "text": text}],
+                }
+            ],
+            "usage": None,
+        }
+
+
 @pytest.fixture
 def session_runner(monkeypatch, tmp_path):
-    def run(terminal_input, codex, *, color, verbosity=0):
+    def run(terminal_input, codex, *, color, verbosity=0, tool_client=None):
         terminal_output = TerminalOutput() if color else io.StringIO()
         meta_log = io.StringIO()
         conversation_log = io.StringIO()
@@ -84,6 +140,7 @@ def session_runner(monkeypatch, tmp_path):
                     quiet=True,
                     color=color,
                     verbosity=verbosity,
+                    tool_client=tool_client,
                 )
         return (
             terminal_output.getvalue(),
@@ -93,6 +150,34 @@ def session_runner(monkeypatch, tmp_path):
         )
 
     return run
+
+
+def test_tool_calls_run_and_feed_results_back(session_runner, tmp_path):
+    codex = FakeToolCodex()
+    tool_client = ToolClient(BuiltinToolServer(tmp_path))
+
+    output, prefix_bytes, _, conversation_jsonl = session_runner(
+        "make it\nexit\n", codex, color=False, tool_client=tool_client
+    )
+
+    assert (tmp_path / "made.txt").read_text() == "hello\n"
+    assert codex.tools[0] == tool_client.responses_tools()
+    second_request = codex.inputs[1]
+    kinds = [item.get("type") for item in second_request]
+    assert "function_call" in kinds
+    call_item = second_request[kinds.index("function_call")]
+    assert "id" not in call_item
+    output_item = second_request[kinds.index("function_call_output")]
+    assert output_item["call_id"] == "call_1"
+    assert '"applied"' in output_item["output"]
+    assert "a1 made.txt:applied" in output
+    assert b"<clive>fs: a1 made.txt:applied</clive>\n" in prefix_bytes
+    conversation = [
+        json.loads(record) for record in conversation_jsonl.splitlines()
+    ]
+    assert conversation[-1]["content"][0]["text"] == (
+        "<response>done</response>"
+    )
 
 
 def test_prompt_is_left_for_model_handling():
@@ -182,9 +267,16 @@ def test_user_config_recursively_overrides_defaults(tmp_path):
     assert not config.display["color"]
     assert config.codex["oauth"]["issuer"] == "https://auth.openai.com"
     assert config.anthropic == {
+        "authentication": "api_key",
         "endpoint": "https://api.anthropic.com/v1/messages",
         "model": "claude-sonnet-4-6",
         "max_tokens": 64_000,
+        "subscription": {
+            "endpoint": "http://127.0.0.1:3456/v1/messages",
+            "command": ["meridian"],
+            "claude_command": ["claude"],
+            "startup_timeout_seconds": 10,
+        },
     }
 
 
@@ -300,18 +392,22 @@ def test_main_quiet_suppresses_startup_header(tmp_path, monkeypatch, capsys):
     assert "provider" not in terminal_output
 
 
-def test_main_reports_anthropic_provider_and_api_key_authentication(
+def test_main_reports_anthropic_subscription_authentication(
     tmp_path, monkeypatch, capsys
 ):
+    claude_path = tmp_path / "claude"
+    claude_path.write_text(
+        '#!/bin/sh\nprintf \'{"loggedIn":true,"subscriptionType":"max"}\\n\'\n'
+    )
+    claude_path.chmod(claude_path.stat().st_mode | stat.S_IXUSR)
     config_path = tmp_path / "clive.toml"
     config_path.write_text(
         'session_root = "sessions"\nprovider = "anthropic"\n'
-        '[anthropic]\nmodel = "test-claude"\n'
+        '[anthropic]\nmodel = "test-claude"\nauthentication = "subscription"\n'
+        f'[anthropic.subscription]\nclaude_command = ["{claude_path}"]\n'
     )
     monkeypatch.setattr(sys, "argv", ["clive", "--config", str(config_path)])
-    monkeypatch.setattr(
-        sys, "stdin", io.StringIO("status\nlogin\nlogout\nexit\n")
-    )
+    monkeypatch.setattr(sys, "stdin", io.StringIO("status\nexit\n"))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
 
     main()
@@ -321,10 +417,8 @@ def test_main_reports_anthropic_provider_and_api_key_authentication(
     state = tomllib.loads(header)["clive"]
     assert state["provider"] == "anthropic"
     assert state["model"] == "test-claude"
-    assert not state["authenticated"]
-    assert "Not authenticated." in terminal_output
-    assert "browser login is unavailable" in terminal_output
-    assert "Clive cannot remove it" in terminal_output
+    assert state["authenticated"]
+    assert "Authenticated." in terminal_output
 
 
 def test_main_colorizes_terminal_output(tmp_path, monkeypatch):

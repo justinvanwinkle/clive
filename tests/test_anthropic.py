@@ -1,4 +1,5 @@
 import json
+import stat
 import threading
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
@@ -7,7 +8,9 @@ import pytest
 
 from clive.anthropic import Anthropic
 from clive.anthropic import AnthropicAuth
+from clive.anthropic import ClaudeSubscriptionAuth
 from clive.auth import NotAuthenticated
+from clive.meridian import MeridianEndpoint
 
 
 @pytest.fixture
@@ -15,6 +18,17 @@ def messages_server():
     received = {}
 
     class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/health":
+                self.send_error(404)
+                return
+            body = b'{"status":"healthy"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_POST(self):
             length = int(self.headers["Content-Length"])
             received["headers"] = dict(self.headers)
@@ -189,3 +203,52 @@ def test_stream_error_fails_visibly(messages_server):
 
     with pytest.raises(RuntimeError, match="overloaded_error: busy"):
         next(client.stream_response([]))
+
+
+def test_subscription_request_uses_meridian_session(messages_server):
+    endpoint, received = messages_server
+    gateway = MeridianEndpoint(endpoint, ["missing-meridian"], 1)
+    client = Anthropic(
+        ClaudeSubscriptionAuth(["claude"]),
+        {"endpoint": "unused", "model": "test-model", "max_tokens": 4096},
+        "system prompt",
+        session_id="ABCDEFGH",
+        gateway=gateway,
+    )
+
+    stream = client.stream_response([])
+    while True:
+        try:
+            next(stream)
+        except StopIteration:
+            break
+
+    received_headers = received["headers"]
+    assert isinstance(received_headers, dict)
+    headers = {name.lower(): value for name, value in received_headers.items()}
+    assert headers["x-api-key"] == "unused"
+    assert headers["x-session-affinity"] == "ABCDEFGH"
+
+
+def test_subscription_auth_delegates_to_claude_cli(tmp_path):
+    calls_path = tmp_path / "calls"
+    claude_path = tmp_path / "claude"
+    claude_path.write_text(
+        "#!/bin/sh\n"
+        f'printf "%s\\n" "$*" >> "{calls_path}"\n'
+        'if [ "$1 $2" = "auth status" ]; then\n'
+        '  printf \'{"loggedIn":true,"subscriptionType":"max"}\\n\'\n'
+        "fi\n"
+    )
+    claude_path.chmod(claude_path.stat().st_mode | stat.S_IXUSR)
+    auth = ClaudeSubscriptionAuth([str(claude_path)])
+
+    assert auth.is_authenticated
+    auth.login(lambda url: None)
+    auth.logout()
+
+    assert calls_path.read_text().splitlines() == [
+        "auth status",
+        "auth login",
+        "auth logout",
+    ]

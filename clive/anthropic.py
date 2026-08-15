@@ -1,3 +1,5 @@
+import json
+import subprocess
 from importlib.metadata import version
 
 from clive.auth import AuthenticationUnavailable
@@ -20,6 +22,9 @@ class AnthropicAuth:
         message = "Set ANTHROPIC_API_KEY to use the Anthropic provider."
         raise NotAuthenticated(message)
 
+    def request_headers(self):
+        return {"x-api-key": self.valid_api_key()}
+
     def login(self, visit):
         message = (
             "Anthropic uses ANTHROPIC_API_KEY; browser login is unavailable."
@@ -31,19 +36,66 @@ class AnthropicAuth:
         raise AuthenticationUnavailable(message)
 
 
+class ClaudeSubscriptionAuth:
+    def __init__(self, command):
+        self._command = list(command)
+
+    @property
+    def is_authenticated(self):
+        try:
+            result = subprocess.run(
+                [*self._command, "auth", "status"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            status = json.loads(result.stdout)
+        except FileNotFoundError, subprocess.CalledProcessError, ValueError:
+            return False
+        return isinstance(status, dict) and status.get("loggedIn") is True
+
+    def request_headers(self):
+        if not self.is_authenticated:
+            message = "Not signed in. Run 'login'."
+            raise NotAuthenticated(message)
+        return {"x-api-key": "unused"}
+
+    def login(self, visit):
+        subprocess.run([*self._command, "auth", "login"], check=True)
+
+    def logout(self):
+        subprocess.run([*self._command, "auth", "logout"], check=True)
+
+
 class Anthropic:
-    def __init__(self, auth, config, system_prompt):
+    def __init__(
+        self, auth, config, system_prompt, *, session_id=None, gateway=None
+    ):
         self.auth = auth
         self.provider = "anthropic"
         self.model = config["model"]
         self._config = config
         self._system_prompt = system_prompt
+        self._session_id = session_id
+        self._gateway = gateway
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, error_type, error, traceback):
+        if self._gateway is not None:
+            self._gateway.close()
 
     def stream_response(self, input_items):
+        endpoint = self._config["endpoint"]
+        headers = self.auth.request_headers()
+        if self._gateway is not None:
+            endpoint = self._gateway.ensure()
+            headers["x-session-affinity"] = self._session_id
         client = MessagesClient(
-            self._config["endpoint"],
+            endpoint,
             {
-                "x-api-key": self.auth.valid_api_key(),
+                **headers,
                 "anthropic-version": "2023-06-01",
                 "User-Agent": f"clive/{version('clive')}",
             },

@@ -79,11 +79,12 @@ panels.
   input produces `No model is configured.`
 - `help` displays the available commands.
 - `clear` clears the transcript.
-- `login` authenticates a Codex subscription. Anthropic authentication comes
-  from `ANTHROPIC_API_KEY`, so the command reports that browser login is
-  unavailable under Anthropic.
-- `logout` removes stored Codex credentials. Under Anthropic it reports that an
-  environment-provided key cannot be removed by Clive.
+- `login` authenticates the active subscription provider. Codex owns its OAuth
+  flow; Anthropic subscription mode delegates to `claude auth login`. Anthropic
+  API-key mode reports that browser login is unavailable.
+- `logout` removes credentials for the active subscription provider. Anthropic
+  subscription mode delegates to `claude auth logout`; API-key mode cannot
+  remove an environment-provided key.
 - `status` reports whether the active provider is authenticated.
 - `!COMMAND` runs a shell command.
 - `exit` exits Clive.

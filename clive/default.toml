@@ -5,6 +5,10 @@ provider = "codex"
 [display]
 color = true
 
+[tools]
+enabled = true
+max_rounds = 20
+
 [codex]
 endpoint = "https://chatgpt.com/backend-api/codex/responses"
 model = "gpt-5.6-sol"
@@ -21,6 +25,13 @@ login_timeout_seconds = 300
 refresh_margin_seconds = 60
 
 [anthropic]
+authentication = "api_key"
 endpoint = "https://api.anthropic.com/v1/messages"
 model = "claude-sonnet-4-6"
 max_tokens = 64000
+
+[anthropic.subscription]
+endpoint = "http://127.0.0.1:3456/v1/messages"
+command = ["meridian"]
+claude_command = ["claude"]
+startup_timeout_seconds = 10

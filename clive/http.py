@@ -14,6 +14,25 @@ class HttpError(RuntimeError):
         self.body = body
 
 
+def get_json(url, *, headers=None, timeout=30):
+    _validate_http_url(url)
+    request = Request(  # noqa: S310 -- URL validated above.
+        url, headers=headers or {}, method="GET"
+    )
+    try:
+        with urlopen(  # noqa: S310 -- URL validated above.
+            request, timeout=timeout
+        ) as response:
+            value = json.load(response)
+    except HTTPError as error:
+        error_body = _read_error_body(error)
+        raise HttpError(error.code, error_body) from error
+    if not isinstance(value, dict):
+        message = "expected JSON object"
+        raise TypeError(message)
+    return value
+
+
 def request_json(url, *, body, headers, timeout=30):
     _validate_http_url(url)
     request_headers = {"Accept-Encoding": "zstd", **headers}

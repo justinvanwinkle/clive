@@ -1,0 +1,409 @@
+"""Built-in MCP-shaped tool server and its in-process client.
+
+The builtin server is defined by its MCP wire behavior: JSON-RPC
+requests for initialize, tools/list, and tools/call. The in-process
+transport calls handle_request directly but round-trips every message
+through JSON, so behavior stays identical to a future stdio transport.
+
+The server keeps a per-session ledger of the content each file had when
+it was last shown to or written by the model. Reads resolve against the
+ledger so unchanged files cost one line and changed files cost a diff.
+Applied patches are journaled by op key with enough state to undo them.
+After a batch mutates files, registered subscribers are notified with
+the changed paths before results are returned.
+"""
+
+import difflib
+import json
+from importlib.metadata import version
+from pathlib import Path
+
+from clive.patch import apply_update
+from clive.patch import parse_document
+from clive.patch import PatchError
+
+MAX_READ_BYTES = 200_000
+PROTOCOL_VERSION = "2025-06-18"
+
+FS_DESCRIPTION = (
+    "Batched file operations. Send ops in order; give every op a "
+    "unique short key and read the per-key results.\n"
+    "- op 'read' with path: returns full content on first read, "
+    "'unchanged' when the file still matches what you last saw, or a "
+    "unified diff of what changed since then.\n"
+    "- op 'patch' with document: applies a V4A patch document "
+    "(*** Begin Patch, then *** Update File:, *** Add File:, "
+    "*** Delete File: sections, then *** End Patch). Hunks locate by "
+    "context lines and optional @@ anchors, never line numbers. File "
+    "sections apply independently and report per-file statuses.\n"
+    "- op 'undo' with of: reverts the file changes made by the earlier "
+    "patch op named by that key.\n"
+    "Prefer one batched call over many small calls."
+)
+
+FS_INPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "ops": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "key": {
+                        "type": "string",
+                        "description": "unique short op identifier",
+                    },
+                    "op": {"type": "string", "enum": ["read", "patch", "undo"]},
+                    "path": {"type": "string"},
+                    "document": {"type": "string"},
+                    "of": {"type": "string"},
+                },
+                "required": ["key", "op"],
+            },
+        }
+    },
+    "required": ["ops"],
+}
+
+
+class BuiltinToolServer:
+    def __init__(self, root):
+        self._root = Path(root)
+        self._served = {}
+        self._journal = {}
+        self._used_keys = set()
+        self._subscribers = []
+
+    def subscribe(self, subscriber):
+        self._subscribers.append(subscriber)
+
+    def handle_request(self, request):
+        response = {"jsonrpc": "2.0", "id": request.get("id")}
+        method = request["method"]
+        if method == "initialize":
+            response["result"] = {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "clive", "version": version("clive")},
+            }
+        elif method == "tools/list":
+            response["result"] = {
+                "tools": [
+                    {
+                        "name": "fs",
+                        "description": FS_DESCRIPTION,
+                        "inputSchema": FS_INPUT_SCHEMA,
+                    }
+                ]
+            }
+        elif method == "tools/call":
+            response["result"] = self._call_tool(request["params"])
+        else:
+            response["error"] = {
+                "code": -32601,
+                "message": f"unknown method {method!r}",
+            }
+        return response
+
+    def _call_tool(self, params):
+        name = params["name"]
+        if name != "fs":
+            return _tool_text(f"unknown tool {name!r}", is_error=True)
+        changes = []
+        results = [
+            self._execute(op, changes) for op in params["arguments"]["ops"]
+        ]
+        if changes:
+            event = {"changes": changes}
+            for subscriber in self._subscribers:
+                subscriber.notify_changes(event)
+        return _tool_text(json.dumps({"results": results}))
+
+    def _execute(self, op, changes):
+        key = op.get("key")
+        if not isinstance(key, str) or not key:
+            return {
+                "key": None,
+                "status": "error",
+                "reason": "every op needs a string key",
+            }
+        if key in self._used_keys:
+            return {"key": key, "status": "error", "reason": "duplicate key"}
+        self._used_keys.add(key)
+        action = op.get("op")
+        if action == "read":
+            return self._read(key, op)
+        if action == "patch":
+            return self._patch(key, op, changes)
+        if action == "undo":
+            return self._undo(key, op, changes)
+        return {
+            "key": key,
+            "status": "error",
+            "reason": f"unknown op {action!r}",
+        }
+
+    def _read(self, key, op):
+        path_value = op.get("path")
+        if not path_value:
+            return {
+                "key": key,
+                "status": "error",
+                "reason": "read needs a path",
+            }
+        path = self._resolve(path_value)
+        if not path.is_file():
+            return {"key": key, "status": "missing", "path": path_value}
+        data = path.read_bytes()
+        if len(data) > MAX_READ_BYTES:
+            return {
+                "key": key,
+                "status": "too_large",
+                "path": path_value,
+                "bytes": len(data),
+                "hint": "read a region through the shell instead",
+            }
+        try:
+            content = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return {
+                "key": key,
+                "status": "binary",
+                "path": path_value,
+                "bytes": len(data),
+            }
+        served = self._served.get(str(path))
+        if served == content:
+            return {"key": key, "status": "unchanged", "path": path_value}
+        self._served[str(path)] = content
+        if served is None:
+            return {
+                "key": key,
+                "status": "ok",
+                "path": path_value,
+                "content": content,
+            }
+        diff = difflib.unified_diff(
+            served.splitlines(keepends=True),
+            content.splitlines(keepends=True),
+            fromfile=f"{path_value}:as-you-last-saw-it",
+            tofile=path_value,
+        )
+        return {
+            "key": key,
+            "status": "changed",
+            "path": path_value,
+            "diff": "".join(diff),
+        }
+
+    def _patch(self, key, op, changes):
+        document = op.get("document")
+        if not isinstance(document, str):
+            return {
+                "key": key,
+                "status": "error",
+                "reason": "patch needs a document",
+            }
+        try:
+            sections = parse_document(document)
+        except PatchError as error:
+            return {"key": key, "status": "malformed", "reason": str(error)}
+        records = []
+        files = [
+            self._apply_section(section, records, changes)
+            for section in sections
+        ]
+        if records:
+            self._journal[key] = records
+        applied = sum(1 for file in files if file["status"] == "applied")
+        if applied == len(files):
+            status = "applied"
+        elif applied:
+            status = "partial"
+        else:
+            status = "failed"
+        return {"key": key, "status": status, "files": files}
+
+    def _apply_section(self, section, records, changes):
+        action = section["action"]
+        path_value = section["path"]
+        path = self._resolve(path_value)
+        result = {"path": path_value, "action": action}
+        if action == "add":
+            if path.exists():
+                return {
+                    **result,
+                    "status": "failed",
+                    "reason": "file already exists",
+                }
+            self._write(
+                path,
+                section["content"],
+                records,
+                changes,
+                before=None,
+                kind="created",
+            )
+            return {**result, "status": "applied"}
+        before = self._read_text(path)
+        if before is None:
+            return {
+                **result,
+                "status": "failed",
+                "reason": "file is missing or not utf-8 text",
+            }
+        if action == "delete":
+            path.unlink()
+            records.append((path, before, None))
+            self._served.pop(str(path), None)
+            changes.append({"path": str(path), "kind": "deleted"})
+            return {**result, "status": "applied"}
+        try:
+            after = apply_update(before, section["hunks"])
+        except PatchError as error:
+            return {**result, "status": "failed", "reason": str(error)}
+        move_to = section["move_to"]
+        if move_to is None:
+            self._write(
+                path, after, records, changes, before=before, kind="modified"
+            )
+            return {**result, "status": "applied"}
+        target = self._resolve(move_to)
+        path.unlink()
+        records.append((path, before, None))
+        self._served.pop(str(path), None)
+        self._write(
+            target, after, records, changes, before=None, kind="created"
+        )
+        changes.append({
+            "path": str(path),
+            "kind": "moved",
+            "moved_to": str(target),
+        })
+        return {**result, "status": "applied", "moved_to": move_to}
+
+    def _undo(self, key, op, changes):
+        of = op.get("of")
+        records = self._journal.pop(of, None)
+        if records is None:
+            return {
+                "key": key,
+                "status": "error",
+                "reason": f"no undoable changes for key {of!r}",
+            }
+        files = []
+        for path, before, after in reversed(records):
+            current = self._read_text(path)
+            if current != after:
+                files.append({
+                    "path": str(path),
+                    "status": "conflict",
+                    "reason": "file changed after the patch",
+                })
+                continue
+            if before is None:
+                path.unlink()
+                self._served.pop(str(path), None)
+                changes.append({"path": str(path), "kind": "deleted"})
+            else:
+                self._write_bytes(path, before)
+                kind = "created" if after is None else "modified"
+                changes.append({"path": str(path), "kind": kind})
+            files.append({"path": str(path), "status": "reverted"})
+        reverted = all(file["status"] == "reverted" for file in files)
+        return {
+            "key": key,
+            "status": "reverted" if reverted else "partial",
+            "files": files,
+        }
+
+    def _write(self, path, content, records, changes, *, before, kind):
+        self._write_bytes(path, content)
+        records.append((path, before, content))
+        changes.append({"path": str(path), "kind": kind})
+
+    def _write_bytes(self, path, content):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content.encode("utf-8"))
+        self._served[str(path)] = content
+
+    def _read_text(self, path):
+        if not path.is_file():
+            return None
+        try:
+            return path.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+
+    def _resolve(self, value):
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            path = self._root / path
+        return path
+
+
+class ToolClient:
+    def __init__(self, server):
+        self._server = server
+        self._next_id = 0
+        self._request(
+            "initialize",
+            {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {"name": "clive", "version": version("clive")},
+            },
+        )
+        self._tools = self._request("tools/list", {})["tools"]
+
+    def responses_tools(self):
+        return [
+            {
+                "type": "function",
+                "name": tool["name"],
+                "description": tool["description"],
+                "parameters": tool["inputSchema"],
+                "strict": False,
+            }
+            for tool in self._tools
+        ]
+
+    def call(self, name, arguments_text):
+        try:
+            arguments = json.loads(arguments_text)
+        except ValueError as error:
+            return json.dumps({
+                "error": f"arguments are not valid JSON: {error}"
+            })
+        result = self._request(
+            "tools/call", {"name": name, "arguments": arguments}
+        )
+        parts = [
+            content["text"]
+            for content in result["content"]
+            if content["type"] == "text"
+        ]
+        return "\n".join(parts)
+
+    def _request(self, method, params):
+        self._next_id += 1
+        request = {
+            "jsonrpc": "2.0",
+            "id": self._next_id,
+            "method": method,
+            "params": params,
+        }
+        # The JSON round trips guarantee the in-process transport cannot
+        # pass values a stdio transport could not carry.
+        wire_request = json.loads(json.dumps(request))
+        response = json.loads(
+            json.dumps(self._server.handle_request(wire_request))
+        )
+        if "error" in response:
+            message = response["error"]["message"]
+            raise RuntimeError(f"tool server error: {message}")
+        return response["result"]
+
+
+def _tool_text(text, *, is_error=False):
+    return {"content": [{"type": "text", "text": text}], "isError": is_error}

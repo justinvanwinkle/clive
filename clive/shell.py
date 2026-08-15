@@ -18,11 +18,15 @@ from xml.sax.saxutils import quoteattr
 
 from clive.anthropic import Anthropic
 from clive.anthropic import AnthropicAuth
+from clive.anthropic import ClaudeSubscriptionAuth
 from clive.auth import AuthenticationUnavailable
 from clive.auth import NotAuthenticated
 from clive.codex import Codex
 from clive.codex_auth import CodexAuth
 from clive.codex_auth import CredentialStore
+from clive.meridian import MeridianEndpoint
+from clive.tools import BuiltinToolServer
+from clive.tools import ToolClient
 
 CYAN = "38;2;86;182;194"
 GREEN = "38;2;120;200;140"
@@ -34,9 +38,9 @@ HELP = (
     "Commands:",
     "  help   show this help",
     "  clear  clear the transcript",
-    "  login  sign in with a Codex subscription",
-    "  logout remove stored Codex credentials",
-    "  status show Codex authentication status",
+    "  login  sign in to the active provider",
+    "  logout sign out of the active provider",
+    "  status show active-provider authentication status",
     "  !CMD   run a shell command",
     "  exit   leave Clive",
 )
@@ -44,11 +48,19 @@ HELP = (
 
 class Config:
     def __init__(
-        self, session_root, system_prompt, display, provider, codex, anthropic
+        self,
+        session_root,
+        system_prompt,
+        display,
+        tools,
+        provider,
+        codex,
+        anthropic,
     ):
         self.session_root = session_root
         self.system_prompt = system_prompt
         self.display = display
+        self.tools = tools
         self.provider = provider
         self.codex = codex
         self.anthropic = anthropic
@@ -129,7 +141,7 @@ class _XmlTerminalFilter:
     def _finish_output(self):
         if self._color and self._styles[-1] is not None:
             print("\x1b[0m", end="", flush=True)
-        if self._last_character != "\n":
+        if self._last_character not in (None, "\n"):
             print()
 
 
@@ -162,12 +174,16 @@ def main():
     model_client = _create_model_client(
         config, session_directory.name.removesuffix("_session")
     )
+    tool_client = None
+    if config.tools["enabled"] and config.provider == "codex":
+        tool_client = ToolClient(BuiltinToolServer(Path.cwd()))
     color = (
         config.display["color"]
         and os.environ.get("NO_COLOR") is None
         and sys.stdout.isatty()
     )
     with (
+        model_client,
         (session_directory / "shell.log").open(
             "w", encoding="utf-8"
         ) as shell_log,
@@ -191,6 +207,8 @@ def main():
             quiet=arguments.quiet,
             color=color,
             verbosity=arguments.verbose,
+            tool_client=tool_client,
+            max_tool_rounds=config.tools["max_rounds"],
         )
 
 
@@ -207,6 +225,8 @@ def _run_session(
     quiet,
     color,
     verbosity,
+    tool_client=None,
+    max_tool_rounds=20,
 ):
     conversation = []
     if not quiet:
@@ -275,35 +295,105 @@ def _run_session(
         user_message = f"<user>{escape(line)}</user>"
         user_item = _message_item("user", user_message)
         try:
-            response = model_client.stream_response([*conversation, user_item])
+            response = _request_response(
+                model_client, tool_client, [*conversation, user_item]
+            )
         except NotAuthenticated as error:
             print(_style(str(error), YELLOW, color))
             continue
 
         _append_conversation_item(conversation_log, conversation, user_item)
         _append_prefix_fragment(prefix_log, user_message)
-        completed_response = _stream_response(response, prefix_log, color)
-        _append_prefix(prefix_log, "\n")
-        for output_item in completed_response["output"]:
-            replay_item = dict(output_item)
-            replay_item.pop("id", None)
-            _append_conversation_item(
-                conversation_log, conversation, replay_item
+        rounds = 0
+        while True:
+            completed_response = _stream_response(response, prefix_log, color)
+            for output_item in completed_response["output"]:
+                replay_item = dict(output_item)
+                replay_item.pop("id", None)
+                _append_conversation_item(
+                    conversation_log, conversation, replay_item
+                )
+            if verbosity >= 2:
+                meta_message = _usage_meta_message(completed_response["usage"])
+                _write_jsonl(meta_log, _message_item("developer", meta_message))
+            calls = [
+                item
+                for item in completed_response["output"]
+                if item.get("type") == "function_call"
+            ]
+            if not calls or tool_client is None:
+                break
+            rounds += 1
+            over_budget = rounds > max_tool_rounds
+            for call in calls:
+                if over_budget:
+                    output_text = "tool round limit reached"
+                else:
+                    output_text = tool_client.call(
+                        call["name"], call["arguments"]
+                    )
+                fragment = _tool_call_message(call["name"], output_text)
+                _append_prefix_fragment(prefix_log, fragment)
+                _display_xml(fragment, color)
+                _append_conversation_item(
+                    conversation_log,
+                    conversation,
+                    {
+                        "type": "function_call_output",
+                        "call_id": call["call_id"],
+                        "output": output_text,
+                    },
+                )
+            if over_budget:
+                break
+            response = _request_response(
+                model_client, tool_client, conversation
             )
-        if verbosity >= 2:
-            meta_message = _usage_meta_message(completed_response["usage"])
-            _write_jsonl(meta_log, _message_item("developer", meta_message))
 
 
 def _stream_response(response, prefix_log, color):
+    wrote_text = False
     with _XmlTerminalFilter(color) as terminal_filter:
         while True:
             try:
                 delta = next(response)
             except StopIteration as completed:
+                if wrote_text:
+                    _append_prefix(prefix_log, "\n")
                 return completed.value
+            wrote_text = True
             _append_prefix(prefix_log, delta)
             terminal_filter.feed(delta)
+
+
+def _request_response(model_client, tool_client, input_items):
+    if tool_client is None:
+        return model_client.stream_response(input_items)
+    return model_client.stream_response(
+        input_items, tools=tool_client.responses_tools()
+    )
+
+
+def _tool_call_message(name, output_text):
+    summary = _summarize_tool_output(output_text)
+    return f"<clive>{escape(name)}: {escape(summary)}</clive>"
+
+
+def _summarize_tool_output(output_text):
+    try:
+        results = json.loads(output_text)["results"]
+    except KeyError, TypeError, ValueError:
+        return output_text[:400]
+    parts = []
+    for result in results:
+        status = result["status"]
+        files = result.get("files")
+        if files:
+            status = ",".join(
+                f"{file['path']}:{file['status']}" for file in files
+            )
+        parts.append(f"{result['key']} {status}")
+    return "; ".join(parts)
 
 
 def _append_prefix(prefix_log, text):
@@ -442,6 +532,7 @@ def load_config(config_path):
             _default_session_root(),
             system_prompt,
             document["display"],
+            document["tools"],
             provider,
             document["codex"],
             document["anthropic"],
@@ -456,6 +547,7 @@ def load_config(config_path):
         session_root,
         system_prompt,
         document["display"],
+        document["tools"],
         provider,
         document["codex"],
         document["anthropic"],
@@ -464,8 +556,27 @@ def load_config(config_path):
 
 def _create_model_client(config, session_id):
     if config.provider == "anthropic":
-        auth = AnthropicAuth(os.environ.get("ANTHROPIC_API_KEY"))
-        return Anthropic(auth, config.anthropic, config.system_prompt)
+        authentication = config.anthropic["authentication"]
+        if authentication == "api_key":
+            auth = AnthropicAuth(os.environ.get("ANTHROPIC_API_KEY"))
+            return Anthropic(auth, config.anthropic, config.system_prompt)
+        if authentication == "subscription":
+            subscription = config.anthropic["subscription"]
+            auth = ClaudeSubscriptionAuth(subscription["claude_command"])
+            gateway = MeridianEndpoint(
+                subscription["endpoint"],
+                subscription["command"],
+                subscription["startup_timeout_seconds"],
+            )
+            return Anthropic(
+                auth,
+                config.anthropic,
+                config.system_prompt,
+                session_id=session_id,
+                gateway=gateway,
+            )
+        message = f"unsupported Anthropic authentication {authentication!r}"
+        raise ValueError(message)
     auth = CodexAuth(CredentialStore.default(), config.codex["oauth"])
     return Codex(auth, config.codex, config.system_prompt, session_id)
 

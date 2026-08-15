@@ -9,10 +9,18 @@ Status: IMPLEMENTED
 - Anthropic API defaults live under `[anthropic]` in `clive/default.toml`.
   The section configures the Messages endpoint, model, and maximum output-token
   count.
-- Anthropic authentication uses the `ANTHROPIC_API_KEY` environment variable.
-  Clive never writes that key to configuration, logs, or session files.
-- An Anthropic request without that environment variable fails visibly and
-  tells the user which variable to set.
+- `[anthropic].authentication` selects `api_key` or `subscription` and defaults
+  to `api_key`.
+- API-key authentication uses the `ANTHROPIC_API_KEY` environment variable.
+  Clive never writes that key to configuration, logs, or session files. A
+  request without it fails visibly and tells the user which variable to set.
+- Subscription authentication delegates login, logout, and status checks to
+  the official Claude Code CLI. Clive does not read or store its OAuth tokens.
+- Subscription requests use Meridian's local Anthropic-compatible endpoint.
+  Clive reuses a healthy proxy at the configured endpoint or starts the
+  configured Meridian command and stops that child process at exit.
+- Every subscription request sends the Clive session ID in
+  `x-session-affinity`, allowing Meridian to preserve its Agent SDK session.
 
 ## Messages API
 

@@ -15,6 +15,7 @@ class ResponsesClient:
         instructions,
         prompt_cache_key,
         reasoning_effort,
+        tools=None,
     ):
         payload = {
             "model": model,
@@ -26,6 +27,8 @@ class ResponsesClient:
             "store": False,
             "stream": True,
         }
+        if tools:
+            payload["tools"] = tools
         with open_json_stream(
             self._endpoint, payload=payload, headers=self._headers
         ) as response:
