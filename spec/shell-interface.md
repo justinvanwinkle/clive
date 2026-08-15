@@ -30,6 +30,9 @@ panels.
   input produces `No model is configured.`
 - `help` displays the available commands.
 - `clear` clears the transcript.
+- `login` authenticates a Codex subscription.
+- `logout` removes stored Codex credentials.
+- `status` reports whether Codex credentials are stored.
 - `exit` exits Clive.
 - Ctrl-C cancels the current input without exiting and prints `^C`.
 - Ctrl-D exits when the terminal reports end-of-file.
