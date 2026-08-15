@@ -1,0 +1,66 @@
+import json
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from clive.openai import ResponsesClient
+
+
+class ResponsesClientTest(unittest.TestCase):
+    def test_stream_text_sends_response_request_and_yields_deltas(self) -> None:
+        received: dict[str, object] = {}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers["Content-Length"])
+                received["headers"] = dict(self.headers)
+                received["payload"] = json.loads(self.rfile.read(length))
+                body = (
+                    'data: {"type":"response.output_text.delta","delta":"hello"}\n\n'
+                    'data: {"type":"response.output_text.delta","delta":" world"}\n\n'
+                    'data: {"type":"response.completed","response":{}}\n\n'
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            endpoint = f"http://127.0.0.1:{server.server_port}/responses"
+            client = ResponsesClient(endpoint, {"Authorization": "Bearer token"})
+
+            deltas = list(client.stream_text(model="test-model", prompt="hello?"))
+        finally:
+            server.shutdown()
+            thread.join()
+            server.server_close()
+
+        self.assertEqual(deltas, ["hello", " world"])
+        self.assertEqual(
+            received["payload"],
+            {
+                "model": "test-model",
+                "input": [
+                    {
+                        "role": "user",
+                        "content": [{"type": "input_text", "text": "hello?"}],
+                    }
+                ],
+                "store": False,
+                "stream": True,
+            },
+        )
+        headers = received["headers"]
+        self.assertIsInstance(headers, dict)
+        self.assertEqual(headers["Authorization"], "Bearer token")
+
+
+if __name__ == "__main__":
+    unittest.main()

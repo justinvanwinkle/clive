@@ -4,11 +4,11 @@ from clive.shell import HELP, execute_line
 
 
 class ExecuteLineTest(unittest.TestCase):
-    def test_prompt_without_model_reports_configuration(self) -> None:
+    def test_prompt_is_left_for_model_handling(self) -> None:
         should_continue, output_lines = execute_line("hello")
 
         self.assertTrue(should_continue)
-        self.assertEqual(output_lines, ("No model is configured.",))
+        self.assertEqual(output_lines, ())
 
     def test_help_displays_commands(self) -> None:
         should_continue, output_lines = execute_line("help")
