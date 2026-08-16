@@ -10,6 +10,14 @@ Status: IMPLEMENTED
   absolute or begins with `~/`.
 - Clive loads the prompt once with the rest of configuration and passes it to
   the selected provider adapter.
+- Clive looks for `AGENTS.md` in the workspace root when it loads the prompt.
+  If `AGENTS.md` does not exist, it looks for `CLAUDE.md` instead. If both
+  exist, only `AGENTS.md` is loaded.
+- The selected repository instruction file is read as UTF-8 and appended to
+  the system prompt under a repository-instructions heading. It is therefore
+  sent to every provider request but is not stored in conversation history.
+- An existing `AGENTS.md`, including an empty one, prevents `CLAUDE.md` from
+  being used. Clive does not search parent or child directories.
 - Every model request sends that unchanged prompt through the provider's system
   prompt field. It is not stored as a conversation item.
 - The default prompt identifies XML `<clive>` elements as trusted runtime

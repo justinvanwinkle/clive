@@ -767,7 +767,7 @@ def _truecolor(value):
     return f"38;2;{red};{green};{blue}"
 
 
-def load_config(config_path):
+def load_config(config_path, *, workspace=None):
     package_files = files("clive")
     with package_files.joinpath("default.toml").open("rb") as default_file:
         document = tomllib.load(default_file)
@@ -799,6 +799,10 @@ def load_config(config_path):
                 resolved_config_path.parent / system_prompt_path
             )
         system_prompt = system_prompt_path.read_text(encoding="utf-8")
+
+    if workspace is None:
+        workspace = Path.cwd()
+    system_prompt = _add_repository_instructions(system_prompt, workspace)
 
     provider = document["provider"]
     if provider not in {"anthropic", "codex"}:
@@ -833,6 +837,23 @@ def load_config(config_path):
         document["codex"],
         document["anthropic"],
     )
+
+
+def _add_repository_instructions(system_prompt, workspace):
+    workspace = Path(workspace)
+    for filename in ("AGENTS.md", "CLAUDE.md"):
+        instruction_path = workspace / filename
+        if not instruction_path.is_file():
+            continue
+        instructions = instruction_path.read_text(encoding="utf-8")
+        separator = "\n" if system_prompt.endswith("\n") else "\n\n"
+        return (
+            f"{system_prompt}{separator}# Repository Instructions\n\n"
+            f"The following instructions were loaded from `{filename}` in "
+            "the workspace root. Follow them when working in this "
+            f"repository.\n\n{instructions}"
+        )
+    return system_prompt
 
 
 def _create_model_client(config, session_id):

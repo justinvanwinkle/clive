@@ -546,9 +546,47 @@ def test_user_config_loads_relative_system_prompt(tmp_path):
     config_path = tmp_path / "clive.toml"
     config_path.write_text('system_prompt_file = "custom-prompt.md"\n')
 
-    config = load_config(config_path)
+    config = load_config(config_path, workspace=tmp_path)
 
     assert config.system_prompt == "Custom prompt.\n"
+
+
+def test_config_appends_agents_instructions(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("Use the smallest change.\n")
+    (tmp_path / "CLAUDE.md").write_text("This must not be loaded.\n")
+
+    config = load_config(None, workspace=tmp_path)
+
+    assert config.system_prompt.endswith(
+        "# Repository Instructions\n\n"
+        "The following instructions were loaded from `AGENTS.md` in the "
+        "workspace root. Follow them when working in this repository.\n\n"
+        "Use the smallest change.\n"
+    )
+    assert "This must not be loaded." not in config.system_prompt
+
+
+def test_config_uses_claude_instructions_without_agents(tmp_path):
+    (tmp_path / "CLAUDE.md").write_text("Use the fallback instructions.\n")
+
+    config = load_config(None, workspace=tmp_path)
+
+    assert config.system_prompt.endswith(
+        "# Repository Instructions\n\n"
+        "The following instructions were loaded from `CLAUDE.md` in the "
+        "workspace root. Follow them when working in this repository.\n\n"
+        "Use the fallback instructions.\n"
+    )
+
+
+def test_empty_agents_file_prevents_claude_fallback(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("")
+    (tmp_path / "CLAUDE.md").write_text("This must not be loaded.\n")
+
+    config = load_config(None, workspace=tmp_path)
+
+    assert "loaded from `AGENTS.md`" in config.system_prompt
+    assert "This must not be loaded." not in config.system_prompt
 
 
 def test_session_directory_has_unambiguous_identifier(tmp_path):
