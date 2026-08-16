@@ -717,6 +717,51 @@ def test_restart_recreates_session_without_changing_screen():
         terminal.close()
 
 
+def test_streaming_jsonl_table_rerenders_in_place():
+    read_descriptor, write_descriptor = os.pipe()
+    terminal = PtyProcess(
+        _table_stream_session_program(read_descriptor),
+        rows=10,
+        columns=50,
+        pass_fds=(read_descriptor,),
+    )
+    os.close(read_descriptor)
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(b"show\r")
+
+        os.write(write_descriptor, b"1")
+        terminal.read_until_screen(
+            lambda: any("alpha" in line for line in terminal.visible_lines())
+        )
+        assert not any("beta" in line for line in terminal.visible_lines())
+
+        os.write(write_descriptor, b"1")
+        terminal.read_until_screen(
+            lambda: any("beta" in line for line in terminal.visible_lines())
+        )
+        terminal.settle()
+        visible = "\n".join(terminal.visible_lines())
+        assert visible.count("Name") == 1
+        assert visible.count("alpha") == 1
+        assert visible.count("beta") == 1
+        table_lines = [
+            line
+            for line in terminal.visible_lines()
+            if "+" in line or "|" in line
+        ]
+        assert all(line.startswith(("+", "|")) for line in table_lines)
+
+        os.write(write_descriptor, b"1")
+        terminal.settle()
+        terminal.write(b"exit\r")
+        assert terminal.wait() == 0
+    finally:
+        with suppress(OSError):
+            os.close(write_descriptor)
+        terminal.close()
+
+
 def test_bracketed_multiline_paste_is_colored_then_submits_once():
     read_descriptor, write_descriptor = os.pipe()
     terminal = PtyProcess(
@@ -1446,6 +1491,67 @@ with tempfile.TemporaryDirectory() as directory:
             except RestartRequested:
                 continue
             break
+"""
+
+
+def _table_stream_session_program(release_descriptor):
+    return f"""
+import io
+import os
+import tempfile
+from pathlib import Path
+
+from clive.shell import _run_session
+
+
+class Auth:
+    is_authenticated = True
+
+
+class Model:
+    auth = Auth()
+
+    def stream_response(self, input_items):
+        def stream():
+            text = "<response><table>\\n"
+            yield text
+            parts = [
+                '{{"Name":"alpha","Count":2}}\\n',
+                '{{"Name":"beta","Count":3}}\\n',
+                "</table></response>",
+            ]
+            for part in parts:
+                os.read({release_descriptor}, 1)
+                text += part
+                yield part
+            return {{
+                "output": [{{
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "final",
+                    "content": [{{"type": "output_text", "text": text}}],
+                }}],
+                "usage": None,
+            }}
+        return stream()
+
+
+with tempfile.TemporaryDirectory() as directory:
+    session_directory = Path(directory)
+    with (session_directory / "prefix.log").open("w+b") as prefix_log:
+        _run_session(
+            io.StringIO(),
+            prefix_log,
+            io.StringIO(),
+            io.StringIO(),
+            Model(),
+            session_directory,
+            "test",
+            "test",
+            quiet=True,
+            color=True,
+            verbosity=0,
+        )
 """
 
 

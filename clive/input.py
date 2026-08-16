@@ -26,6 +26,14 @@ def add_history(value):
     _HISTORY.append(value)
 
 
+def history_values():
+    return tuple(_HISTORY)
+
+
+def restore_history(values):
+    _HISTORY[:] = values
+
+
 @contextmanager
 def raw_terminal_input():
     descriptor = sys.stdin.fileno()
@@ -90,6 +98,9 @@ class TerminalRenderer:
             raise TypeError(message)
         self._send(("write", text))
         return len(text)
+
+    def replace_output(self, previous, current):
+        self._send(("replace_output", previous, current), wait=True)
 
     def fileno(self):
         return self._descriptor
@@ -193,6 +204,8 @@ class TerminalRenderer:
         try:
             if name == "write":
                 self._write_output(command[1])
+            elif name == "replace_output":
+                self._replace_output(command[1], command[2])
             elif name == "start_editing":
                 self._start_editing(command[1])
             elif name == "render":
@@ -276,6 +289,26 @@ class TerminalRenderer:
                 self._write("\r\n")
                 self._output_column = 0
                 self._output_wrap_pending = False
+            self._draw_snapshot()
+
+    def _replace_output(self, previous, current):
+        if not previous:
+            self._write_output(current)
+            return
+        if self._is_editing:
+            self._erase_editor()
+        columns = shutil.get_terminal_size().columns
+        previous_rows = len(_visual_lines(previous, columns))
+        self._write("\r")
+        if previous_rows > 1:
+            self._move_up(previous_rows - 1)
+        self._put_cap("ed", b"\x1b[J")
+        self._output_column = 0
+        self._output_wrap_pending = False
+        current = current.replace("\r\n", "\n").replace("\n", "\r\n")
+        self._write(current)
+        self._update_output_position(current)
+        if self._is_editing:
             self._draw_snapshot()
 
     def _erase_editor(self):

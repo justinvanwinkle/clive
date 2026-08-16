@@ -11,11 +11,13 @@ from pathlib import Path
 
 import pytest
 
+from clive.shell import _load_conversation
 from clive.shell import _print_header
 from clive.shell import _render_jsonl_records
 from clive.shell import _render_meta_fragments
 from clive.shell import _run_session
 from clive.shell import _tool_call_message
+from clive.shell import _XmlTerminalFilter
 from clive.shell import create_session_directory
 from clive.shell import execute_line
 from clive.shell import HELP
@@ -271,17 +273,30 @@ def test_tool_call_message_labels_multiple_result_payloads():
     )
 
 
-def test_table_tool_output_renders_client_side():
-    output = json.dumps({
-        "table": {"columns": ["Name", "Count"], "rows": [["alpha", 2]]}
-    })
+def test_table_element_rerenders_as_jsonl_lines_arrive():
+    class DynamicOutput(io.StringIO):
+        def __init__(self):
+            super().__init__()
+            self.tables = []
 
-    fragment = _tool_call_message("table", output)
+        def replace_output(self, previous, current):
+            self.tables.append((previous, current))
 
-    assert fragment.startswith("<clive>+")
-    assert "| Name  | Count |" in fragment
-    assert "| alpha |     2 |" in fragment
-    assert "table:" not in fragment
+    output = DynamicOutput()
+    with (
+        redirect_stdout(output),
+        _XmlTerminalFilter(color=True) as terminal_filter,
+    ):
+        terminal_filter.feed("<response><table>\n")
+        terminal_filter.feed('{"Name":"alpha","Count":2}\n')
+        terminal_filter.feed('{"Name":"beta","Count":3}\n')
+        terminal_filter.feed("</table></response>")
+
+    assert len(output.tables) == 2
+    assert output.tables[0][0] == ""
+    assert "| alpha |     2 |" in output.tables[0][1]
+    assert output.tables[1][0] == output.tables[0][1]
+    assert "| beta  |     3 |" in output.tables[1][1]
 
 
 def test_restart_command_emits_no_output(monkeypatch, tmp_path):
@@ -330,6 +345,55 @@ def test_restart_process_reexecutes_original_command(tmp_path):
     assert completed.returncode == 0
     assert completed.stdout == "restarted\n"
     assert completed.stderr == ""
+
+
+def test_load_conversation_restores_logged_items(tmp_path):
+    conversation_path = tmp_path / "conversation.jsonl"
+    items = [
+        {"role": "user", "content": [{"type": "input_text", "text": "one"}]},
+        {
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "two"}],
+        },
+    ]
+    conversation_path.write_text(
+        "".join(f"{json.dumps(item)}\n" for item in items)
+    )
+
+    assert _load_conversation(conversation_path) == items
+
+
+def test_restored_conversation_is_sent_with_next_prompt(tmp_path, monkeypatch):
+    codex = FakeCodex(("<response>continued</response>",))
+    previous = {
+        "role": "user",
+        "content": [{"type": "input_text", "text": "<user>before</user>"}],
+    }
+    terminal_output = io.StringIO()
+    prefix_path = tmp_path / "restored-prefix.log"
+    monkeypatch.setattr(sys, "stdin", io.StringIO("after\nexit\n"))
+    with (
+        prefix_path.open("w+b") as prefix_log,
+        redirect_stdout(terminal_output),
+    ):
+        _run_session(
+            io.StringIO(),
+            prefix_log,
+            io.StringIO(),
+            io.StringIO(),
+            codex,
+            tmp_path,
+            "codex",
+            "test-model",
+            quiet=True,
+            color=False,
+            verbosity=0,
+            initial_conversation=[previous],
+        )
+
+    assert codex.inputs[0][0] == previous
+    assert codex.inputs[0][1]["content"][0]["text"] == "<user>after</user>"
 
 
 def test_prompt_is_left_for_model_handling():

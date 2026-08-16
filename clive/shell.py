@@ -27,12 +27,14 @@ from clive.codex import Codex
 from clive.codex_auth import CodexAuth
 from clive.codex_auth import CredentialStore
 from clive.input import add_history
+from clive.input import history_values
 from clive.input import InputStopped
 from clive.input import raw_terminal_input
 from clive.input import read_input
+from clive.input import restore_history
 from clive.input import TerminalRenderer
 from clive.meridian import MeridianEndpoint
-from clive.table import render_table
+from clive.table import StreamingTable
 from clive.tools import BuiltinToolServer
 from clive.tools import ToolClient
 from clive.undo import UndoManager
@@ -44,6 +46,8 @@ YELLOW = "38;2;220;180;80"
 INPUT_BACKGROUND = "48;2;24;24;24"
 ID_ALPHABET = "ABCDEFGHJKMNPRSTUVWXYZ"
 _RESTARTED_ENV = "_CLIVE_RESTARTED"
+_RESTART_SESSION_ENV = "_CLIVE_RESTART_SESSION"
+_RESTART_HISTORY_FILE = ".restart-history.json"
 
 HELP = (
     "Commands:",
@@ -90,6 +94,8 @@ class _XmlTerminalFilter:
         self._styles = [None]
         self._last_character = None
         self._wrote_colored_text = False
+        self._table = None
+        self._rendered_table = ""
         self._parser = expat.ParserCreate()
         self._parser.StartElementHandler = self._start_element
         self._parser.EndElementHandler = self._end_element
@@ -129,20 +135,55 @@ class _XmlTerminalFilter:
             style = _truecolor(attributes["color"])
         elif name == "ref":
             style = f"4;{CYAN}"
+        elif name == "table":
+            try:
+                terminal_width = os.get_terminal_size().columns
+            except OSError:
+                terminal_width = 80
+            self._table = StreamingTable(max_width=terminal_width)
+            self._rendered_table = ""
         self._styles.append(style)
 
     def _end_element(self, name):
         if name == "stream":
             return
+        if name == "table":
+            if self._color:
+                table = self._table
+                assert table is not None
+                rendered = table.finish()
+                self._table = None
+                if _can_replace_output():
+                    if rendered != self._rendered_table:
+                        self._replace_table(rendered)
+                else:
+                    self._write_text(rendered)
+            self._table = None
         self._styles.pop()
 
     def _write_text(self, text):
         if not self._color or not text:
             return
+        if self._table is not None:
+            for rendered in self._table.feed(text):
+                self._replace_table(rendered)
+            return
         style = self._styles[-1]
         prefix = "\x1b[0m" if style is None else f"\x1b[{style}m"
         self._write_raw(f"{prefix}{text}", last_character=text[-1])
         self._wrote_colored_text = True
+
+    def _replace_table(self, rendered):
+        replacement = getattr(sys.stdout, "replace_output", None)
+        if callable(replacement):
+            if not self._rendered_table:
+                style = self._styles[-1]
+                prefix = "\x1b[0m" if style is None else f"\x1b[{style}m"
+                print(prefix, end="", flush=True)
+                self._wrote_colored_text = True
+            replacement(self._rendered_table, rendered)
+        self._rendered_table = rendered
+        self._last_character = rendered[-1]
 
     def _write_raw(self, text, *, last_character=None):
         if not text:
@@ -157,10 +198,15 @@ class _XmlTerminalFilter:
             print()
 
 
+def _can_replace_output():
+    return callable(getattr(sys.stdout, "replace_output", None))
+
+
 def main():
     import argparse
 
     restarted = os.environ.pop(_RESTARTED_ENV, None) == "1"
+    restarted_session = os.environ.pop(_RESTART_SESSION_ENV, None)
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--config", type=Path, help="path to a TOML configuration file"
@@ -183,7 +229,15 @@ def main():
         return
 
     config = load_config(arguments.config)
-    session_directory = create_session_directory(config.session_root)
+    if restarted_session is None:
+        session_directory = create_session_directory(config.session_root)
+        conversation = []
+    else:
+        session_directory = Path(restarted_session)
+        conversation = _load_conversation(
+            session_directory / "conversation.jsonl"
+        )
+        _restore_restart_history(session_directory)
     model_client = _create_model_client(
         config, session_directory.name.removesuffix("_session")
     )
@@ -202,14 +256,14 @@ def main():
         with (
             model_client,
             (session_directory / "shell.log").open(
-                "w", encoding="utf-8"
+                "a", encoding="utf-8"
             ) as shell_log,
-            (session_directory / "prefix.log").open("w+b") as prefix_log,
+            (session_directory / "prefix.log").open("a+b") as prefix_log,
             (session_directory / "meta.jsonl").open(
-                "w", encoding="utf-8"
+                "a", encoding="utf-8"
             ) as meta_log,
             (session_directory / "conversation.jsonl").open(
-                "w", encoding="utf-8"
+                "a", encoding="utf-8"
             ) as conversation_log,
         ):
             _run_session(
@@ -226,9 +280,10 @@ def main():
                 verbosity=arguments.verbose,
                 tool_client=tool_client,
                 max_tool_rounds=config.tools["max_rounds"],
+                initial_conversation=conversation,
             )
     except RestartRequested:
-        _restart_process()
+        _restart_process(session_directory)
 
 
 def _run_session(
@@ -246,6 +301,7 @@ def _run_session(
     verbosity,
     tool_client=None,
     max_tool_rounds=20,
+    initial_conversation=(),
 ):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         return _run_session_loop(
@@ -262,6 +318,7 @@ def _run_session(
             verbosity=verbosity,
             tool_client=tool_client,
             max_tool_rounds=max_tool_rounds,
+            initial_conversation=initial_conversation,
         )
     return _run_interactive_session(
         shell_log,
@@ -277,6 +334,7 @@ def _run_session(
         verbosity=verbosity,
         tool_client=tool_client,
         max_tool_rounds=max_tool_rounds,
+        initial_conversation=initial_conversation,
     )
 
 
@@ -295,6 +353,7 @@ def _run_interactive_session(
     verbosity,
     tool_client,
     max_tool_rounds,
+    initial_conversation,
 ):
     renderer = TerminalRenderer()
     input_lines = queue.Queue()
@@ -330,6 +389,7 @@ def _run_interactive_session(
                 verbosity=verbosity,
                 tool_client=tool_client,
                 max_tool_rounds=max_tool_rounds,
+                initial_conversation=initial_conversation,
                 read_line=queued_input,
                 record_history=False,
             )
@@ -399,8 +459,9 @@ def _run_session_loop(
     max_tool_rounds=20,
     read_line=None,
     record_history=True,
+    initial_conversation=(),
 ):
-    conversation = []
+    conversation = list(initial_conversation)
     if not quiet:
         _print_header(
             model_client.auth, session_directory, provider, model, color
@@ -552,33 +613,12 @@ def _request_response(model_client, tool_client, input_items):
 
 
 def _tool_call_message(name, output_text):
-    if name == "table":
-        rendered_table = _render_table_output(output_text)
-        if rendered_table is not None:
-            return f"<clive>{escape(rendered_table)}</clive>"
     summary = _summarize_tool_output(output_text)
     text = f"{name}: {summary}"
     details = _tool_output_details(output_text)
     if details:
         text = f"{text}\n{details}"
     return f"<clive>{escape(_legal_xml_text(text))}</clive>"
-
-
-def _render_table_output(output_text):
-    try:
-        table = json.loads(output_text)["table"]
-        columns = table["columns"]
-        rows = table["rows"]
-    except KeyError, TypeError, ValueError:
-        return None
-    try:
-        terminal_width = os.get_terminal_size().columns
-    except OSError:
-        terminal_width = 80
-    try:
-        return render_table(columns, rows, max_width=terminal_width)
-    except ValueError:
-        return None
 
 
 def _tool_output_details(output_text):
@@ -862,9 +902,33 @@ def run_shell_command(command, shell_log, session_directory):
             return process.wait(), Path(output_log.name)
 
 
-def _restart_process():
+def _restart_process(session_directory=None):
     environment = {**os.environ, _RESTARTED_ENV: "1"}
+    if session_directory is not None:
+        session_directory = Path(session_directory)
+        history_path = session_directory / _RESTART_HISTORY_FILE
+        history_path.write_text(json.dumps(history_values()), encoding="utf-8")
+        environment[_RESTART_SESSION_ENV] = str(session_directory)
     os.execvpe(sys.argv[0], sys.argv, environment)
+
+
+def _load_conversation(conversation_path):
+    with conversation_path.open(encoding="utf-8") as conversation_log:
+        return [json.loads(line) for line in conversation_log if line.strip()]
+
+
+def _restore_restart_history(session_directory):
+    history_path = session_directory / _RESTART_HISTORY_FILE
+    if not history_path.is_file():
+        return
+    values = json.loads(history_path.read_text(encoding="utf-8"))
+    if not isinstance(values, list) or not all(
+        isinstance(value, str) for value in values
+    ):
+        message = "invalid restart input history"
+        raise ValueError(message)
+    restore_history(values)
+    history_path.unlink()
 
 
 def _open_output_log(session_directory):

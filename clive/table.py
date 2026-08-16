@@ -1,6 +1,58 @@
 """Terminal-width table rendering."""
 
+import json
 import unicodedata
+
+
+class StreamingTable:
+    def __init__(self, *, max_width):
+        self._max_width = max_width
+        self._buffer = ""
+        self._columns = []
+        self._rows = []
+
+    def feed(self, text):
+        self._buffer += text
+        rendered = []
+        while "\n" in self._buffer:
+            line, self._buffer = self._buffer.split("\n", maxsplit=1)
+            if not line.strip():
+                continue
+            self._append(line)
+            rendered.append(self._render())
+        return rendered
+
+    def finish(self):
+        if self._buffer.strip():
+            self._append(self._buffer)
+            self._buffer = ""
+        if not self._rows:
+            message = "a table needs at least one JSON object"
+            raise ValueError(message)
+        return self._render()
+
+    def _append(self, line):
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError as error:
+            message = f"invalid table JSONL: {error.msg}"
+            raise ValueError(message) from error
+        if not isinstance(row, dict):
+            message = "each table JSONL line must be a JSON object"
+            raise ValueError(message)
+        if any(not _is_cell(value) for value in row.values()):
+            message = "table values must be JSON scalars"
+            raise ValueError(message)
+        for column in row:
+            if column not in self._columns:
+                self._columns.append(column)
+        self._rows.append(row)
+
+    def _render(self):
+        rows = [
+            [row.get(column) for column in self._columns] for row in self._rows
+        ]
+        return render_table(self._columns, rows, max_width=self._max_width)
 
 
 def render_table(columns, rows, *, max_width):
@@ -142,6 +194,10 @@ def _cell_text(value):
 
 def _is_number(value):
     return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _is_cell(value):
+    return value is None or isinstance(value, str | int | float | bool)
 
 
 def _character_width(character):

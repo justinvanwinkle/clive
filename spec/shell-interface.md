@@ -37,9 +37,9 @@ panels.
   no color escapes.
 - Colored output uses 24-bit RGB escape sequences without 16-color or
   256-color fallbacks.
-- The built-in `table` tool accepts either a JSON list of lists whose first row
-  contains headers or a JSON list of objects whose keys become headers. Clive
-  renders the normalized data client-side as an ASCII table, wraps cells to the
+- A response `<table>` element contains JSON Lines with one object per line.
+  Object keys become headers in first-seen order. As each complete line arrives,
+  Clive redraws the same client-side ASCII table in place. It wraps cells to the
   terminal width, preserves explicit line breaks, and right-aligns numeric
   columns.
 - Model response text is colored so it remains visually distinct from user
@@ -138,8 +138,10 @@ panels.
 - `/restart` discards its input line, closes the current session resources,
   restores terminal state, and replaces the process with the original command
   and arguments. The restarted process suppresses its startup header once, so
-  the visible terminal text and cursor position do not change. Restart creates
-  a new session directory and does not replay the previous conversation.
+  the visible terminal text and cursor position do not change. It reopens the
+  same session, reloads its conversation and input history, and does not replay
+  previous output to the terminal. This permits code changes to take effect
+  without changing the active conversation.
 - `!COMMAND` runs a shell command.
 - `exit` exits Clive.
 - Ctrl-C clears the current input buffer and keeps the editor active.

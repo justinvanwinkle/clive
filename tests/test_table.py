@@ -1,5 +1,8 @@
+import pytest
+
 from clive.table import display_width
 from clive.table import render_table
+from clive.table import StreamingTable
 
 
 def test_render_table_formats_headers_rows_and_numbers():
@@ -42,3 +45,32 @@ def test_render_table_preserves_explicit_cell_line_breaks():
 
     assert "| first  |" in rendered
     assert "| second |" in rendered
+
+
+def test_streaming_table_rerenders_after_each_jsonl_object():
+    table = StreamingTable(max_width=40)
+
+    assert table.feed('{"Name":"alpha","Count":2') == []
+    first = table.feed("}\n")[-1]
+    second = table.feed('{"Name":"beta","Status":"ready"}\n')[-1]
+
+    assert "| Name  | Count |" in first
+    assert "| alpha |     2 |" in first
+    assert "| Name  | Count | Status |" in second
+    assert "| beta  |       | ready  |" in second
+
+
+def test_streaming_table_finishes_trailing_json_object_without_newline():
+    table = StreamingTable(max_width=30)
+    table.feed('{"Name":"alpha"}')
+
+    rendered = table.finish()
+
+    assert "| alpha |" in rendered
+
+
+def test_streaming_table_rejects_non_object_lines():
+    table = StreamingTable(max_width=30)
+
+    with pytest.raises(ValueError, match="JSON object"):
+        table.feed('["not", "an", "object"]\n')
