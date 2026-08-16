@@ -112,10 +112,16 @@ class BuiltinToolServer:
         name = params["name"]
         if name != "fs":
             return _tool_text(f"unknown tool {name!r}", is_error=True)
+        arguments = params.get("arguments")
+        if not isinstance(arguments, dict):
+            return _argument_error("arguments must be an object")
+        ops = arguments.get("ops")
+        if not isinstance(ops, list):
+            return _argument_error("arguments.ops must be an array")
+        if not all(isinstance(op, dict) for op in ops):
+            return _argument_error("every operation must be an object")
         changes = []
-        results = [
-            self._execute(op, changes) for op in params["arguments"]["ops"]
-        ]
+        results = [self._execute(op, changes) for op in ops]
         if changes:
             event = {"changes": changes}
             for subscriber in self._subscribers:
@@ -276,12 +282,25 @@ class BuiltinToolServer:
             )
             return {**result, "status": "applied"}
         target = self._resolve(move_to)
-        path.unlink()
-        records.append((path, before, None))
-        self._served.pop(str(path), None)
+        if target.exists():
+            return {
+                **result,
+                "status": "failed",
+                "reason": "move destination exists",
+            }
         self._write(
             target, after, records, changes, before=None, kind="created"
         )
+        try:
+            path.unlink()
+        except OSError:
+            target.unlink(missing_ok=True)
+            records.pop()
+            changes.pop()
+            self._served.pop(str(target), None)
+            raise
+        records.append((path, before, None))
+        self._served.pop(str(path), None)
         changes.append({
             "path": str(path),
             "kind": "moved",
@@ -399,3 +418,7 @@ class ToolClient:
 
 def _tool_text(text, *, is_error=False):
     return {"content": [{"type": "text", "text": text}], "isError": is_error}
+
+
+def _argument_error(message):
+    return _tool_text(json.dumps({"error": message}), is_error=True)

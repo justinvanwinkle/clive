@@ -149,6 +149,28 @@ def test_patch_move_renames_while_updating(workspace):
     assert (tmp_path / "new.py").read_text() == "value = 2\n"
 
 
+def test_patch_move_rejects_existing_destination_without_data_loss(workspace):
+    tmp_path, _, client = workspace
+    source = tmp_path / "old.py"
+    destination = tmp_path / "new.py"
+    source.write_text("source\n")
+    destination.write_text("destination\n")
+    document = patch_document(
+        "*** Update File: old.py",
+        "*** Move to: new.py",
+        "@@",
+        "-source",
+        "+updated",
+    )
+
+    result = run_ops(client, {"key": "p1", "op": "patch", "document": document})
+
+    assert result[0]["status"] == "failed"
+    assert result[0]["files"][0]["reason"] == "move destination exists"
+    assert source.read_text() == "source\n"
+    assert destination.read_text() == "destination\n"
+
+
 def test_malformed_document_and_duplicate_keys_are_reported(workspace):
     _, _, client = workspace
 
@@ -334,3 +356,12 @@ def test_invalid_arguments_and_unknown_ops_fail_visibly(workspace):
     assert "not valid JSON" in json.loads(broken)["error"]
     assert results[0]["status"] == "error"
     assert "unknown op" in results[0]["reason"]
+
+
+@pytest.mark.parametrize("arguments", ["{}", '{"ops":[null]}'])
+def test_malformed_tool_arguments_fail_visibly(workspace, arguments):
+    _, _, client = workspace
+
+    result = json.loads(client.call("fs", arguments))
+
+    assert "error" in result

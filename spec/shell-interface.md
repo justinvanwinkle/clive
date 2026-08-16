@@ -22,9 +22,10 @@ panels.
 
 - Running `clive` starts a line-oriented read-evaluate-print loop in the current
   terminal.
-- Unless `-q` or `--quiet` is passed, startup prints the Clive version, current
-  provider and model, authentication status, and session directory as a valid
-  `[clive]` TOML table.
+- Unless `-q` or `--quiet` is passed, startup prints a compact identity block
+  with the Clive version, current provider and model, authentication status,
+  and session directory. The title and values use color when color output is
+  active; labels stay visually secondary.
 - `-vv` records response-usage metadata as JSON message items containing XML in
   `meta.jsonl` inside the session directory. Metadata is never written to
   terminal output, `conversation.jsonl`, or `prefix.log`.
@@ -42,7 +43,8 @@ panels.
   mode, Clive incrementally parses the fragments and renders their text and
   presentation elements. In no-color mode, it displays the original XML
   fragments unchanged.
-- The interactive `>` prompt is colored.
+- Interactive input has no prompt marker. Every row in the active text-entry
+  area has a very dark grey (`#181818`) background.
 - Clive loads packaged defaults from `clive/default.toml`, then recursively
   merges an optional user TOML file supplied through `--config PATH` over those
   defaults. A user file can override any default key without repeating sibling
@@ -74,9 +76,10 @@ panels.
   file `<ref>`, naming the output file. It appends the fragment to `prefix.log`
   and a corresponding developer message to `conversation.jsonl`.
 - Clive prints output to the terminal and never redraws previous output.
-- The prompt is `> `. Interactive prompt input uses curses terminal
-  capabilities while remaining visually identical to an ordinary inline line
-  editor. It does not enter the alternate screen or draw a separate window.
+- Interactive input uses curses terminal capabilities in an inline text-entry
+  area. It does not enter the alternate screen or draw a separate window.
+- The editor reapplies its background to each displayed row, including rows
+  exposed when multiline input scrolls the normal terminal.
 - Shift-Return inserts a newline in the editor. Pasted newlines remain editable
   and never submit individual lines.
 - Ctrl-J inserts a newline on every supported terminal. Option-Return also
@@ -88,6 +91,18 @@ panels.
   editing starts and disabled before any model, shell, or runtime output.
 - Newlines and wrapped input scroll the normal terminal window. Model and shell
   output continue immediately below the accepted input.
+- Prompt editing remains active while a model response streams. The terminal
+  renderer removes the active entry area, writes each output batch, and redraws
+  the newest editor state below it.
+- One renderer thread exclusively owns terminal capability calls, cursor state,
+  and interactive terminal writes. Input decoding and model processing never
+  write to the terminal directly.
+- Return queues a complete input while a response is active and immediately
+  starts a new empty editor. Queued inputs remain below the active response and
+  are committed to the transcript in submission order.
+- Model requests never overlap. A queued input starts only after the preceding
+  response and all of its tool rounds complete, so each request includes the
+  complete preceding conversation.
 - Enter submits a non-empty line. Until model integration is specified, ordinary
   input produces `No model is configured.`
 - `help` displays the available commands.
@@ -101,5 +116,5 @@ panels.
 - `status` reports whether the active provider is authenticated.
 - `!COMMAND` runs a shell command.
 - `exit` exits Clive.
-- Ctrl-C cancels the current input without exiting and prints `^C`.
+- Ctrl-C clears the current input buffer and keeps the editor active.
 - Ctrl-D exits when the terminal reports end-of-file.

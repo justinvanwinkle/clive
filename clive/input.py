@@ -1,44 +1,350 @@
 import curses
 import os
+import queue
+import re
 import select
 import shutil
 import sys
 import termios
+import threading
 import tty
 import unicodedata
 
 _HISTORY = []
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_MAX_OUTPUT_BATCH_CHARS = 4096
+
+
+class InputStopped(Exception):
+    pass
 
 
 def add_history(value):
     _HISTORY.append(value)
 
 
-def read_input(prompt):
+def read_input(prompt, renderer=None, *, defer_submission=False, stop=None):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         return input(prompt)
-    return TerminalEditor(prompt).read()
+    owns_renderer = renderer is None
+    if owns_renderer:
+        renderer = TerminalRenderer()
+    renderer.start()
+    try:
+        return TerminalEditor(
+            prompt, renderer, defer_submission=defer_submission, stop=stop
+        ).read()
+    finally:
+        if owns_renderer:
+            renderer.close()
+
+
+class TerminalRenderer:
+    def __init__(self, stream=None):
+        self._stream = stream or sys.stdout
+        self._descriptor = self._stream.fileno()
+        self._commands = queue.Queue()
+        self._thread = None
+        self._error = None
+        self._is_closed = False
+
+    def start(self):
+        if self._thread is not None:
+            return
+        if self._is_closed:
+            message = "renderer is closed"
+            raise ValueError(message)
+        self._thread = threading.Thread(
+            target=self._run, name="terminal-renderer", daemon=True
+        )
+        self._thread.start()
+
+    def write(self, text):
+        if not isinstance(text, str):
+            message = "TerminalRenderer.write() requires str"
+            raise TypeError(message)
+        self._send(("write", text))
+        return len(text)
+
+    def fileno(self):
+        return self._descriptor
+
+    def isatty(self):
+        return True
+
+    def flush(self):
+        self._send(("flush",), wait=True)
+
+    def close(self):
+        if self._is_closed:
+            return
+        self._send(("close",), wait=True)
+        thread = self._thread
+        assert thread is not None
+        thread.join()
+        self._is_closed = True
+
+    def start_editing(self, prompt):
+        self._send(("start_editing", prompt), wait=True)
+
+    def render(self, text, cursor):
+        self._send(("render", text, cursor))
+
+    def submit(self, *, defer=False):
+        self._send(("submit", defer), wait=True)
+
+    def commit_submission(self):
+        self._send(("commit_submission",), wait=True)
+
+    def cancel(self):
+        self._send(("cancel",), wait=True)
+
+    def _send(self, command, *, wait=False):
+        self.start()
+        if self._error is not None:
+            raise self._error
+        completed = threading.Event() if wait else None
+        self._commands.put((*command, completed))
+        if completed is not None:
+            completed.wait()
+            if self._error is not None:
+                raise self._error
+
+    def _run(self):
+        command = None
+        pending = None
+        try:
+            curses.setupterm(fd=self._descriptor)
+            self._prompt = ""
+            self._snapshot = ("", 0)
+            self._pending_submissions = []
+            self._is_editing = False
+            self._has_saved_cursor = False
+            self._output_at_line_start = True
+            while True:
+                command = pending or self._commands.get()
+                command, pending = self._coalesce(command)
+                if self._execute(command):
+                    return
+        except BaseException as error:
+            self._error = error
+            if command is not None and command[-1] is not None:
+                command[-1].set()
+            if pending is not None and pending[-1] is not None:
+                pending[-1].set()
+            self._release_waiters()
+
+    def _coalesce(self, command):
+        if command[0] not in {"render", "write"}:
+            return command, None
+        combined = command
+        while True:
+            if (
+                command[0] == "write"
+                and len(combined[1]) >= _MAX_OUTPUT_BATCH_CHARS
+            ):
+                return combined, None
+            try:
+                following = self._commands.get_nowait()
+            except queue.Empty:
+                return combined, None
+            if following[0] != command[0]:
+                return combined, following
+            if command[0] == "render":
+                combined = following
+            else:
+                combined = ("write", combined[1] + following[1], None)
+
+    def _execute(self, command):
+        name = command[0]
+        completed = command[-1]
+        if name == "write":
+            self._write_output(command[1])
+        elif name == "start_editing":
+            self._start_editing(command[1])
+        elif name == "render":
+            self._snapshot = (command[1], command[2])
+            self._draw_snapshot()
+        elif name == "submit":
+            self._submit(command[1])
+        elif name == "commit_submission":
+            self._commit_submission()
+        elif name == "cancel":
+            self._erase_editor()
+            self._stop_editing()
+        elif name == "close":
+            if self._is_editing:
+                self._erase_editor()
+                self._stop_editing()
+            if completed is not None:
+                completed.set()
+            return True
+        if completed is not None:
+            completed.set()
+        return False
+
+    def _start_editing(self, prompt):
+        self._prompt = prompt
+        self._snapshot = ("", 0)
+        if self._is_editing:
+            self._draw_snapshot()
+            return
+        self._is_editing = True
+        self._write("\x1b[>1u\x1b[?2004h")
+        self._save_output_cursor()
+
+    def _stop_editing(self):
+        self._write("\x1b[?2004l\x1b[<u")
+        self._is_editing = False
+        self._has_saved_cursor = False
+
+    def _submit(self, defer):
+        if defer:
+            self._pending_submissions.append(self._snapshot[0])
+            self._snapshot = ("", 0)
+            self._draw_snapshot()
+            return
+        self._restore_output_cursor()
+        self._put_cap("ed", b"\x1b[J")
+        self._write_colored_text(self._snapshot[0])
+        self._write("\r\n")
+        self._stop_editing()
+
+    def _commit_submission(self):
+        if not self._pending_submissions:
+            message = "no pending input to commit"
+            raise RuntimeError(message)
+        self._restore_output_cursor()
+        self._put_cap("ed", b"\x1b[J")
+        if not self._output_at_line_start:
+            self._write("\r\n")
+        value = self._pending_submissions.pop(0)
+        self._write_colored_text(value)
+        self._write("\r\n")
+        self._output_at_line_start = True
+        self._save_output_cursor()
+        self._draw_snapshot()
+
+    def _write_output(self, text):
+        if not self._is_editing:
+            self._write(text)
+            return
+        self._restore_output_cursor()
+        self._put_cap("ed", b"\x1b[J")
+        self._write(text)
+        visible = _ANSI_ESCAPE.sub("", text)
+        if visible:
+            self._output_at_line_start = visible.endswith(("\n", "\r"))
+        self._save_output_cursor()
+        self._draw_snapshot()
+
+    def _erase_editor(self):
+        self._restore_output_cursor()
+        self._put_cap("ed", b"\x1b[J")
+
+    def _draw_snapshot(self):
+        if not self._is_editing:
+            return
+        text, cursor = self._snapshot
+        self._put_cap("civis", b"\x1b[?25l")
+        try:
+            self._restore_output_cursor()
+            self._write("\x1b[0m")
+            self._put_cap("ed", b"\x1b[J")
+            columns = shutil.get_terminal_size().columns
+            if not self._output_at_line_start:
+                self._write("\r\n")
+            for value in self._pending_submissions:
+                self._write_colored_text(value, columns)
+                self._write("\r\n")
+            self._write_colored_text(text, columns)
+            end_row, _ = _screen_position(text, columns, 0)
+            cursor_row, cursor_column = _screen_position(
+                text[:cursor], columns, 0
+            )
+            if end_row > cursor_row:
+                self._move_up(end_row - cursor_row)
+            self._write("\r")
+            self._move_right(cursor_column)
+        finally:
+            self._put_cap("cnorm", b"\x1b[?25h")
+
+    def _write_colored_text(self, text, columns=None):
+        if columns is None:
+            columns = shutil.get_terminal_size().columns
+        lines = _visual_lines(text, columns)
+        for index, line in enumerate(lines):
+            self._write(self._prompt)
+            self._put_cap("el", b"\x1b[K")
+            self._write(self._prompt)
+            self._write(line)
+            self._write("\x1b[0m")
+            if index < len(lines) - 1:
+                self._write("\r\n")
+
+    def _save_output_cursor(self):
+        self._put_cap("sc", b"\x1b7")
+        self._has_saved_cursor = True
+
+    def _restore_output_cursor(self):
+        if self._has_saved_cursor:
+            self._put_cap("rc", b"\x1b8")
+
+    def _put_cap(self, name, fallback):
+        capability = curses.tigetstr(name) or fallback
+        self._write(capability)
+
+    def _move_up(self, lines):
+        capability = curses.tigetstr("cuu")
+        if capability is not None:
+            self._write(curses.tparm(capability, lines))
+            return
+        for _ in range(lines):
+            self._put_cap("cuu1", b"\x1b[A")
+
+    def _move_right(self, columns):
+        if not columns:
+            return
+        capability = curses.tigetstr("cuf")
+        if capability is not None:
+            self._write(curses.tparm(capability, columns))
+            return
+        for _ in range(columns):
+            self._put_cap("cuf1", b"\x1b[C")
+
+    def _write(self, value):
+        data = value.encode() if isinstance(value, str) else value
+        os.write(self._descriptor, data)
+
+    def _release_waiters(self):
+        while True:
+            try:
+                command = self._commands.get_nowait()
+            except queue.Empty:
+                return
+            if command[-1] is not None:
+                command[-1].set()
 
 
 class TerminalEditor:
-    def __init__(self, prompt):
+    def __init__(self, prompt, renderer, *, defer_submission, stop):
         self._prompt = prompt.replace("\x01", "").replace("\x02", "")
-        self._prompt_columns = 2
+        self._renderer = renderer
         self._characters = []
         self._cursor = 0
-        self._cursor_row = 0
         self._history_index = len(_HISTORY)
         self._draft = ""
         self._is_pasting = False
+        self._editing_finished = False
+        self._defer_submission = defer_submission
+        self._stop = stop
 
     def read(self):
         input_descriptor = sys.stdin.fileno()
-        sys.stdout.flush()
-        curses.setupterm(fd=sys.stdout.fileno())
         previous_settings = termios.tcgetattr(input_descriptor)
         tty.setraw(input_descriptor)
-        _write("\x1b[>1u\x1b[?2004h")
         try:
+            self._renderer.start_editing(self._prompt)
             self._render()
             while True:
                 key = self._read_key(input_descriptor)
@@ -46,12 +352,22 @@ class TerminalEditor:
                 if result is not None:
                     return result
         finally:
-            _write("\x1b[?2004l\x1b[<u")
-            termios.tcsetattr(
-                input_descriptor, termios.TCSADRAIN, previous_settings
-            )
+            try:
+                if not self._editing_finished:
+                    self._renderer.cancel()
+            finally:
+                termios.tcsetattr(
+                    input_descriptor, termios.TCSADRAIN, previous_settings
+                )
 
     def _read_key(self, descriptor):
+        if self._stop is not None:
+            while True:
+                if self._stop.is_set():
+                    return "STOP"
+                readable, _, _ = select.select([descriptor], [], [], 0.05)
+                if readable:
+                    break
         character = os.read(descriptor, 1)
         if not character:
             return "EOF"
@@ -74,6 +390,9 @@ class TerminalEditor:
         }.get(sequence, _decode_csi_u_key(sequence))
 
     def _handle_key(self, key):
+        if key == "STOP":
+            self._cancel()
+            raise InputStopped
         if key == "PASTE_START":
             self._is_pasting = True
             return None
@@ -92,7 +411,14 @@ class TerminalEditor:
                 self._insert("\n", render=False)
                 return None
             return self._submit()
-        if key in {"\x03", "ESCAPE"}:
+        if key == "\x03":
+            self._characters.clear()
+            self._cursor = 0
+            self._history_index = len(_HISTORY)
+            self._draft = ""
+            self._render()
+            return None
+        if key == "ESCAPE":
             self._cancel()
             raise KeyboardInterrupt
         if key in {"\x04", "EOF"}:
@@ -179,34 +505,17 @@ class TerminalEditor:
         value = "".join(self._characters)
         self._cursor = len(self._characters)
         self._render()
-        _write("\r\n")
+        self._renderer.submit(defer=self._defer_submission)
+        self._editing_finished = True
         return value
 
     def _cancel(self):
-        self._return_to_origin()
-        _put_cap("ed", b"\x1b[J")
+        self._renderer.cancel()
+        self._editing_finished = True
 
     def _render(self):
-        self._return_to_origin()
-        _put_cap("ed", b"\x1b[J")
         text = "".join(self._characters)
-        _write(self._prompt)
-        _write(text.replace("\n", "\r\n"))
-        columns = shutil.get_terminal_size().columns
-        end_row, _ = _screen_position(text, columns, self._prompt_columns)
-        cursor_row, cursor_column = _screen_position(
-            text[: self._cursor], columns, self._prompt_columns
-        )
-        if end_row > cursor_row:
-            _move_up(end_row - cursor_row)
-        _write("\r")
-        _move_right(cursor_column)
-        self._cursor_row = cursor_row
-
-    def _return_to_origin(self):
-        if self._cursor_row:
-            _move_up(self._cursor_row)
-        _write("\r")
+        self._renderer.render(text, self._cursor)
 
 
 def _read_escape_sequence(descriptor):
@@ -269,39 +578,26 @@ def _screen_position(text, columns, prompt_columns):
     return row, column
 
 
+def _visual_lines(text, columns):
+    lines = [""]
+    column = 0
+    for character in text:
+        if character == "\n":
+            lines.append("")
+            column = 0
+            continue
+        width = _character_width(character)
+        if column + width > columns:
+            lines.append("")
+            column = 0
+        lines[-1] += character
+        column += width
+    return lines
+
+
 def _character_width(character):
     if unicodedata.combining(character):
         return 0
     if unicodedata.east_asian_width(character) in {"F", "W"}:
         return 2
     return 1
-
-
-def _put_cap(name, fallback):
-    capability = curses.tigetstr(name) or fallback
-    _write(capability)
-
-
-def _move_up(lines):
-    capability = curses.tigetstr("cuu")
-    if capability is not None:
-        _write(curses.tparm(capability, lines))
-        return
-    for _ in range(lines):
-        _put_cap("cuu1", b"\x1b[A")
-
-
-def _move_right(columns):
-    if not columns:
-        return
-    capability = curses.tigetstr("cuf")
-    if capability is not None:
-        _write(curses.tparm(capability, columns))
-        return
-    for _ in range(columns):
-        _put_cap("cuf1", b"\x1b[C")
-
-
-def _write(value):
-    data = value.encode() if isinstance(value, str) else value
-    os.write(sys.stdout.fileno(), data)

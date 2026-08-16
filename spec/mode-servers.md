@@ -1,11 +1,12 @@
 # Mode Servers
 
-Status: IMPLEMENTED
+Status: PARTIALLY IMPLEMENTED
 
 ## Purpose
 
-Clive delegates file-specific behavior to mode MCP servers. The model uses one
-file-tool interface and does not select or communicate with modes directly.
+Clive will delegate file-specific behavior to mode MCP servers. The model uses
+one file-tool interface and does not select or communicate with modes directly.
+Mode routing and concrete language plugins are `PLANNED`.
 
 ## Identification
 
@@ -18,7 +19,19 @@ file-tool interface and does not select or communicate with modes directly.
   binary.
 - A missing file is text so a plain-text mode can create it.
 
-## Mode MCP Servers
+## Current Generic File Tool
+
+- The built-in generic file tool implements batched reads, V4A patches, and
+  undo while mode routing remains planned.
+- Each operation has a unique key and receives an individual result.
+- Patch file sections apply independently, so one failed section does not
+  discard successful sections.
+- A move rejects an existing destination without changing either file. It
+  writes a new destination before removing the source.
+- Malformed tool argument envelopes return tool errors instead of terminating
+  the session.
+
+## Mode MCP Servers (`PLANNED`)
 
 - A mode MCP server is a transport adapter around a file plugin.
 - Built-in and future external mode servers expose equivalent MCP behavior.
@@ -26,6 +39,8 @@ file-tool interface and does not select or communicate with modes directly.
 
 ## Plugin Contract
 
+- The `FilePlugin` and `LanguagePlugin` Python protocols are implemented.
+- Concrete plain-text and language plugins are `PLANNED`.
 - A file plugin has a stable name and declares the file types it understands.
 - Every file plugin implements file reads, patches, undo, and change
   notifications.
@@ -36,6 +51,8 @@ file-tool interface and does not select or communicate with modes directly.
 
 ## Selection
 
+- `FileIdentifier` and `ModeRegistry` are implemented, but application routing
+  through the registry is `PLANNED`.
 - A configured mode is selected when it is registered and declares support for
   the identified file type.
 - Invalid configured selections fail instead of silently choosing another mode.
@@ -53,9 +70,9 @@ file-tool interface and does not select or communicate with modes directly.
   detection.
 - The session owns one undo manager with a default global budget of 10 MiB,
   configurable through `[undo].max_bytes`.
-- The same undo manager is passed through all modes. Each mode invokes it from
-  its `undo` implementation, then synchronizes its language servers for every
-  resulting file change.
+- Passing the same undo manager through all modes is `PLANNED`. Each mode will
+  invoke it from its `undo` implementation, then synchronize its language
+  servers for every resulting file change.
 - History is stored in the session directory and remains available if the mode
   server is restarted during the session.
 - Undo applies reverse edits rather than replacing an entire modified file.

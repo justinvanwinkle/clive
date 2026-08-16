@@ -22,7 +22,8 @@ def messages_server():
             if self.path != "/health":
                 self.send_error(404)
                 return
-            body = b'{"status":"healthy"}'
+            status = received.get("health_status", "healthy")
+            body = json.dumps({"status": status}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -228,6 +229,15 @@ def test_subscription_request_uses_meridian_session(messages_server):
     headers = {name.lower(): value for name, value in received_headers.items()}
     assert headers["x-api-key"] == "unused"
     assert headers["x-session-affinity"] == "ABCDEFGH"
+
+
+def test_unhealthy_meridian_is_not_reused(messages_server):
+    endpoint, received = messages_server
+    received["health_status"] = "unhealthy"
+    gateway = MeridianEndpoint(endpoint, ["missing-meridian"], 1)
+
+    with pytest.raises(RuntimeError, match="missing-meridian"):
+        gateway.ensure()
 
 
 def test_subscription_auth_delegates_to_claude_cli(tmp_path):

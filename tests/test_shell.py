@@ -5,12 +5,12 @@ import re
 import stat
 import sys
 import tempfile
-import tomllib
 from contextlib import redirect_stdout
 from pathlib import Path
 
 import pytest
 
+from clive.shell import _print_header
 from clive.shell import _render_jsonl_records
 from clive.shell import _render_meta_fragments
 from clive.shell import _run_session
@@ -32,6 +32,10 @@ class TerminalOutput(io.StringIO):
 
 class FakeAuth:
     is_authenticated = True
+
+
+class SignedOutAuth:
+    is_authenticated = False
 
 
 class FakeCodex:
@@ -373,11 +377,26 @@ def test_main_uses_configured_session_root_for_shell_output(
     assert conversation[-1]["content"][0]["text"] == clive_message
     assert clive_message in terminal_output
     assert "session-output" in terminal_output
-    assert '[clive]\nversion = "0.1.0"' in terminal_output
-    header = terminal_output.split("> ", maxsplit=1)[0]
-    state = tomllib.loads(header)["clive"]
-    assert state["provider"] == "codex"
-    assert isinstance(state["authenticated"], bool)
+    header = terminal_output.splitlines()[:4]
+    assert header[0] == "CLIVE / 0.1.0"
+    assert header[1] == "  model    codex / gpt-5.6-sol"
+    assert header[2] in ("  auth     signed in", "  auth     signed out")
+    assert header[3].startswith("  session  ")
+
+
+def test_startup_header_reports_signed_out_authentication(tmp_path, capsys):
+    session_directory = tmp_path / "ABCDEFGH_session"
+
+    _print_header(
+        SignedOutAuth(), session_directory, "codex", "test-model", color=False
+    )
+
+    assert capsys.readouterr().out.splitlines() == [
+        "CLIVE / 0.1.0",
+        "  model    codex / test-model",
+        "  auth     signed out",
+        f"  session  {session_directory}",
+    ]
 
 
 def test_main_quiet_suppresses_startup_header(tmp_path, monkeypatch, capsys):
@@ -416,11 +435,11 @@ def test_main_reports_anthropic_subscription_authentication(
     main()
 
     terminal_output = capsys.readouterr().out
-    header = terminal_output.split("> ", maxsplit=1)[0]
-    state = tomllib.loads(header)["clive"]
-    assert state["provider"] == "anthropic"
-    assert state["model"] == "test-claude"
-    assert state["authenticated"]
+    header = terminal_output.splitlines()[:4]
+    assert header[0] == "CLIVE / 0.1.0"
+    assert header[1] == "  model    anthropic / test-claude"
+    assert header[2] == "  auth     signed in"
+    assert header[3].startswith("  session  ")
     assert "Authenticated." in terminal_output
 
 
@@ -436,8 +455,9 @@ def test_main_colorizes_terminal_output(tmp_path, monkeypatch):
         main()
 
     output = terminal_output.getvalue()
-    assert "\x1b[1;38;2;86;182;194m[clive]\x1b[0m" in output
-    assert "\x01\x1b[38;2;86;182;194m\x02>\x01\x1b[0m\x02 " in output
+    assert "\x1b[1;38;2;86;182;194mCLIVE\x1b[0m" in output
+    assert "\x1b[38;2;120;200;140msigned in\x1b[0m" in output
+    assert "\x01\x1b[48;2;24;24;24m\x02" in output
 
 
 def test_model_output_is_colorized_without_a_label(session_runner):

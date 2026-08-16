@@ -1,12 +1,15 @@
 import json
 import os
+import queue
 import secrets
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 import webbrowser
+from contextlib import redirect_stdout
 from contextlib import suppress
 from importlib.metadata import version
 from importlib.resources import files
@@ -24,7 +27,9 @@ from clive.codex import Codex
 from clive.codex_auth import CodexAuth
 from clive.codex_auth import CredentialStore
 from clive.input import add_history
+from clive.input import InputStopped
 from clive.input import read_input
+from clive.input import TerminalRenderer
 from clive.meridian import MeridianEndpoint
 from clive.tools import BuiltinToolServer
 from clive.tools import ToolClient
@@ -34,6 +39,7 @@ CYAN = "38;2;86;182;194"
 GREEN = "38;2;120;200;140"
 LIGHT_GREY = "38;2;160;160;160"
 YELLOW = "38;2;220;180;80"
+INPUT_BACKGROUND = "48;2;24;24;24"
 ID_ALPHABET = "ABCDEFGHJKMNPRSTUVWXYZ"
 
 HELP = (
@@ -235,6 +241,151 @@ def _run_session(
     tool_client=None,
     max_tool_rounds=20,
 ):
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        return _run_session_loop(
+            shell_log,
+            prefix_log,
+            meta_log,
+            conversation_log,
+            model_client,
+            session_directory,
+            provider,
+            model,
+            quiet=quiet,
+            color=color,
+            verbosity=verbosity,
+            tool_client=tool_client,
+            max_tool_rounds=max_tool_rounds,
+        )
+    return _run_interactive_session(
+        shell_log,
+        prefix_log,
+        meta_log,
+        conversation_log,
+        model_client,
+        session_directory,
+        provider,
+        model,
+        quiet=quiet,
+        color=color,
+        verbosity=verbosity,
+        tool_client=tool_client,
+        max_tool_rounds=max_tool_rounds,
+    )
+
+
+def _run_interactive_session(
+    shell_log,
+    prefix_log,
+    meta_log,
+    conversation_log,
+    model_client,
+    session_directory,
+    provider,
+    model,
+    *,
+    quiet,
+    color,
+    verbosity,
+    tool_client,
+    max_tool_rounds,
+):
+    renderer = TerminalRenderer()
+    input_lines = queue.Queue()
+    stop = threading.Event()
+    ready = threading.Event()
+    failures = []
+    end_input = object()
+
+    def queued_input(_prompt_text):
+        ready.set()
+        value = input_lines.get()
+        if value is end_input:
+            raise EOFError
+        renderer.commit_submission()
+        return value
+
+    def run_worker():
+        try:
+            _run_session_loop(
+                shell_log,
+                prefix_log,
+                meta_log,
+                conversation_log,
+                model_client,
+                session_directory,
+                provider,
+                model,
+                quiet=quiet,
+                color=color,
+                verbosity=verbosity,
+                tool_client=tool_client,
+                max_tool_rounds=max_tool_rounds,
+                read_line=queued_input,
+                record_history=False,
+            )
+        except BaseException as error:
+            failures.append(error)
+        finally:
+            stop.set()
+
+    worker = threading.Thread(
+        target=run_worker, name="session-worker", daemon=True
+    )
+    try:
+        with redirect_stdout(renderer):
+            renderer.start()
+            worker.start()
+            ready.wait()
+            renderer.flush()
+            while not stop.is_set():
+                try:
+                    line = read_input(
+                        _prompt(color),
+                        renderer=renderer,
+                        defer_submission=True,
+                        stop=stop,
+                    )
+                except InputStopped:
+                    break
+                except KeyboardInterrupt:
+                    continue
+                except EOFError:
+                    input_lines.put(end_input)
+                    break
+                if line:
+                    add_history(line)
+                input_lines.put(line)
+            worker.join()
+            renderer.flush()
+    finally:
+        stop.set()
+        if worker.is_alive():
+            input_lines.put(end_input)
+            worker.join()
+        renderer.close()
+    if failures:
+        raise failures[0]
+
+
+def _run_session_loop(
+    shell_log,
+    prefix_log,
+    meta_log,
+    conversation_log,
+    model_client,
+    session_directory,
+    provider,
+    model,
+    *,
+    quiet,
+    color,
+    verbosity,
+    tool_client=None,
+    max_tool_rounds=20,
+    read_line=None,
+    record_history=True,
+):
     conversation = []
     if not quiet:
         _print_header(
@@ -242,7 +393,10 @@ def _run_session(
         )
     while True:
         try:
-            line = read_input(_prompt(color))
+            if read_line is None:
+                line = read_input(_prompt(color))
+            else:
+                line = read_line(_prompt(color))
         except KeyboardInterrupt:
             print("^C")
             continue
@@ -250,7 +404,7 @@ def _run_session(
             print()
             return
 
-        if line:
+        if line and record_history:
             add_history(line)
         command = line.strip()
         if command == "login":
@@ -662,20 +816,27 @@ def _default_session_root():
 
 
 def _print_header(auth, session_directory, provider, model, color):
-    print(_style("[clive]", f"1;{CYAN}", color))
-    _print_toml_string("version", version("clive"), color)
-    _print_toml_string("provider", provider, color)
-    _print_toml_string("model", model, color)
-    key = _style("authenticated", CYAN, color)
-    authenticated = "true" if auth.is_authenticated else "false"
-    print(f"{key} = {_style(authenticated, YELLOW, color)}")
-    _print_toml_string("session", str(session_directory), color)
+    title = _style("CLIVE", f"1;{CYAN}", color)
+    separator = _style("/", LIGHT_GREY, color)
+    release = _style(version("clive"), LIGHT_GREY, color)
+    print(f"{title} {separator} {release}")
 
+    model_name = (
+        f"{_style(provider, CYAN, color)} {separator} "
+        f"{_style(model, GREEN, color)}"
+    )
+    print(f"{_style('  model    ', LIGHT_GREY, color)}{model_name}")
 
-def _print_toml_string(key, value, color):
-    styled_key = _style(key, CYAN, color)
-    styled_value = _style(json.dumps(value), GREEN, color)
-    print(f"{styled_key} = {styled_value}")
+    auth_status = "signed in" if auth.is_authenticated else "signed out"
+    auth_color = GREEN if auth.is_authenticated else YELLOW
+    print(
+        f"{_style('  auth     ', LIGHT_GREY, color)}"
+        f"{_style(auth_status, auth_color, color)}"
+    )
+    print(
+        f"{_style('  session  ', LIGHT_GREY, color)}"
+        f"{_style(str(session_directory), CYAN, color)}"
+    )
 
 
 def _style(text, code, color):
@@ -686,8 +847,8 @@ def _style(text, code, color):
 
 def _prompt(color):
     if not color:
-        return "> "
-    return f"\x01\x1b[{CYAN}m\x02>\x01\x1b[0m\x02 "
+        return ""
+    return f"\x01\x1b[{INPUT_BACKGROUND}m\x02"
 
 
 def execute_line(line):

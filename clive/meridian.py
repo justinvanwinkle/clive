@@ -73,4 +73,4 @@ class MeridianEndpoint:
             health = get_json(health_url, timeout=1)
         except HttpError, OSError, ValueError:
             return False
-        return health.get("status") in {"healthy", "degraded", "unhealthy"}
+        return health.get("status") in {"healthy", "degraded"}
