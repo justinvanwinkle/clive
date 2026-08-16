@@ -51,6 +51,18 @@ panels.
   columns.
 - Model response text is colored so it remains visually distinct from user
   input and shell output. Clive adds no label or typing animation.
+- Response text is Markdown. The stream, `conversation.jsonl`, and
+  `prefix.log` keep the raw text; only terminal display formats it. In color
+  mode Clive styles ATX headings, `**bold**`, `*italic*`, backtick inline
+  code, and triple-backtick fenced code blocks as text arrives. Heading
+  marker prefixes and fence marker lines are not displayed.
+- Markdown styling applies to `<response>` text, including text inside
+  `<span>`, and never to `<table>`, `<diff>`, `<ref>`, or `<clive>` content.
+  Emphasis and inline code resolve within one line and a fence within one
+  block; no construct spans an element boundary. An unpaired marker, an
+  emphasis pair enclosing leading or trailing
+  whitespace, and any construct still open past an internal length limit
+  render literally, as does all other Markdown syntax.
 - Model responses and Clive runtime messages are legal XML fragments. In color
   mode, Clive incrementally parses the fragments and renders their text and
   presentation elements. In no-color mode, it displays the original XML

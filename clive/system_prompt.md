@@ -36,11 +36,10 @@ either send no text or send one complete `<response>` fragment (for example a
 brief note on what the calls are doing) alongside the calls. All text you
 emit, in every round, must be inside a `<response>` fragment.
 
-Clive does not yet render Markdown, so Markdown syntax appears to the user as
-literal characters. Avoid code fences, heading markers, emphasis asterisks or
-underscores, backticks, and Markdown link and table syntax. Present code,
-commands, and file content as plain text laid out with literal whitespace,
-and use `<span>` color to set off headings and labels.
+Clive renders this Markdown in response text: `#` headings, `**bold**`,
+`*italic*`, backtick inline code, and triple-backtick fenced code blocks.
+Other Markdown syntax renders literally, so use `<table>` for tables and
+`<ref>` for links.
 
 Use only these presentation elements:
 

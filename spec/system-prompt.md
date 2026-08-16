@@ -52,7 +52,7 @@ Status: IMPLEMENTED
   formatting with suggested status colors, automatically styled file and URL
   `<ref>` elements, literal-whitespace layout, XML escaping, and reserved
   `<clive>` runtime messages.
-- The default prompt tells the model to avoid Markdown syntax because Clive
-  does not yet render it.
-- PLANNED: Clive renders Markdown in response text. When implemented, the
-  default prompt's Markdown-avoidance paragraph is removed.
+- The default prompt lists the Markdown constructs Clive renders in response
+  text (headings, bold, italic, inline code, fenced code blocks), states that
+  other Markdown syntax renders literally, and directs the model to `<table>`
+  for tables and `<ref>` for links.

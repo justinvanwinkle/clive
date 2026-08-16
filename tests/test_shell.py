@@ -483,6 +483,37 @@ def test_invalid_or_missing_span_color_renders_with_parent_style():
     assert "second" in plain
 
 
+def test_response_markdown_is_styled_for_display(capsys):
+    with _XmlTerminalFilter(color=True) as terminal_filter:
+        terminal_filter.feed("<response># Plan\nuse **bo")
+        terminal_filter.feed("ld** and `code`\n</response>")
+
+    output = capsys.readouterr().out
+    assert strip_ansi(output) == "Plan\nuse bold and code\n"
+    assert "\x1b[0;1;38;2;220;220;220mPlan\n" in output
+    assert "\x1b[0;1;38;2;160;160;160mbold" in output
+
+
+def test_markdown_pending_text_survives_degradation(capsys):
+    with _XmlTerminalFilter(color=True) as terminal_filter:
+        terminal_filter.feed("<response>keep **this")
+        terminal_filter.feed("</wrong>")
+
+    assert "keep **this" in strip_ansi(capsys.readouterr().out)
+
+
+def test_clive_and_ref_text_is_not_markdown_styled(capsys):
+    with _XmlTerminalFilter(color=True) as terminal_filter:
+        terminal_filter.feed("<clive>fs: **2 ops**</clive>")
+        terminal_filter.feed(
+            '<response><ref type="file" path="a">**a**</ref></response>'
+        )
+
+    plain = strip_ansi(capsys.readouterr().out)
+    assert "fs: **2 ops**" in plain
+    assert "**a**" in plain
+
+
 def test_invalid_table_jsonl_degrades_without_losing_text(capsys):
     with _XmlTerminalFilter(color=True) as terminal_filter:
         terminal_filter.feed("<response><table>\n")
@@ -1093,7 +1124,7 @@ def test_model_output_is_colorized_without_a_label(session_runner):
 
     output, _, _, _ = session_runner("question\nexit\n", codex, color=True)
 
-    response_style = "\x1b[38;2;160;160;160m"
+    response_style = "\x1b[0;38;2;160;160;160m"
     assert f"{response_style}hello" in output
     assert f"{response_style} world" in output
     assert output.endswith("\x1b[48;2;24;24;24m\x02")

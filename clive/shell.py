@@ -37,6 +37,7 @@ from clive.input import raw_terminal_input
 from clive.input import read_input
 from clive.input import restore_history
 from clive.input import TerminalRenderer
+from clive.markdown import MarkdownStyler
 from clive.meridian import MeridianEndpoint
 from clive.python_mode import PythonMode
 from clive.table import StreamingTable
@@ -101,6 +102,8 @@ class _XmlTerminalFilter:
     def __init__(self, color):
         self._color = color
         self._styles = [None]
+        self._elements = []
+        self._markdown = MarkdownStyler()
         self._last_character = None
         self._wrote_colored_text = False
         self._table = None
@@ -147,6 +150,7 @@ class _XmlTerminalFilter:
         # Model output is untrusted; malformed XML switches to raw
         # passthrough for the rest of the response instead of raising.
         self._degraded = True
+        self._flush_markdown()
         buffered = []
         if self._table is not None:
             buffered.append(self._table.raw)
@@ -163,6 +167,8 @@ class _XmlTerminalFilter:
     def _start_element(self, name, attributes):
         if name == "stream":
             return
+        self._flush_markdown()
+        self._elements.append(name)
         style = self._styles[-1]
         if name == "response":
             style = LIGHT_GREY
@@ -190,6 +196,8 @@ class _XmlTerminalFilter:
     def _end_element(self, name):
         if name == "stream":
             return
+        self._flush_markdown()
+        self._elements.pop()
         if name == "table":
             if self._color and self._table is not None:
                 table = self._table
@@ -226,7 +234,25 @@ class _XmlTerminalFilter:
             except ValueError:
                 self._abandon_table()
             return
+        if self._markdown_active():
+            styled = self._markdown.feed(text, self._styles[-1])
+            if styled:
+                self._write_raw(styled)
+                self._wrote_colored_text = True
+            return
         self._write_styled(text)
+
+    def _markdown_active(self):
+        return (
+            "response" in self._elements
+            and self._elements[-1] in ("response", "span")
+        )
+
+    def _flush_markdown(self):
+        styled = self._markdown.flush(self._styles[-1])
+        if styled:
+            self._write_raw(styled)
+            self._wrote_colored_text = True
 
     def _write_styled(self, text):
         style = self._styles[-1]
