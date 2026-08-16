@@ -4,12 +4,12 @@ from pathlib import Path
 
 import pytest
 
-from clive.python_mode import PythonMode
-from clive.tools import BuiltinToolServer
-from clive.tools import ToolClient
-from clive.undo import UndoManager
+from clive.editing.undo import UndoManager
+from clive.modes.python import PythonMode
+from clive.tools.server import BuiltinToolServer
+from clive.tools.server import ToolClient
 
-FAKE_LSP_SERVER = Path(__file__).parent / "fake_lsp_server.py"
+FAKE_LSP_SERVER = Path(__file__).parents[1] / "modes" / "fake_lsp_server.py"
 
 
 @pytest.fixture

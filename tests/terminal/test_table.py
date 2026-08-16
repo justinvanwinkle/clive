@@ -1,8 +1,8 @@
 import pytest
 
-from clive.table import display_width
-from clive.table import render_table
-from clive.table import StreamingTable
+from clive.terminal.table import display_width
+from clive.terminal.table import render_table
+from clive.terminal.table import StreamingTable
 
 
 def test_render_table_formats_headers_rows_and_numbers():

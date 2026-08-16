@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from clive.python_mode import LspError
-from clive.python_mode import PythonMode
+from clive.modes.python import LspError
+from clive.modes.python import PythonMode
 
 FAKE_SERVER = Path(__file__).parent / "fake_lsp_server.py"
 

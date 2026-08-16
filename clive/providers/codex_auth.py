@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 from urllib.parse import urlsplit
 
 from clive.auth import NotAuthenticated
-from clive.http import request_json
+from clive.providers.http import request_json
 
 
 class Credentials(SimpleNamespace):

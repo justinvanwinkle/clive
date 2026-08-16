@@ -2,7 +2,7 @@ import re
 
 import pytest
 
-from clive.markdown import MarkdownStyler
+from clive.session.rendering import MarkdownStyler
 
 GREY = "38;2;160;160;160"
 

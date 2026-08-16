@@ -20,30 +20,30 @@ from xml.parsers import expat
 from xml.sax.saxutils import escape
 from xml.sax.saxutils import quoteattr
 
-from clive.anthropic import Anthropic
-from clive.anthropic import AnthropicAuth
-from clive.anthropic import ClaudeSubscriptionAuth
+from clive.providers.anthropic import Anthropic
+from clive.providers.anthropic import AnthropicAuth
+from clive.providers.anthropic import ClaudeSubscriptionAuth
 from clive.auth import AuthenticationUnavailable
 from clive.auth import NotAuthenticated
-from clive.codex import Codex
-from clive.codex_auth import CodexAuth
-from clive.codex_auth import CredentialStore
-from clive.diff import render_unified_diff
-from clive.http import HttpError
-from clive.input import add_history
-from clive.input import history_values
-from clive.input import InputStopped
-from clive.input import raw_terminal_input
-from clive.input import read_input
-from clive.input import restore_history
-from clive.input import TerminalRenderer
-from clive.markdown import MarkdownStyler
-from clive.meridian import MeridianEndpoint
-from clive.python_mode import PythonMode
-from clive.table import StreamingTable
-from clive.tools import BuiltinToolServer
-from clive.tools import ToolClient
-from clive.undo import UndoManager
+from clive.editing.undo import UndoManager
+from clive.modes.python import PythonMode
+from clive.providers.codex import Codex
+from clive.providers.codex_auth import CodexAuth
+from clive.providers.codex_auth import CredentialStore
+from clive.providers.http import HttpError
+from clive.providers.meridian import MeridianEndpoint
+from clive.session.history import add_history
+from clive.session.history import history_values
+from clive.session.history import restore_history
+from clive.session.rendering import MarkdownStyler
+from clive.terminal.diff import render_unified_diff
+from clive.terminal.input import InputStopped
+from clive.terminal.input import raw_terminal_input
+from clive.terminal.input import read_input
+from clive.terminal.input import TerminalRenderer
+from clive.terminal.table import StreamingTable
+from clive.tools.server import BuiltinToolServer
+from clive.tools.server import ToolClient
 
 CYAN = "38;2;86;182;194"
 GREEN = "38;2;120;200;140"

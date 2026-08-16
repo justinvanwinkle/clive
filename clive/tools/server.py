@@ -19,27 +19,19 @@ import subprocess
 from importlib.metadata import version
 from pathlib import Path
 
-from clive.patch import apply_update
-from clive.patch import parse_document
-from clive.patch import PatchError
-from clive.undo import UndoConflict
-from clive.undo import UndoManager
-from clive.undo import UndoUnavailable
+from clive.editing.patch import apply_update
+from clive.editing.patch import parse_document
+from clive.editing.patch import PatchError
+from clive.editing.undo import UndoConflict
+from clive.editing.undo import UndoManager
+from clive.editing.undo import UndoUnavailable
+from clive.mode_router import ModeError
+from clive.mode_router import ModeRouter
 
 MAX_READ_BYTES = 200_000
 DEFAULT_SHELL_TIMEOUT_SECONDS = 120
 DEFAULT_MAX_SHELL_OUTPUT_BYTES = 200_000
 PROTOCOL_VERSION = "2025-06-18"
-
-
-class ModeError(RuntimeError):
-    """A mode subscriber failure the server reports instead of raising.
-
-    Subscribers raise it (or a subclass) for failures of their own
-    machinery, such as an unstartable language server. The tool server
-    converts it into an error field on the affected results so a broken
-    mode degrades diagnostics without discarding file changes.
-    """
 
 
 FS_DESCRIPTION = (
@@ -120,10 +112,10 @@ class BuiltinToolServer:
         # Persisted undo entries reserve their keys, so a session resumed
         # after /restart still rejects reuse the undo op could act on.
         self._used_keys = set(undo_manager.keys())
-        self._subscribers = []
+        self._mode_router = ModeRouter()
 
     def subscribe(self, subscriber):
-        self._subscribers.append(subscriber)
+        self._mode_router.register(subscriber)
 
     def handle_request(self, request):
         response = {"jsonrpc": "2.0", "id": request.get("id")}
@@ -169,15 +161,11 @@ class BuiltinToolServer:
         results = [self._execute(op, changes) for op in ops]
         if changes:
             event = {"changes": changes}
-            diagnostics = {}
-            for subscriber in self._subscribers:
-                try:
-                    subscriber_diagnostics = subscriber.notify_changes(event)
-                except ModeError as error:
-                    self._report_mode_error(results, error)
-                    continue
-                if subscriber_diagnostics:
-                    diagnostics.update(subscriber_diagnostics)
+            try:
+                diagnostics = self._mode_router.notify_changes(event)
+            except ModeError as error:
+                self._report_mode_error(results, error)
+                diagnostics = {}
             if diagnostics:
                 for result in results:
                     files = result.get("files", [])
@@ -249,15 +237,14 @@ class BuiltinToolServer:
         path = self._resolve(path_value)
         if not path.is_file():
             return {"key": key, "status": "missing", "path": path_value}
-        for subscriber in self._subscribers:
-            diagnostics = subscriber.diagnostics(path)
-            if diagnostics is not None:
-                return {
-                    "key": key,
-                    "status": "ok",
-                    "path": path_value,
-                    "diagnostics": diagnostics,
-                }
+        diagnostics = self._mode_router.diagnostics(path)
+        if diagnostics is not None:
+            return {
+                "key": key,
+                "status": "ok",
+                "path": path_value,
+                "diagnostics": diagnostics,
+            }
         return {"key": key, "status": "unsupported", "path": path_value}
 
     def _read(self, key, op):

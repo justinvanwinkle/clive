@@ -4,8 +4,8 @@ from importlib.metadata import version
 
 from clive.auth import AuthenticationUnavailable
 from clive.auth import NotAuthenticated
-from clive.http import iter_server_sent_events
-from clive.http import open_json_stream
+from clive.providers.http import iter_server_sent_events
+from clive.providers.http import open_json_stream
 
 
 class AnthropicAuth:

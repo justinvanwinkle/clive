@@ -1,8 +1,8 @@
 import pytest
 
-from clive.patch import apply_update
-from clive.patch import parse_document
-from clive.patch import PatchError
+from clive.editing.patch import apply_update
+from clive.editing.patch import parse_document
+from clive.editing.patch import PatchError
 
 
 def wrap(*body_lines):

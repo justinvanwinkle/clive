@@ -1,5 +1,5 @@
-from clive.http import iter_server_sent_events
-from clive.http import open_json_stream
+from clive.providers.http import iter_server_sent_events
+from clive.providers.http import open_json_stream
 
 
 class ResponsesClient:

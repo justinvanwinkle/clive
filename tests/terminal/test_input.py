@@ -328,7 +328,7 @@ def test_session_accepts_queued_input_while_response_streams():
 
 def test_active_text_and_unused_row_cells_have_entry_background():
     program = (
-        "from clive.input import read_input\n"
+        "from clive.terminal.input import read_input\n"
         'read_input("\\x01\\x1b[48;2;24;24;24m\\x02")\n'
     )
     terminal = PtyProcess(program, rows=5, columns=20)
@@ -363,7 +363,7 @@ def test_fresh_empty_prompt_has_entry_background_before_typing():
 
 def test_each_keypress_redraw_is_one_synchronized_visible_frame():
     program = (
-        "from clive.input import read_input\n"
+        "from clive.terminal.input import read_input\n"
         'read_input("\\x01\\x1b[48;2;24;24;24m\\x02")\n'
     )
     terminal = PtyProcess(program, rows=4, columns=20)
@@ -797,7 +797,7 @@ def test_bracketed_multiline_paste_is_colored_then_submits_once():
 
 def test_unicode_width_and_combining_mark_place_cursor_correctly():
     program = (
-        "from clive.input import read_input\n"
+        "from clive.terminal.input import read_input\n"
         'read_input("\\x01\\x1b[48;2;24;24;24m\\x02")\n'
     )
     terminal = PtyProcess(program, rows=4, columns=10)
@@ -1233,7 +1233,7 @@ def test_draft_remains_editable_during_long_shell_output():
 
 def test_resize_reflows_editor_without_losing_text_or_background():
     program = (
-        "from clive.input import read_input\n"
+        "from clive.terminal.input import read_input\n"
         'read_input("\\x01\\x1b[48;2;24;24;24m\\x02")\n'
     )
     terminal = PtyProcess(program, rows=6, columns=20)
@@ -1264,7 +1264,7 @@ def test_resize_reflows_editor_without_losing_text_or_background():
 
 def _run_editor(keys):
     program = (
-        "from clive.input import read_input\n"
+        "from clive.terminal.input import read_input\n"
         'value = read_input("\\x01\\x1b[48;2;24;24;24m\\x02")\n'
         "print(f'RESULT={value!r}')\n"
     )
@@ -1296,7 +1296,7 @@ import io
 import tempfile
 from pathlib import Path
 
-from clive.shell import _run_session
+from clive.session.loop import _run_session
 
 
 class Auth:
@@ -1363,7 +1363,7 @@ import io
 import tempfile
 from pathlib import Path
 
-from clive.shell import _run_session
+from clive.session.loop import _run_session
 
 
 class Auth:
@@ -1402,7 +1402,7 @@ import io
 import tempfile
 from pathlib import Path
 
-from clive.shell import _run_session
+from clive.session.loop import _run_session
 
 
 class Auth:
@@ -1455,8 +1455,8 @@ import io
 import tempfile
 from pathlib import Path
 
-from clive.shell import _run_session
-from clive.shell import RestartRequested
+from clive.session.loop import _run_session
+from clive.session.loop import RestartRequested
 
 
 class Auth:
@@ -1501,7 +1501,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from clive.shell import _run_session
+from clive.session.loop import _run_session
 
 
 class Auth:
@@ -1562,7 +1562,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from clive.shell import _run_session
+from clive.session.loop import _run_session
 
 
 class Auth:
@@ -1619,7 +1619,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from clive.shell import _run_session
+from clive.session.loop import _run_session
 
 
 class Auth:
@@ -1682,8 +1682,8 @@ def _renderer_output_program(release_descriptor, output_text):
 import os
 import threading
 
-from clive.input import TerminalRenderer
-from clive.input import read_input
+from clive.terminal.input import TerminalRenderer
+from clive.terminal.input import read_input
 
 
 renderer = TerminalRenderer()
@@ -1712,7 +1712,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from clive.shell import _run_session
+from clive.session.loop import _run_session
 
 
 class Auth:
@@ -1764,7 +1764,7 @@ def _run_editor_with_output(initial_text):
     read_descriptor, write_descriptor = os.pipe()
     program = (
         "import os, sys, threading\n"
-        "from clive.input import TerminalRenderer, read_input\n"
+        "from clive.terminal.input import TerminalRenderer, read_input\n"
         "renderer = TerminalRenderer()\n"
         "def write_output():\n"
         "    os.read(int(sys.argv[1]), 1)\n"

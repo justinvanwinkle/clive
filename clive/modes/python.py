@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import unquote
 from urllib.parse import urlparse
 
-from clive.tools import ModeError
+from clive.mode_router import ModeError
 
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 60
 _SHUTDOWN_TIMEOUT_SECONDS = 5

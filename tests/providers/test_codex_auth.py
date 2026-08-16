@@ -13,9 +13,9 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from clive.codex_auth import CodexAuth
-from clive.codex_auth import Credentials
-from clive.codex_auth import CredentialStore
+from clive.providers.codex_auth import CodexAuth
+from clive.providers.codex_auth import Credentials
+from clive.providers.codex_auth import CredentialStore
 
 
 def jwt(claims):

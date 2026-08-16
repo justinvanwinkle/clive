@@ -12,27 +12,27 @@ from pathlib import Path
 import pytest
 
 from clive.auth import NotAuthenticated
-from clive.diff import render_unified_diff
-from clive.http import HttpError
-from clive.shell import _display_xml
-from clive.shell import _load_conversation
-from clive.shell import _print_header
-from clive.shell import _render_jsonl_records
-from clive.shell import _render_meta_fragments
-from clive.shell import _run_session
-from clive.shell import _tool_call_message
-from clive.shell import _XmlTerminalFilter
-from clive.shell import create_session_directory
-from clive.shell import execute_line
-from clive.shell import HELP
-from clive.shell import load_config
-from clive.shell import main
-from clive.shell import RestartRequested
-from clive.shell import run_shell_command
-from clive.table import display_width
-from clive.tools import BuiltinToolServer
-from clive.tools import ToolClient
-from clive.undo import UndoManager
+from clive.editing.undo import UndoManager
+from clive.providers.http import HttpError
+from clive.session.loop import _display_xml
+from clive.session.loop import _load_conversation
+from clive.session.loop import _print_header
+from clive.session.loop import _render_jsonl_records
+from clive.session.loop import _render_meta_fragments
+from clive.session.loop import _run_session
+from clive.session.loop import _tool_call_message
+from clive.session.loop import _XmlTerminalFilter
+from clive.session.loop import create_session_directory
+from clive.session.loop import execute_line
+from clive.session.loop import HELP
+from clive.session.loop import load_config
+from clive.session.loop import main
+from clive.session.loop import RestartRequested
+from clive.session.loop import run_shell_command
+from clive.terminal.diff import render_unified_diff
+from clive.terminal.table import display_width
+from clive.tools.server import BuiltinToolServer
+from clive.tools.server import ToolClient
 
 
 class TerminalOutput(io.StringIO):
@@ -589,7 +589,7 @@ def test_restart_process_reexecutes_original_command(tmp_path):
     script.write_text(
         f"#!{sys.executable}\n"
         "import os\n"
-        "from clive.shell import _restart_process\n"
+        "from clive.session.loop import _restart_process\n"
         "if os.environ.pop('_CLIVE_RESTARTED', None):\n"
         "    print('restarted')\n"
         "else:\n"

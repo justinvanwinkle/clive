@@ -2,7 +2,7 @@
 
 import re
 
-from clive.table import wrap_display
+from clive.terminal.table import wrap_display
 
 ADDED = "38;2;152;195;121;48;2;29;49;35"
 CYAN = "38;2;86;182;194"

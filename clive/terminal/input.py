@@ -11,7 +11,6 @@ import tty
 import unicodedata
 from contextlib import contextmanager
 
-_HISTORY = []
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _MAX_OUTPUT_BATCH_CHARS = 4096
 _SYNCHRONIZED_OUTPUT_START = "\x1b[?2026h"
@@ -20,18 +19,6 @@ _SYNCHRONIZED_OUTPUT_END = "\x1b[?2026l"
 
 class InputStopped(Exception):
     pass
-
-
-def add_history(value):
-    _HISTORY.append(value)
-
-
-def history_values():
-    return tuple(_HISTORY)
-
-
-def restore_history(values):
-    _HISTORY[:] = values
 
 
 @contextmanager

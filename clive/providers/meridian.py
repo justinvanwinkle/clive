@@ -3,8 +3,8 @@ import subprocess
 import time
 from urllib.parse import urlsplit
 
-from clive.http import get_json
-from clive.http import HttpError
+from clive.providers.http import get_json
+from clive.providers.http import HttpError
 
 
 class MeridianEndpoint:

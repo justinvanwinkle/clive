@@ -6,7 +6,7 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
-from clive.codex import Codex
+from clive.providers.codex import Codex
 
 
 class Credentials:

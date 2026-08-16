@@ -1,6 +1,6 @@
 from importlib.metadata import version
 
-from clive.openai import ResponsesClient
+from clive.providers.openai import ResponsesClient
 
 
 class Codex:
