@@ -11,6 +11,8 @@ import tty
 import unicodedata
 from contextlib import contextmanager
 
+from clive.session.history import history_values
+
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _MAX_OUTPUT_BATCH_CHARS = 4096
 _SYNCHRONIZED_OUTPUT_START = "\x1b[?2026h"
@@ -435,7 +437,7 @@ class TerminalEditor:
         self._renderer = renderer
         self._characters = []
         self._cursor = 0
-        self._history_index = len(_HISTORY)
+        self._history_index = len(history_values())
         self._draft = ""
         self._is_pasting = False
         self._editing_finished = False
@@ -521,7 +523,7 @@ class TerminalEditor:
         if key == "\x03":
             self._characters.clear()
             self._cursor = 0
-            self._history_index = len(_HISTORY)
+            self._history_index = len(history_values())
             self._draft = ""
             self._render()
             return None
@@ -595,14 +597,15 @@ class TerminalEditor:
         self._render()
 
     def _move_history(self, direction):
+        history = history_values()
         next_index = self._history_index + direction
-        if next_index < 0 or next_index > len(_HISTORY):
+        if next_index < 0 or next_index > len(history):
             return
-        if self._history_index == len(_HISTORY):
+        if self._history_index == len(history):
             self._draft = "".join(self._characters)
         self._history_index = next_index
         value = (
-            self._draft if next_index == len(_HISTORY) else _HISTORY[next_index]
+            self._draft if next_index == len(history) else history[next_index]
         )
         self._characters = list(value)
         self._cursor = len(self._characters)

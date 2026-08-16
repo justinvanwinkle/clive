@@ -4,9 +4,9 @@ Status: PARTIALLY IMPLEMENTED
 
 ## Purpose
 
-Clive will delegate file-specific behavior to mode MCP servers. The model uses
-one file-tool interface and does not select or communicate with modes directly.
-Mode routing and concrete language plugins are `PLANNED`.
+Clive delegates generic text behavior and file-specific diagnostics behind one
+file-tool interface. The model does not select or communicate with modes
+directly. Configurable mode discovery and external mode servers are `PLANNED`.
 
 ## Identification (`PLANNED`)
 
@@ -21,9 +21,10 @@ Mode routing and concrete language plugins are `PLANNED`.
 
 ## Current Generic File Tool
 
-- The built-in generic file tool implements batched reads, V4A patches, and
-  undo while mode routing remains planned. It also executes shell commands
-  through `zsh` in the workspace root.
+- The base text mode implements batched reads, V4A patches, content-ledger
+  behavior, and undo. The mode router coordinates it with the Python mode. The
+  tool server exposes those operations through MCP and dispatches shell
+  commands to the bounded shell executor.
 - Shell commands are bounded. A command that exceeds
   `[tools].shell_timeout_seconds` (default 120) is killed and reports a
   `timeout` status with the output produced so far. Output longer than
@@ -80,16 +81,16 @@ Mode routing and concrete language plugins are `PLANNED`.
 - Built-in and future external mode servers expose equivalent MCP behavior.
 - MCP message parsing, tool dispatch, and transport do not belong to plugins.
 
-## Current Subscriber Contract
+## Current Mode Contract
 
-Until mode routing exists, the built-in tool server talks to modes through a
-minimal subscriber contract, implemented today by the Python mode:
+The mode router coordinates the base text mode with a minimal language-mode
+contract, implemented today by the Python mode:
 
 - `notify_changes(event)` receives the changed paths after a mutating batch
   and returns a mapping of resolved paths to normalized diagnostics.
 - `diagnostics(path)` returns normalized diagnostics for a supported file or
   `None` for an unsupported one.
-- A subscriber reports failures of its own machinery by raising `ModeError`;
+- A mode reports failures of its own machinery by raising `ModeError`;
   the server degrades as described above instead of ending the session.
 
 ## Plugin Contract (`PLANNED`)

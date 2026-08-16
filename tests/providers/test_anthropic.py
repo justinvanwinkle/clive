@@ -6,10 +6,10 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
+from clive.auth import NotAuthenticated
 from clive.providers.anthropic import Anthropic
 from clive.providers.anthropic import AnthropicAuth
 from clive.providers.anthropic import ClaudeSubscriptionAuth
-from clive.auth import NotAuthenticated
 from clive.providers.meridian import MeridianEndpoint
 
 

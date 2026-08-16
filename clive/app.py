@@ -1,0 +1,355 @@
+import os
+import secrets
+import sys
+import tempfile
+import tomllib
+from contextlib import nullcontext
+from contextlib import suppress
+from importlib.metadata import version
+from importlib.resources import files
+from pathlib import Path
+
+from clive.editing.undo import UndoManager
+from clive.modes.python import PythonMode
+from clive.providers.anthropic import Anthropic
+from clive.providers.anthropic import AnthropicAuth
+from clive.providers.anthropic import ClaudeSubscriptionAuth
+from clive.providers.codex import Codex
+from clive.providers.codex_auth import CodexAuth
+from clive.providers.codex_auth import CredentialStore
+from clive.providers.meridian import MeridianEndpoint
+from clive.session.history import load_conversation
+from clive.session.history import restore_restart_history
+from clive.session.history import retire_conversation
+from clive.session.history import save_restart_history
+from clive.session.loop import RestartRequested
+from clive.session.loop import run_session
+from clive.session.rendering import style
+from clive.session.rendering import tail_meta_log
+from clive.session.rendering import YELLOW
+from clive.tools.server import BuiltinToolServer
+from clive.tools.server import ToolClient
+
+ID_ALPHABET = "ABCDEFGHJKMNPRSTUVWXYZ"
+_RESTARTED_ENV = "_CLIVE_RESTARTED"
+_RESTART_SESSION_ENV = "_CLIVE_RESTART_SESSION"
+
+
+class Config:
+    def __init__(
+        self,
+        session_root,
+        system_prompt,
+        display,
+        tools,
+        undo,
+        python,
+        provider,
+        codex,
+        anthropic,
+        startup_files,
+    ):
+        self.session_root = session_root
+        self.system_prompt = system_prompt
+        self.display = display
+        self.tools = tools
+        self.undo = undo
+        self.python = python
+        self.provider = provider
+        self.codex = codex
+        self.anthropic = anthropic
+        self.startup_files = tuple(startup_files)
+
+
+def main():
+    import argparse
+
+    restarted = os.environ.pop(_RESTARTED_ENV, None) == "1"
+    restarted_session = os.environ.pop(_RESTART_SESSION_ENV, None)
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--config", type=Path, help="path to a TOML configuration file"
+    )
+    parser.add_argument(
+        "-q", "--quiet", action="store_true", help="suppress startup state"
+    )
+    parser.add_argument(
+        "-v", "--verbose", action="count", default=0, help="record metadata"
+    )
+    parser.add_argument("command", nargs="?", choices=("tail",))
+    parser.add_argument("file", nargs="?", type=Path)
+    arguments = parser.parse_args()
+    if arguments.command == "tail":
+        if arguments.file is None:
+            parser.error("tail requires a file")
+        with suppress(KeyboardInterrupt):
+            tail_meta_log(arguments.file.expanduser())
+        return
+    config = load_config(arguments.config)
+    session_directory, conversation, switch_notice = _restore_session(
+        config, restarted_session
+    )
+    model_client = _create_model_client(
+        config, session_directory.name.removesuffix("_session")
+    )
+    tool_client, python_mode = _compose_tools(
+        config, model_client, session_directory
+    )
+    color = (
+        config.display["color"]
+        and os.environ.get("NO_COLOR") is None
+        and sys.stdout.isatty()
+    )
+    if config.tools["enabled"] and not model_client.supports_tools:
+        notice = (
+            f"tools disabled: the {config.provider} provider does not "
+            "support them"
+        )
+        print(style(notice, YELLOW, color))
+    if switch_notice is not None:
+        print(style(switch_notice, YELLOW, color))
+    try:
+        with (
+            model_client,
+            python_mode if python_mode is not None else nullcontext(),
+            (session_directory / "shell.log").open(
+                "a", encoding="utf-8"
+            ) as shell_log,
+            (session_directory / "prefix.log").open("a+b") as prefix_log,
+            (session_directory / "meta.jsonl").open(
+                "a", encoding="utf-8"
+            ) as meta_log,
+            (session_directory / "conversation.jsonl").open(
+                "a", encoding="utf-8"
+            ) as conversation_log,
+        ):
+            run_session(
+                shell_log,
+                prefix_log,
+                meta_log,
+                conversation_log,
+                model_client,
+                session_directory,
+                model_client.provider,
+                model_client.model,
+                quiet=arguments.quiet or restarted,
+                color=color,
+                verbosity=arguments.verbose,
+                release=version("clive"),
+                tool_client=tool_client,
+                max_tool_rounds=config.tools["max_rounds"],
+                initial_conversation=conversation,
+                startup_files=config.startup_files,
+            )
+    except RestartRequested:
+        _restart_process(session_directory, config.provider)
+
+
+def _restore_session(config, restarted_session):
+    if restarted_session is None:
+        return create_session_directory(config.session_root), [], None
+    session_directory = Path(restarted_session)
+    previous_provider = restore_restart_history(session_directory)
+    if previous_provider in (None, config.provider):
+        conversation = load_conversation(
+            session_directory / "conversation.jsonl"
+        )
+        return session_directory, conversation, None
+    retire_conversation(session_directory, previous_provider)
+    notice = (
+        f"provider changed from {previous_provider} to {config.provider}; "
+        "starting a new conversation"
+    )
+    return session_directory, [], notice
+
+
+def _compose_tools(config, model_client, session_directory):
+    if not config.tools["enabled"] or not model_client.supports_tools:
+        return None, None
+    undo_manager = UndoManager(
+        session_directory / "undo", max_bytes=config.undo["max_bytes"]
+    )
+    tool_server = BuiltinToolServer(
+        Path.cwd(),
+        undo_manager,
+        shell_timeout_seconds=config.tools["shell_timeout_seconds"],
+        max_shell_output_bytes=config.tools["max_shell_output_bytes"],
+    )
+    python_mode = PythonMode(
+        Path.cwd(),
+        config.python["command"],
+        request_timeout_seconds=config.python["request_timeout_seconds"],
+    )
+    tool_server.subscribe(python_mode)
+    return ToolClient(tool_server), python_mode
+
+
+def load_config(config_path, *, workspace=None):
+    package_files = files("clive")
+    packaged_config_path = package_files.joinpath("default.toml")
+    startup_files = [{"path": str(packaged_config_path), "instructions": False}]
+    with packaged_config_path.open("rb") as default_file:
+        document = tomllib.load(default_file)
+    overrides = {}
+    if config_path is None:
+        candidate = _default_config_path()
+        if candidate.is_file():
+            config_path = candidate
+    resolved_config_path = None
+    if config_path is not None:
+        resolved_config_path = config_path.expanduser().resolve()
+        startup_files.append({
+            "path": str(resolved_config_path),
+            "instructions": False,
+        })
+        with resolved_config_path.open("rb") as config_file:
+            overrides = tomllib.load(config_file)
+        document = _merge_config(document, overrides)
+    prompt_file = document["system_prompt_file"]
+    if config_path is None or "system_prompt_file" not in overrides:
+        prompt_path = package_files.joinpath(prompt_file)
+    else:
+        prompt_path = Path(prompt_file).expanduser()
+        if not prompt_path.is_absolute():
+            assert resolved_config_path is not None
+            prompt_path = resolved_config_path.parent / prompt_path
+        prompt_path = prompt_path.resolve()
+    system_prompt = prompt_path.read_text(encoding="utf-8")
+    startup_files.append({"path": str(prompt_path), "instructions": True})
+    workspace = Path.cwd() if workspace is None else workspace
+    system_prompt, instruction_path = _add_repository_instructions(
+        system_prompt, workspace
+    )
+    if instruction_path is not None:
+        startup_files.append({
+            "path": str(instruction_path),
+            "instructions": True,
+        })
+    provider = document["provider"]
+    if provider not in {"anthropic", "codex"}:
+        message = f"unsupported provider {provider!r}"
+        raise ValueError(message)
+    session_root = _configured_session_root(
+        document["session_root"], resolved_config_path
+    )
+    return Config(
+        session_root,
+        system_prompt,
+        document["display"],
+        document["tools"],
+        document["undo"],
+        document["python"],
+        provider,
+        document["codex"],
+        document["anthropic"],
+        startup_files,
+    )
+
+
+def _configured_session_root(value, config_path):
+    if not value:
+        return _default_session_root()
+    session_root = Path(value).expanduser()
+    if session_root.is_absolute():
+        return session_root
+    if config_path is None:
+        message = "default session_root must be absolute"
+        raise ValueError(message)
+    return (config_path.parent / session_root).resolve()
+
+
+def _add_repository_instructions(system_prompt, workspace):
+    workspace = Path(workspace).resolve()
+    for filename in ("AGENTS.md", "CLAUDE.md"):
+        instruction_path = workspace / filename
+        if not instruction_path.is_file():
+            continue
+        instructions = instruction_path.read_text(encoding="utf-8")
+        separator = "\n" if system_prompt.endswith("\n") else "\n\n"
+        combined = (
+            f"{system_prompt}{separator}# Repository Instructions\n\n"
+            f"The following instructions were loaded from `{filename}` in "
+            "the workspace root. Follow them when working in this "
+            f"repository.\n\n{instructions}"
+        )
+        return combined, instruction_path
+    return system_prompt, None
+
+
+def _create_model_client(config, session_id):
+    if config.provider == "anthropic":
+        authentication = config.anthropic["authentication"]
+        if authentication == "api_key":
+            auth = AnthropicAuth(os.environ.get("ANTHROPIC_API_KEY"))
+            return Anthropic(auth, config.anthropic, config.system_prompt)
+        if authentication == "subscription":
+            subscription = config.anthropic["subscription"]
+            auth = ClaudeSubscriptionAuth(subscription["claude_command"])
+            gateway = MeridianEndpoint(
+                subscription["endpoint"],
+                subscription["command"],
+                subscription["startup_timeout_seconds"],
+            )
+            return Anthropic(
+                auth,
+                config.anthropic,
+                config.system_prompt,
+                session_id=session_id,
+                gateway=gateway,
+            )
+        message = f"unsupported Anthropic authentication {authentication!r}"
+        raise ValueError(message)
+    auth = CodexAuth(CredentialStore.default(), config.codex["oauth"])
+    return Codex(auth, config.codex, config.system_prompt, session_id)
+
+
+def _merge_config(defaults, overrides):
+    merged = dict(defaults)
+    for key, value in overrides.items():
+        default = merged.get(key)
+        if isinstance(default, dict) and isinstance(value, dict):
+            merged[key] = _merge_config(default, value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def create_session_directory(session_root):
+    session_root.mkdir(parents=True, exist_ok=True)
+    while True:
+        session_directory = session_root / f"{_random_id()}_session"
+        try:
+            session_directory.mkdir()
+        except FileExistsError:
+            continue
+        return session_directory
+
+
+def _restart_process(session_directory=None, provider=None):
+    environment = {**os.environ, _RESTARTED_ENV: "1"}
+    if session_directory is not None:
+        session_directory = Path(session_directory)
+        save_restart_history(session_directory, provider)
+        environment[_RESTART_SESSION_ENV] = str(session_directory)
+    os.execvpe(sys.argv[0], sys.argv, environment)
+
+
+def _random_id():
+    return "".join(secrets.choice(ID_ALPHABET) for _ in range(8))
+
+
+def _default_session_root():
+    runtime_directory = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime_directory:
+        return Path(runtime_directory)
+    return Path(tempfile.gettempdir())
+
+
+def _default_config_path():
+    config_home = os.environ.get("XDG_CONFIG_HOME")
+    if config_home and Path(config_home).is_absolute():
+        return Path(config_home) / "clive" / "clive.toml"
+    return Path.home() / ".config" / "clive" / "clive.toml"
+
+
+__all__ = ["Config", "create_session_directory", "load_config", "main"]

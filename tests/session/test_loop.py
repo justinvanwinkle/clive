@@ -1,0 +1,303 @@
+import io
+import json
+import re
+import sys
+from contextlib import redirect_stdout
+
+import pytest
+
+from clive.auth import NotAuthenticated
+from clive.editing.undo import UndoManager
+from clive.providers.http import HttpError
+from clive.session.loop import execute_line
+from clive.session.loop import HELP
+from clive.session.loop import RestartRequested
+from clive.session.loop import run_session
+from clive.tools.server import BuiltinToolServer
+from clive.tools.server import ToolClient
+
+
+class FakeAuth:
+    is_authenticated = True
+
+
+class FakeModel:
+    auth = FakeAuth()
+
+    def __init__(self, *responses, usage=None):
+        self._responses = iter(responses)
+        self.inputs = []
+        self._usage = usage
+
+    def stream_response(self, input_items):
+        self.inputs.append(json.loads(json.dumps(input_items)))
+        deltas = next(self._responses)
+
+        def stream():
+            yield from deltas
+            return {
+                "output": [
+                    {
+                        "type": "message",
+                        "role": "assistant",
+                        "phase": "final",
+                        "content": [
+                            {"type": "output_text", "text": "".join(deltas)}
+                        ],
+                    }
+                ],
+                "usage": self._usage,
+            }
+
+        return stream()
+
+
+class ToolModel(FakeModel):
+    def stream_response(self, input_items, tools=None):
+        self.inputs.append(json.loads(json.dumps(input_items)))
+        if len(self.inputs) > 1:
+            return self._final()
+        return self._call()
+
+    def _call(self):
+        yield from ()
+        document = (
+            "*** Begin Patch\n*** Add File: made.txt\n+hello\n*** End Patch\n"
+        )
+        return {
+            "output": [
+                {
+                    "type": "function_call",
+                    "call_id": "call_1",
+                    "name": "fs",
+                    "arguments": json.dumps({
+                        "ops": [
+                            {"key": "a1", "op": "patch", "document": document}
+                        ]
+                    }),
+                }
+            ],
+            "usage": None,
+        }
+
+    def _final(self):
+        text = "<response>done</response>"
+        yield text
+        return {
+            "output": [
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": text}],
+                }
+            ],
+            "usage": None,
+        }
+
+
+@pytest.fixture
+def session_runner(monkeypatch, tmp_path):
+    def run(terminal_input, model, **options):
+        output = io.StringIO()
+        conversation = io.StringIO()
+        monkeypatch.setattr(sys, "stdin", io.StringIO(terminal_input))
+        with (tmp_path / "prefix.log").open("w+b") as prefix:
+            with redirect_stdout(output):
+                run_session(
+                    io.StringIO(),
+                    prefix,
+                    io.StringIO(),
+                    conversation,
+                    model,
+                    tmp_path,
+                    "codex",
+                    "test-model",
+                    quiet=True,
+                    color=options.get("color", False),
+                    verbosity=options.get("verbosity", 0),
+                    tool_client=options.get("tool_client"),
+                )
+        prefix_bytes = (tmp_path / "prefix.log").read_bytes()
+        return output.getvalue(), conversation.getvalue(), prefix_bytes
+
+    return run
+
+
+def test_tool_round_runs_and_feeds_result_back(session_runner, tmp_path):
+    model = ToolModel()
+    server = BuiltinToolServer(tmp_path, UndoManager(tmp_path / "undo"))
+
+    output, conversation, prefix = session_runner(
+        "make it\nexit\n", model, tool_client=ToolClient(server), color=True
+    )
+
+    assert (tmp_path / "made.txt").read_text() == "hello\n"
+    assert "function_call_output" in conversation
+    assert "Created made.txt" in re.sub(r"\x1b\[[0-9;]*m", "", output)
+    assert b"<diff>" in prefix
+
+
+def test_stream_failure_returns_to_prompt(session_runner):
+    class Flaky(FakeModel):
+        def stream_response(self, input_items):
+            if self.inputs:
+                return super().stream_response(input_items)
+            self.inputs.append(input_items)
+
+            def fail():
+                yield "<response>partial"
+                raise HttpError(500, "failed")
+
+            return fail()
+
+    output, conversation, _ = session_runner(
+        "first\nsecond\nexit\n", Flaky(("<response>ok</response>",))
+    )
+
+    assert "request failed" in output
+    assert "<user>second</user>" in conversation
+
+
+def test_authentication_failure_returns_to_prompt(session_runner):
+    class SignedOut(FakeModel):
+        def stream_response(self, input_items):
+            message = "sign in"
+            raise NotAuthenticated(message)
+
+    output, _, _ = session_runner("question\nexit\n", SignedOut())
+
+    assert "sign in" in output
+
+
+def test_restart_signal_has_no_output(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "stdin", io.StringIO("/restart\n"))
+    output = io.StringIO()
+    with (
+        (tmp_path / "prefix.log").open("w+b") as prefix,
+        redirect_stdout(output),
+        pytest.raises(RestartRequested),
+    ):
+        run_session(
+            io.StringIO(),
+            prefix,
+            io.StringIO(),
+            io.StringIO(),
+            FakeModel(),
+            tmp_path,
+            "codex",
+            "model",
+            quiet=True,
+            color=False,
+            verbosity=0,
+        )
+
+    assert output.getvalue() == ""
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("hello", (True, ())),
+        ("help", (True, HELP)),
+        ("clear", (True, ("\x1b[2J\x1b[H",))),
+        ("exit", (False, ())),
+    ],
+)
+def test_builtin_commands(line, expected):
+    assert execute_line(line) == expected
+
+
+def test_conversation_prefix_is_byte_exact(session_runner):
+    model = FakeModel(("<response>first</response>",))
+
+    _, conversation, prefix = session_runner("caf\u00e9\nexit\n", model)
+
+    assert b"<user>caf\xc3\xa9</user>\n" in prefix
+    first_item = json.loads(conversation.splitlines()[0])
+    assert first_item["content"][0]["text"] == "<user>caf\u00e9</user>"
+
+
+def test_verbose_usage_is_written_only_to_meta(monkeypatch, tmp_path):
+    usage = {
+        "input_tokens": 10,
+        "output_tokens": 2,
+        "input_tokens_details": {"cached_tokens": 5, "cache_write_tokens": 1},
+    }
+    model = FakeModel(("<response>answer</response>",), usage=usage)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("question\nexit\n"))
+    meta = io.StringIO()
+    with (tmp_path / "prefix.log").open("w+b") as prefix:
+        run_session(
+            io.StringIO(),
+            prefix,
+            meta,
+            io.StringIO(),
+            model,
+            tmp_path,
+            "codex",
+            "model",
+            quiet=True,
+            color=False,
+            verbosity=2,
+        )
+        assert b'meta="true"' not in prefix.read()
+    meta_item = json.loads(meta.getvalue())
+    assert 'meta="true"' in meta_item["content"][0]["text"]
+
+
+def test_restored_conversation_is_sent_with_next_prompt(monkeypatch, tmp_path):
+    previous = {
+        "role": "user",
+        "content": [{"type": "input_text", "text": "<user>before</user>"}],
+    }
+    model = FakeModel(("<response>continued</response>",))
+    output = io.StringIO()
+    conversation = io.StringIO()
+    prefix_path = tmp_path / "restored.log"
+    monkeypatch.setattr(sys, "stdin", io.StringIO("after\nexit\n"))
+    with prefix_path.open("w+b") as prefix, redirect_stdout(output):
+        run_session(
+            io.StringIO(),
+            prefix,
+            io.StringIO(),
+            conversation,
+            model,
+            prefix_path.parent,
+            "codex",
+            "model",
+            quiet=True,
+            color=False,
+            verbosity=0,
+            initial_conversation=[previous],
+        )
+    assert model.inputs[0][0] == previous
+
+
+def test_no_color_displays_model_xml_unchanged(session_runner):
+    response = "<response>hello &amp; goodbye</response>"
+    output, _, _ = session_runner(
+        "question\nexit\n", FakeModel((response,)), color=False
+    )
+    assert response in output
+
+
+def test_colorized_model_output_has_no_xml_label(session_runner):
+    response = ('<response><span color="#A0A0A0">hello</span></response>',)
+    output, _, _ = session_runner(
+        "question\nexit\n", FakeModel(response), color=True
+    )
+    assert "\x1b[" in output
+    assert "<response>" not in output
+
+
+def test_empty_input_does_not_call_model(session_runner):
+    model = FakeModel()
+    session_runner("\nexit\n", model)
+    assert model.inputs == []
+
+
+def test_tool_call_without_client_stops_after_first_response(session_runner):
+    model = ToolModel()
+    output, _, _ = session_runner("question\nexit\n", model, tool_client=None)
+    assert output == ""
+    assert len(model.inputs) == 1

@@ -3,11 +3,24 @@ class ModeError(RuntimeError):
 
 
 class ModeRouter:
-    def __init__(self):
+    def __init__(self, base_text):
+        self._base_text = base_text
         self._modes = []
 
     def register(self, mode):
         self._modes.append(mode)
+
+    def read(self, key, path):
+        return self._base_text.read(key, path)
+
+    def patch(self, key, document, changes):
+        return self._base_text.patch(key, document, changes)
+
+    def undo(self, key, of, changes):
+        return self._base_text.undo(key, of, changes)
+
+    def resolve(self, path):
+        return self._base_text.resolve(path)
 
     def notify_changes(self, event):
         diagnostics = {}

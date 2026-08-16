@@ -1296,7 +1296,7 @@ import io
 import tempfile
 from pathlib import Path
 
-from clive.session.loop import _run_session
+from clive.session.loop import run_session as _run_session
 
 
 class Auth:
@@ -1363,7 +1363,7 @@ import io
 import tempfile
 from pathlib import Path
 
-from clive.session.loop import _run_session
+from clive.session.loop import run_session as _run_session
 
 
 class Auth:
@@ -1402,7 +1402,7 @@ import io
 import tempfile
 from pathlib import Path
 
-from clive.session.loop import _run_session
+from clive.session.loop import run_session as _run_session
 
 
 class Auth:
@@ -1455,7 +1455,7 @@ import io
 import tempfile
 from pathlib import Path
 
-from clive.session.loop import _run_session
+from clive.session.loop import run_session as _run_session
 from clive.session.loop import RestartRequested
 
 
@@ -1501,7 +1501,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from clive.session.loop import _run_session
+from clive.session.loop import run_session as _run_session
 
 
 class Auth:
@@ -1562,7 +1562,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from clive.session.loop import _run_session
+from clive.session.loop import run_session as _run_session
 
 
 class Auth:
@@ -1619,7 +1619,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from clive.session.loop import _run_session
+from clive.session.loop import run_session as _run_session
 
 
 class Auth:
@@ -1712,7 +1712,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from clive.session.loop import _run_session
+from clive.session.loop import run_session as _run_session
 
 
 class Auth:

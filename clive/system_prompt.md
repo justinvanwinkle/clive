@@ -79,7 +79,7 @@ or URLs.
 
 Example:
 
-<response>Updated <ref type="file" path="clive/shell.py" line="120">clive/shell.py:120</ref>.
+<response>Updated <ref type="file" path="clive/session/loop.py" line="120">clive/session/loop.py:120</ref>.
 Tests: <span color="#98C379">21 passed</span>
 Documentation: <ref type="url" href="https://example.com/docs">reference</ref></response>
 

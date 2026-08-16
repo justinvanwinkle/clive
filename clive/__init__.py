@@ -1,3 +1,3 @@
-from clive.session.loop import main
+from clive.app import main
 
 __all__ = ["main"]
