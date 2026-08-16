@@ -42,6 +42,8 @@ FS_DESCRIPTION = (
     "sections apply independently and report per-file statuses.\n"
     "- op 'undo' with of: reverts the file changes made by the earlier "
     "patch op named by that key.\n"
+    "- op 'diagnostics' with path: returns fresh language-server "
+    "diagnostics for a supported file.\n"
     "- op 'shell' with command: runs the command through zsh in the "
     "workspace and returns merged output and the exit status.\n"
     "These are the only operations. Operations execute sequentially; "
@@ -63,7 +65,13 @@ FS_INPUT_SCHEMA = {
                     },
                     "op": {
                         "type": "string",
-                        "enum": ["read", "patch", "undo", "shell"],
+                        "enum": [
+                            "read",
+                            "patch",
+                            "undo",
+                            "diagnostics",
+                            "shell",
+                        ],
                     },
                     "path": {"type": "string"},
                     "document": {"type": "string"},
@@ -133,8 +141,24 @@ class BuiltinToolServer:
         results = [self._execute(op, changes) for op in ops]
         if changes:
             event = {"changes": changes}
+            diagnostics = {}
             for subscriber in self._subscribers:
-                subscriber.notify_changes(event)
+                subscriber_diagnostics = subscriber.notify_changes(event)
+                if subscriber_diagnostics:
+                    diagnostics.update(subscriber_diagnostics)
+            if diagnostics:
+                for result in results:
+                    files = result.get("files", [])
+                    relevant = {
+                        path: items
+                        for path, items in diagnostics.items()
+                        if any(
+                            str(self._resolve(file["path"])) == path
+                            for file in files
+                        )
+                    }
+                    if relevant:
+                        result["diagnostics"] = relevant
         return _tool_text(
             json.dumps({"execution": "sequential", "results": results})
         )
@@ -157,6 +181,8 @@ class BuiltinToolServer:
             return self._patch(key, op, changes)
         if action == "undo":
             return self._undo(key, op, changes)
+        if action == "diagnostics":
+            return self._diagnostics(key, op)
         if action == "shell":
             return self._shell(key, op)
         return {
@@ -164,6 +190,26 @@ class BuiltinToolServer:
             "status": "error",
             "reason": f"unknown op {action!r}",
         }
+
+    def _diagnostics(self, key, op):
+        path_value = op.get("path")
+        if not isinstance(path_value, str) or not path_value:
+            return {
+                "key": key,
+                "status": "error",
+                "reason": "diagnostics needs a path",
+            }
+        path = self._resolve(path_value)
+        for subscriber in self._subscribers:
+            diagnostics = subscriber.diagnostics(path)
+            if diagnostics is not None:
+                return {
+                    "key": key,
+                    "status": "ok",
+                    "path": path_value,
+                    "diagnostics": diagnostics,
+                }
+        return {"key": key, "status": "unsupported", "path": path_value}
 
     def _read(self, key, op):
         path_value = op.get("path")

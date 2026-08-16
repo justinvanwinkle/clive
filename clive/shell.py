@@ -9,6 +9,7 @@ import threading
 import time
 import tomllib
 import webbrowser
+from contextlib import nullcontext
 from contextlib import redirect_stdout
 from contextlib import suppress
 from importlib.metadata import version
@@ -34,6 +35,7 @@ from clive.input import read_input
 from clive.input import restore_history
 from clive.input import TerminalRenderer
 from clive.meridian import MeridianEndpoint
+from clive.python_mode import PythonMode
 from clive.table import StreamingTable
 from clive.tools import BuiltinToolServer
 from clive.tools import ToolClient
@@ -74,6 +76,7 @@ class Config:
         display,
         tools,
         undo,
+        python,
         provider,
         codex,
         anthropic,
@@ -83,6 +86,7 @@ class Config:
         self.display = display
         self.tools = tools
         self.undo = undo
+        self.python = python
         self.provider = provider
         self.codex = codex
         self.anthropic = anthropic
@@ -242,11 +246,15 @@ def main():
         config, session_directory.name.removesuffix("_session")
     )
     tool_client = None
+    python_mode = None
     if config.tools["enabled"] and config.provider == "codex":
         undo_manager = UndoManager(
             session_directory / "undo", max_bytes=config.undo["max_bytes"]
         )
-        tool_client = ToolClient(BuiltinToolServer(Path.cwd(), undo_manager))
+        tool_server = BuiltinToolServer(Path.cwd(), undo_manager)
+        python_mode = PythonMode(Path.cwd(), config.python["command"])
+        tool_server.subscribe(python_mode)
+        tool_client = ToolClient(tool_server)
     color = (
         config.display["color"]
         and os.environ.get("NO_COLOR") is None
@@ -255,6 +263,7 @@ def main():
     try:
         with (
             model_client,
+            python_mode if python_mode is not None else nullcontext(),
             (session_directory / "shell.log").open(
                 "a", encoding="utf-8"
             ) as shell_log,
@@ -817,6 +826,7 @@ def load_config(config_path, *, workspace=None):
             document["display"],
             document["tools"],
             document["undo"],
+            document["python"],
             provider,
             document["codex"],
             document["anthropic"],
@@ -833,6 +843,7 @@ def load_config(config_path, *, workspace=None):
         document["display"],
         document["tools"],
         document["undo"],
+        document["python"],
         provider,
         document["codex"],
         document["anthropic"],

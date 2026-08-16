@@ -12,6 +12,9 @@ max_rounds = 20
 [undo]
 max_bytes = 10485760
 
+[python]
+command = ["ty", "server"]
+
 [codex]
 endpoint = "https://chatgpt.com/backend-api/codex/responses"
 model = "gpt-5.6-sol"

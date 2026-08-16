@@ -31,6 +31,19 @@ Mode routing and concrete language plugins are `PLANNED`.
   writes a new destination before removing the source.
 - Malformed tool argument envelopes return tool errors instead of terminating
   the session.
+- The file tool accepts an explicit diagnostics operation. Python diagnostics
+  are served by the built-in Python mode; unsupported file types are reported.
+
+## Python Mode
+
+- The built-in Python mode starts the configured `ty server` command lazily and
+  communicates with it using LSP over standard input and output.
+- Changes to `.py` and `.pyi` files produce `didOpen`, versioned full-document
+  `didChange`, and `didClose` notifications as appropriate.
+- After a Python patch or undo, Clive requests fresh pull diagnostics and
+  includes normalized diagnostics in the structured tool result sent to the
+  model. Diagnostics can also be requested explicitly for a Python file.
+- Clive shuts down the language server when the session closes.
 
 ## Mode MCP Servers (`PLANNED`)
 
