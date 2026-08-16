@@ -377,10 +377,18 @@ class BuiltinToolServer:
         except PatchError as error:
             return {"key": key, "status": "malformed", "reason": str(error)}
         records = []
-        files = [
-            self._apply_section(section, records, changes)
-            for section in sections
-        ]
+        files = []
+        for section in sections:
+            try:
+                result = self._apply_section(section, records, changes)
+            except OSError as error:
+                result = {
+                    "path": section["path"],
+                    "action": section["action"],
+                    "status": "failed",
+                    "reason": f"{type(error).__name__}: {error}",
+                }
+            files.append(result)
         undoable = bool(records) and self._undo_manager.remember(key, records)
         applied = sum(1 for file in files if file["status"] == "applied")
         if applied == len(files):

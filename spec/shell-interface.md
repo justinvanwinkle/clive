@@ -26,6 +26,13 @@ panels.
   with the Clive version, current provider and model, authentication status,
   and session directory. The title and values use color when color output is
   active; labels stay visually secondary.
+- Startup writes a `<clive>` fragment to `prefix.log` listing every startup
+  source file that was read: packaged defaults, the user configuration when
+  present, the selected system prompt, and the selected repository instruction
+  file when present. System-prompt and repository-instruction entries are
+  labeled `included in model instructions`. The fragment displays after the
+  identity block unless startup output is quiet and is not added to provider
+  conversation history.
 - `-vv` records response-usage metadata as JSON message items containing XML in
   `meta.jsonl` inside the session directory. Metadata is never written to
   terminal output, `conversation.jsonl`, or `prefix.log`.

@@ -83,6 +83,7 @@ class Config:
         provider,
         codex,
         anthropic,
+        startup_files,
     ):
         self.session_root = session_root
         self.system_prompt = system_prompt
@@ -93,6 +94,7 @@ class Config:
         self.provider = provider
         self.codex = codex
         self.anthropic = anthropic
+        self.startup_files = tuple(startup_files)
 
 
 class _XmlTerminalFilter:
@@ -392,6 +394,7 @@ def main():
                 tool_client=tool_client,
                 max_tool_rounds=config.tools["max_rounds"],
                 initial_conversation=conversation,
+                startup_files=config.startup_files,
             )
     except RestartRequested:
         _restart_process(session_directory, config.provider)
@@ -413,6 +416,7 @@ def _run_session(
     tool_client=None,
     max_tool_rounds=20,
     initial_conversation=(),
+    startup_files=(),
 ):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         return _run_session_loop(
@@ -430,6 +434,7 @@ def _run_session(
             tool_client=tool_client,
             max_tool_rounds=max_tool_rounds,
             initial_conversation=initial_conversation,
+            startup_files=startup_files,
         )
     return _run_interactive_session(
         shell_log,
@@ -446,6 +451,7 @@ def _run_session(
         tool_client=tool_client,
         max_tool_rounds=max_tool_rounds,
         initial_conversation=initial_conversation,
+        startup_files=startup_files,
     )
 
 
@@ -465,6 +471,7 @@ def _run_interactive_session(
     tool_client,
     max_tool_rounds,
     initial_conversation,
+    startup_files,
 ):
     renderer = TerminalRenderer()
     input_lines = queue.Queue()
@@ -501,6 +508,7 @@ def _run_interactive_session(
                 tool_client=tool_client,
                 max_tool_rounds=max_tool_rounds,
                 initial_conversation=initial_conversation,
+                startup_files=startup_files,
                 read_line=queued_input,
                 record_history=False,
             )
@@ -571,12 +579,18 @@ def _run_session_loop(
     read_line=None,
     record_history=True,
     initial_conversation=(),
+    startup_files=(),
 ):
     conversation = list(initial_conversation)
     if not quiet:
         _print_header(
             model_client.auth, session_directory, provider, model, color
         )
+    startup_message = _startup_files_message(startup_files)
+    if startup_message is not None:
+        _append_prefix_fragment(prefix_log, startup_message)
+        if not quiet:
+            _display_xml(startup_message, color)
     while True:
         try:
             if read_line is None:
@@ -952,7 +966,9 @@ def _truecolor(value):
 
 def load_config(config_path, *, workspace=None):
     package_files = files("clive")
-    with package_files.joinpath("default.toml").open("rb") as default_file:
+    packaged_config_path = package_files.joinpath("default.toml")
+    startup_files = [{"path": str(packaged_config_path), "instructions": False}]
+    with packaged_config_path.open("rb") as default_file:
         document = tomllib.load(default_file)
 
     if config_path is None:
@@ -963,15 +979,17 @@ def load_config(config_path, *, workspace=None):
     resolved_config_path = None
     if config_path is not None:
         resolved_config_path = config_path.expanduser().resolve()
+        startup_files.append({
+            "path": str(resolved_config_path),
+            "instructions": False,
+        })
         with resolved_config_path.open("rb") as config_file:
             overrides = tomllib.load(config_file)
         document = _merge_config(document, overrides)
 
     system_prompt_file = document["system_prompt_file"]
     if config_path is None or "system_prompt_file" not in overrides:
-        system_prompt = package_files.joinpath(system_prompt_file).read_text(
-            encoding="utf-8"
-        )
+        system_prompt_path = package_files.joinpath(system_prompt_file)
     else:
         system_prompt_path = Path(system_prompt_file).expanduser()
         if not system_prompt_path.is_absolute():
@@ -981,11 +999,23 @@ def load_config(config_path, *, workspace=None):
             system_prompt_path = (
                 resolved_config_path.parent / system_prompt_path
             )
-        system_prompt = system_prompt_path.read_text(encoding="utf-8")
+        system_prompt_path = system_prompt_path.resolve()
+    system_prompt = system_prompt_path.read_text(encoding="utf-8")
+    startup_files.append({
+        "path": str(system_prompt_path),
+        "instructions": True,
+    })
 
     if workspace is None:
         workspace = Path.cwd()
-    system_prompt = _add_repository_instructions(system_prompt, workspace)
+    system_prompt, instruction_path = _add_repository_instructions(
+        system_prompt, workspace
+    )
+    if instruction_path is not None:
+        startup_files.append({
+            "path": str(instruction_path),
+            "instructions": True,
+        })
 
     provider = document["provider"]
     if provider not in {"anthropic", "codex"}:
@@ -1004,6 +1034,7 @@ def load_config(config_path, *, workspace=None):
             provider,
             document["codex"],
             document["anthropic"],
+            startup_files,
         )
     session_root = Path(session_root_value).expanduser()
     if not session_root.is_absolute():
@@ -1021,24 +1052,26 @@ def load_config(config_path, *, workspace=None):
         provider,
         document["codex"],
         document["anthropic"],
+        startup_files,
     )
 
 
 def _add_repository_instructions(system_prompt, workspace):
-    workspace = Path(workspace)
+    workspace = Path(workspace).resolve()
     for filename in ("AGENTS.md", "CLAUDE.md"):
         instruction_path = workspace / filename
         if not instruction_path.is_file():
             continue
         instructions = instruction_path.read_text(encoding="utf-8")
         separator = "\n" if system_prompt.endswith("\n") else "\n\n"
-        return (
+        combined = (
             f"{system_prompt}{separator}# Repository Instructions\n\n"
             f"The following instructions were loaded from `{filename}` in "
             "the workspace root. Follow them when working in this "
             f"repository.\n\n{instructions}"
         )
-    return system_prompt
+        return combined, instruction_path
+    return system_prompt, None
 
 
 def _create_model_client(config, session_id):
@@ -1170,6 +1203,19 @@ def _command_output_message(output_path):
         f'<ref type="file" path={quoteattr(path)}>{escape(path)}</ref>'
         "</clive>"
     )
+
+
+def _startup_files_message(startup_files):
+    if not startup_files:
+        return None
+    lines = ["Startup files read:"]
+    for item in startup_files:
+        suffix = (
+            " (included in model instructions)" if item["instructions"] else ""
+        )
+        lines.append(f"{item['path']}{suffix}")
+    text = _legal_xml_text("\n".join(lines))
+    return f"<clive>{escape(text)}</clive>"
 
 
 def _default_session_root():

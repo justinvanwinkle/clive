@@ -523,7 +523,7 @@ def test_python_patch_applies_when_language_server_cannot_start(tmp_path):
     assert "clive-no-such-binary" in result[0]["diagnostics_error"]
 
 
-def test_unexpected_os_error_fails_one_op_and_batch_continues(workspace):
+def test_unexpected_os_error_fails_section_and_batch_continues(workspace):
     tmp_path, _, client = workspace
     (tmp_path / "blocker").write_text("i am a file\n")
     (tmp_path / "readable.txt").write_text("still served\n")
@@ -535,10 +535,39 @@ def test_unexpected_os_error_fails_one_op_and_batch_continues(workspace):
         {"key": "r1", "op": "read", "path": "readable.txt"},
     )
 
-    assert results[0]["status"] == "error"
-    assert "Error" in results[0]["reason"]
+    assert results[0]["status"] == "failed"
+    assert "Error" in results[0]["files"][0]["reason"]
     assert results[1]["status"] == "ok"
     assert results[1]["content"] == "still served\n"
+
+
+def test_patch_journals_successful_sections_after_os_error(workspace):
+    tmp_path, _, client = workspace
+    (tmp_path / "blocker").write_text("i am a file\n")
+    document = patch_document(
+        "*** Add File: before.py",
+        "+before = True",
+        "*** Add File: blocker/child.py",
+        "+never = True",
+        "*** Add File: after.py",
+        "+after = True",
+    )
+
+    result = run_ops(
+        client, {"key": "p1", "op": "patch", "document": document}
+    )[0]
+    undo = run_ops(client, {"key": "u1", "op": "undo", "of": "p1"})[0]
+
+    assert result["status"] == "partial"
+    assert [file["status"] for file in result["files"]] == [
+        "applied",
+        "failed",
+        "applied",
+    ]
+    assert result["undoable"] is True
+    assert undo["status"] == "reverted"
+    assert not (tmp_path / "before.py").exists()
+    assert not (tmp_path / "after.py").exists()
 
 
 def test_python_patch_survives_a_language_server_crash(tmp_path):

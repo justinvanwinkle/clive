@@ -777,6 +777,16 @@ def test_user_config_loads_relative_system_prompt(tmp_path):
     config = load_config(config_path, workspace=tmp_path)
 
     assert config.system_prompt == "Custom prompt.\n"
+    assert [Path(item["path"]).name for item in config.startup_files] == [
+        "default.toml",
+        "clive.toml",
+        "custom-prompt.md",
+    ]
+    assert [item["instructions"] for item in config.startup_files] == [
+        False,
+        False,
+        True,
+    ]
 
 
 def test_config_appends_agents_instructions(tmp_path):
@@ -792,6 +802,10 @@ def test_config_appends_agents_instructions(tmp_path):
         "Use the smallest change.\n"
     )
     assert "This must not be loaded." not in config.system_prompt
+    assert config.startup_files[-1] == {
+        "path": str(tmp_path / "AGENTS.md"),
+        "instructions": True,
+    }
 
 
 def test_config_uses_claude_instructions_without_agents(tmp_path):
@@ -882,7 +896,8 @@ def test_main_uses_configured_session_root_for_shell_output(
         f"{output_files[0]}</ref></clive>"
     )
     prefix = (session_directory / "prefix.log").read_text()
-    assert prefix == f"{clive_message}\n"
+    assert prefix.startswith("<clive>Startup files read:\n")
+    assert prefix.endswith(f"{clive_message}\n")
     conversation = [
         json.loads(line)
         for line in (session_directory / "conversation.jsonl")
@@ -897,6 +912,33 @@ def test_main_uses_configured_session_root_for_shell_output(
     assert header[1] == "  model    codex / gpt-5.6-sol"
     assert header[2] in ("  auth     signed in", "  auth     signed out")
     assert header[3].startswith("  session  ")
+
+
+def test_main_logs_startup_files_and_marks_instructions(
+    tmp_path, monkeypatch, capsys
+):
+    config_path = tmp_path / "clive.toml"
+    prompt_path = tmp_path / "prompt.md"
+    instructions_path = tmp_path / "AGENTS.md"
+    config_path.write_text(
+        'session_root = "sessions"\nsystem_prompt_file = "prompt.md"\n'
+    )
+    prompt_path.write_text("System prompt.\n")
+    instructions_path.write_text("Repository instructions.\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["clive", "--config", str(config_path)])
+    monkeypatch.setattr(sys, "stdin", io.StringIO("exit\n"))
+
+    main()
+
+    terminal_output = capsys.readouterr().out
+    session_directory = next((tmp_path / "sessions").iterdir())
+    prefix = (session_directory / "prefix.log").read_text()
+    assert "Startup files read:" in terminal_output
+    assert "Startup files read:" in prefix
+    assert str(config_path) in prefix
+    assert f"{prompt_path} (included in model instructions)" in prefix
+    assert f"{instructions_path} (included in model instructions)" in prefix
 
 
 def test_startup_header_reports_signed_out_authentication(tmp_path, capsys):
