@@ -342,6 +342,18 @@ def test_command_output_is_shown_and_written_to_session_log(tmp_path, capsys):
     assert output_path == output_files[0]
 
 
+def test_command_output_uses_zsh(tmp_path, capsys):
+    log_path = tmp_path / "shell.log"
+    with log_path.open("w") as shell_log:
+        exit_code, output_path = run_shell_command(
+            "print -r -- $ZSH_VERSION", shell_log, tmp_path
+        )
+
+    assert exit_code == 0
+    assert capsys.readouterr().out.strip()
+    assert output_path.read_text().strip()
+
+
 def test_main_uses_configured_session_root_for_shell_output(
     tmp_path, monkeypatch, capsys
 ):

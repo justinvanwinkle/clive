@@ -769,11 +769,9 @@ def create_session_directory(session_root):
 
 
 def run_shell_command(command, shell_log, session_directory):
-    # A `!` command explicitly requests system-shell parsing.
     with _open_output_log(session_directory) as output_log:
-        with subprocess.Popen(  # noqa: S602
-            command,
-            shell=True,
+        with subprocess.Popen(
+            ["zsh", "-c", command],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,

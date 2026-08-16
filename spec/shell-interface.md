@@ -67,7 +67,7 @@ panels.
   projection with a newline after every complete interaction fragment.
 - Each session directory contains bounded undo data under `undo/`. The global
   byte budget defaults to 10 MiB and is configured by `[undo].max_bytes`.
-- `!COMMAND` runs `COMMAND` through the system shell. Its standard output and
+- `!COMMAND` runs `COMMAND` through `zsh`. Its standard output and
   standard error are merged in emitted order, displayed in the terminal, and
   appended to `shell.log` in the session directory.
 - Each `!COMMAND` also receives a random output ID and writes the same merged
@@ -79,8 +79,9 @@ panels.
   active editor and queued input rows while output streams above them.
 - Interactive input uses curses terminal capabilities in an inline text-entry
   area. It does not enter the alternate screen or draw a separate window.
-- A fresh empty input occupies a normal unformatted terminal line. Typing the
-  first character paints that line with the editor background.
+- The active prompt row has the editor background before the user types. A
+  committed empty input becomes a normal unformatted blank line; the new active
+  prompt below it has the editor background.
 - The editor reapplies its background to each displayed row, including rows
   exposed when multiline input scrolls the normal terminal.
 - Shift-Return inserts a newline in the editor. Pasted newlines remain editable
@@ -88,8 +89,9 @@ panels.
 - Ctrl-J inserts a newline on every supported terminal. Option-Return also
   inserts a newline when the terminal encodes it as Escape followed by Return.
 - Plain Return commits the complete editor buffer, leaves its text in place,
-  and immediately advances to a normal unformatted terminal line. Repeated
-  Return presses therefore advance repeated blank terminal lines.
+  and immediately advances to a new grey prompt row. Repeated Return presses
+  therefore commit repeated unformatted blank lines while keeping the newest
+  prompt grey.
 - Enhanced keyboard reporting, bracketed-paste mode, and raw input mode remain
   active for the interactive session so consecutive key presses cannot be lost
   between prompts.
@@ -98,11 +100,13 @@ panels.
 - Prompt editing remains active while a model response streams. The terminal
   renderer removes the active entry area, writes each output batch, and redraws
   the newest editor state below it.
+- Each renderer update uses terminal synchronized-output mode, so erasing and
+  repainting the editor is displayed as one frame without intermediate flicker.
 - One renderer thread exclusively owns terminal capability calls, cursor state,
   and interactive terminal writes. Input decoding and model processing never
   write to the terminal directly.
-- Return queues a complete input while a response is active and advances to an
-  unformatted line immediately. Queued input rows remain movable until the
+- Return queues a complete input while a response is active and advances to a
+  new grey prompt immediately. Queued input rows remain movable until the
   active response completes, allowing later response text to continue above
   them without splitting the response. They enter the transcript in submission
   order.

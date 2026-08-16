@@ -15,6 +15,7 @@ the changed paths before results are returned.
 
 import difflib
 import json
+import subprocess
 from importlib.metadata import version
 from pathlib import Path
 
@@ -41,6 +42,8 @@ FS_DESCRIPTION = (
     "sections apply independently and report per-file statuses.\n"
     "- op 'undo' with of: reverts the file changes made by the earlier "
     "patch op named by that key.\n"
+    "- op 'shell' with command: runs the command through zsh in the "
+    "workspace and returns merged output and the exit status.\n"
     "Prefer one batched call over many small calls."
 )
 
@@ -56,10 +59,14 @@ FS_INPUT_SCHEMA = {
                         "type": "string",
                         "description": "unique short op identifier",
                     },
-                    "op": {"type": "string", "enum": ["read", "patch", "undo"]},
+                    "op": {
+                        "type": "string",
+                        "enum": ["read", "patch", "undo", "shell"],
+                    },
                     "path": {"type": "string"},
                     "document": {"type": "string"},
                     "of": {"type": "string"},
+                    "command": {"type": "string"},
                 },
                 "required": ["key", "op"],
             },
@@ -146,6 +153,8 @@ class BuiltinToolServer:
             return self._patch(key, op, changes)
         if action == "undo":
             return self._undo(key, op, changes)
+        if action == "shell":
+            return self._shell(key, op)
         return {
             "key": key,
             "status": "error",
@@ -203,6 +212,30 @@ class BuiltinToolServer:
             "status": "changed",
             "path": path_value,
             "diff": "".join(diff),
+        }
+
+    def _shell(self, key, op):
+        command = op.get("command")
+        if not isinstance(command, str):
+            return {
+                "key": key,
+                "status": "error",
+                "reason": "shell needs a string command",
+            }
+        completed = subprocess.run(
+            ["zsh", "-c", command],
+            cwd=self._root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            check=False,
+        )
+        status = "ok" if completed.returncode == 0 else "failed"
+        return {
+            "key": key,
+            "status": status,
+            "exit_code": completed.returncode,
+            "output": completed.stdout,
         }
 
     def _patch(self, key, op, changes):

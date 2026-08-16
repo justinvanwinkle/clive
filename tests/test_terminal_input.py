@@ -18,6 +18,8 @@ ENTRY_BACKGROUND = b"\x1b[48;2;24;24;24m"
 ERASE_TO_LINE_END = b"\x1b[K"
 ENTRY_BACKGROUND_COLOR = "181818"
 EDITING_STARTED = b"\x1b[?2004h"
+SYNCHRONIZED_OUTPUT_START = b"\x1b[?2026h"
+SYNCHRONIZED_OUTPUT_END = b"\x1b[?2026l"
 
 
 class PtyProcess:
@@ -172,6 +174,12 @@ def _read_event(descriptor, expected):
     if not readable:
         raise TimeoutError(expected)
     assert os.read(descriptor, len(expected)) == expected
+
+
+def _screen_from_output(output, *, rows, columns):
+    screen = pyte.Screen(columns, rows)
+    pyte.Stream(screen).feed(output.decode(errors="replace"))
+    return screen
 
 
 @pytest.mark.parametrize(
@@ -339,7 +347,54 @@ def test_active_text_and_unused_row_cells_have_entry_background():
         terminal.close()
 
 
-def test_plain_return_leaves_editor_for_unformatted_terminal_line():
+def test_fresh_empty_prompt_has_entry_background_before_typing():
+    terminal = PtyProcess(_command_session_program(), rows=4, columns=30)
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.read_until(ENTRY_BACKGROUND)
+        terminal.settle()
+
+        assert terminal.visible_lines() == ["", "", "", ""]
+        assert terminal.backgrounds(0, 0, 30) == [ENTRY_BACKGROUND_COLOR] * 30
+        assert (terminal.screen.cursor.x, terminal.screen.cursor.y) == (0, 0)
+    finally:
+        terminal.close()
+
+
+def test_each_keypress_redraw_is_one_synchronized_visible_frame():
+    program = (
+        "from clive.input import read_input\n"
+        'read_input("\\x01\\x1b[48;2;24;24;24m\\x02")\n'
+    )
+    terminal = PtyProcess(program, rows=4, columns=20)
+    try:
+        terminal.read_until(ENTRY_BACKGROUND)
+        terminal.write(b"a")
+        terminal.read_until(b"a\x1b[0m")
+        terminal.settle()
+        output_before_key = len(terminal.output)
+        screen_before_key = terminal.snapshot()
+
+        terminal.write(b"b")
+        terminal.read_until(b"ab\x1b[0m")
+        terminal.settle()
+        transition = bytes(terminal.output[output_before_key:])
+
+        assert transition.startswith(SYNCHRONIZED_OUTPUT_START)
+        assert transition.endswith(SYNCHRONIZED_OUTPUT_END)
+        assert screen_before_key[0][0][0][0] == "a"
+        final_screen = _screen_from_output(
+            bytes(terminal.output), rows=4, columns=20
+        )
+        assert final_screen.display[0].rstrip() == "ab"
+        assert [final_screen.buffer[0][column].bg for column in range(20)] == [
+            ENTRY_BACKGROUND_COLOR
+        ] * 20
+    finally:
+        terminal.close()
+
+
+def test_plain_return_starts_grey_prompt_on_next_terminal_line():
     release_read, release_write = os.pipe()
     started_read, started_write = os.pipe()
     terminal = PtyProcess(
@@ -367,7 +422,7 @@ def test_plain_return_leaves_editor_for_unformatted_terminal_line():
 
         assert terminal.visible_lines()[:2] == ["hello", ""]
         assert terminal.backgrounds(0, 0, 5) == [ENTRY_BACKGROUND_COLOR] * 5
-        assert terminal.backgrounds(1, 0, 30) == ["default"] * 30
+        assert terminal.backgrounds(1, 0, 30) == [ENTRY_BACKGROUND_COLOR] * 30
         assert (terminal.screen.cursor.x, terminal.screen.cursor.y) == (0, 1)
     finally:
         with suppress(OSError):
@@ -388,8 +443,9 @@ def test_repeated_empty_return_scrolls_unformatted_terminal_lines():
         terminal.settle()
 
         assert terminal.visible_lines() == ["", "", "", ""]
-        for row in range(4):
+        for row in range(3):
             assert terminal.backgrounds(row, 0, 30) == ["default"] * 30
+        assert terminal.backgrounds(3, 0, 30) == [ENTRY_BACKGROUND_COLOR] * 30
         assert (terminal.screen.cursor.x, terminal.screen.cursor.y) == (0, 3)
     finally:
         terminal.close()
@@ -620,7 +676,7 @@ def test_control_c_clears_draft_while_response_continues():
         terminal.settle()
 
         assert "discard" not in terminal.visible_lines()
-        assert terminal.backgrounds(2, 0, 30) == ["default"] * 30
+        assert terminal.backgrounds(2, 0, 30) == [ENTRY_BACKGROUND_COLOR] * 30
 
         os.write(write_descriptor, b"1111111")
         terminal.read_until(b"J")
@@ -791,7 +847,7 @@ def test_complete_two_turn_interaction_matches_every_rendered_frame():
     os.close(events_write)
     try:
         terminal.read_until(EDITING_STARTED)
-        _assert_frame(terminal, [], dark_rows=set(), cursor=(0, 0))
+        _assert_frame(terminal, [], dark_rows={0}, cursor=(0, 0))
 
         terminal.write(b"h")
         terminal.read_until(b"h\x1b[0m")
@@ -814,13 +870,16 @@ def test_complete_two_turn_interaction_matches_every_rendered_frame():
         terminal.write(b"\r")
         _read_event(events_read, b"S1")
         _assert_frame(
-            terminal, ["hi", "there", ""], dark_rows={0, 1}, cursor=(0, 2)
+            terminal, ["hi", "there", ""], dark_rows={0, 1, 2}, cursor=(0, 2)
         )
 
         os.write(release_write, b"1")
         terminal.read_until_screen(lambda: terminal.visible_lines()[2] == "A")
         _assert_frame(
-            terminal, ["hi", "there", "A"], dark_rows={0, 1}, cursor=(1, 2)
+            terminal,
+            ["hi", "there", "A", ""],
+            dark_rows={0, 1, 3},
+            cursor=(0, 3),
         )
 
         terminal.write(b"next")
@@ -846,7 +905,7 @@ def test_complete_two_turn_interaction_matches_every_rendered_frame():
         _assert_frame(
             terminal,
             ["hi", "there", "AB", "next", ""],
-            dark_rows={0, 1, 3},
+            dark_rows={0, 1, 3, 4},
             cursor=(0, 4),
         )
 
@@ -856,7 +915,7 @@ def test_complete_two_turn_interaction_matches_every_rendered_frame():
         _assert_frame(
             terminal,
             ["hi", "there", "ABC", "next", ""],
-            dark_rows={0, 1, 3},
+            dark_rows={0, 1, 3, 4},
             cursor=(0, 4),
         )
 
@@ -864,9 +923,9 @@ def test_complete_two_turn_interaction_matches_every_rendered_frame():
         terminal.read_until_screen(lambda: terminal.visible_lines()[4] == "D")
         _assert_frame(
             terminal,
-            ["hi", "there", "ABC", "next", "D"],
-            dark_rows={0, 1, 3},
-            cursor=(1, 4),
+            ["hi", "there", "ABC", "next", "D", ""],
+            dark_rows={0, 1, 3, 5},
+            cursor=(0, 5),
         )
 
         terminal.write(b"draft")
@@ -884,9 +943,9 @@ def test_complete_two_turn_interaction_matches_every_rendered_frame():
         )
         _assert_frame(
             terminal,
-            ["hi", "there", "ABC", "next", "D"],
-            dark_rows={0, 1, 3},
-            cursor=(1, 4),
+            ["hi", "there", "ABC", "next", "D", ""],
+            dark_rows={0, 1, 3, 5},
+            cursor=(0, 5),
         )
 
         os.write(release_write, b"1")
@@ -894,7 +953,7 @@ def test_complete_two_turn_interaction_matches_every_rendered_frame():
         _assert_frame(
             terminal,
             ["hi", "there", "ABC", "next", "DE", ""],
-            dark_rows={0, 1, 3},
+            dark_rows={0, 1, 3, 5},
             cursor=(0, 5),
         )
     finally:
@@ -919,36 +978,42 @@ def test_two_turn_interaction_matches_frames_at_terminal_bottom_edge():
         terminal.read_until(EDITING_STARTED)
         terminal.write(b"one\r")
         _read_event(events_read, b"S1")
-        _assert_frame(terminal, ["one", ""], dark_rows={0}, cursor=(0, 1))
+        _assert_frame(terminal, ["one", ""], dark_rows={0, 1}, cursor=(0, 1))
 
         os.write(release_write, b"1")
         terminal.read_until_screen(lambda: terminal.visible_lines()[1] == "A")
         terminal.write(b"two\r")
         terminal.read_until_screen(lambda: terminal.screen.cursor.y == 3)
         _assert_frame(
-            terminal, ["one", "A", "two", ""], dark_rows={0, 2}, cursor=(0, 3)
+            terminal,
+            ["one", "A", "two", ""],
+            dark_rows={0, 2, 3},
+            cursor=(0, 3),
         )
 
         os.write(release_write, b"1")
         terminal.read_until_screen(lambda: terminal.visible_lines()[1] == "AB")
         _assert_frame(
-            terminal, ["one", "AB", "two", ""], dark_rows={0, 2}, cursor=(0, 3)
+            terminal,
+            ["one", "AB", "two", ""],
+            dark_rows={0, 2, 3},
+            cursor=(0, 3),
         )
 
         os.write(release_write, b"1")
         _read_event(events_read, b"S2")
         terminal.read_until_screen(lambda: terminal.visible_lines()[1] == "ABC")
         _assert_frame(
-            terminal, ["one", "ABC", "two", ""], dark_rows={0, 2}, cursor=(0, 3)
+            terminal,
+            ["one", "ABC", "two", ""],
+            dark_rows={0, 2, 3},
+            cursor=(0, 3),
         )
 
         os.write(release_write, b"1")
         terminal.read_until_screen(lambda: "D" in terminal.visible_lines())
         _assert_frame(
-            terminal,
-            ["one", "ABC", "two", "D"],
-            dark_rows={0, 2},
-            cursor=(1, 3),
+            terminal, ["ABC", "two", "D", ""], dark_rows={1, 3}, cursor=(0, 3)
         )
 
         terminal.write(b"x")

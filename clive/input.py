@@ -14,6 +14,8 @@ from contextlib import contextmanager
 _HISTORY = []
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _MAX_OUTPUT_BATCH_CHARS = 4096
+_SYNCHRONIZED_OUTPUT_START = "\x1b[?2026h"
+_SYNCHRONIZED_OUTPUT_END = "\x1b[?2026l"
 
 
 class InputStopped(Exception):
@@ -183,33 +185,33 @@ class TerminalRenderer:
     def _execute(self, command):
         name = command[0]
         completed = command[-1]
-        if name == "write":
-            self._write_output(command[1])
-        elif name == "start_editing":
-            self._start_editing(command[1])
-        elif name == "render":
-            self._snapshot = (command[1], command[2])
-            if command[1] or self._pending_submissions:
+        should_close = False
+        self._write(_SYNCHRONIZED_OUTPUT_START)
+        try:
+            if name == "write":
+                self._write_output(command[1])
+            elif name == "start_editing":
+                self._start_editing(command[1])
+            elif name == "render":
+                self._snapshot = (command[1], command[2])
                 self._draw_snapshot()
-            else:
-                self._erase_editor()
-        elif name == "submit":
-            self._submit(command[1])
-        elif name == "commit_submission":
-            self._commit_submission()
-        elif name == "cancel":
-            self._erase_editor()
-            self._stop_editing()
-        elif name == "close":
-            if self._is_editing:
+            elif name == "submit":
+                self._submit(command[1])
+            elif name == "commit_submission":
+                self._commit_submission()
+            elif name == "cancel":
                 self._erase_editor()
                 self._stop_editing()
-            if completed is not None:
-                completed.set()
-            return True
+            elif name == "close":
+                if self._is_editing:
+                    self._erase_editor()
+                    self._stop_editing()
+                should_close = True
+        finally:
+            self._write(_SYNCHRONIZED_OUTPUT_END)
         if completed is not None:
             completed.set()
-        return False
+        return should_close
 
     def _start_editing(self, prompt):
         self._prompt = prompt
@@ -271,8 +273,6 @@ class TerminalRenderer:
     def _draw_snapshot(self):
         if not self._is_editing:
             return
-        if not self._snapshot[0] and not self._pending_submissions:
-            return
         text, cursor = self._snapshot
         self._put_cap("civis", b"\x1b[?25l")
         try:
@@ -301,8 +301,7 @@ class TerminalRenderer:
                 if end_row > cursor_row:
                     self._move_up(end_row - cursor_row)
             else:
-                self._write("\x1b[0m")
-                self._put_cap("el", b"\x1b[K")
+                self._write_colored_text("", columns)
             self._write("\r")
             self._move_right(cursor_column)
             self._overlay_cursor_rows = rows_from_output + cursor_row

@@ -79,6 +79,50 @@ def test_read_reports_missing_and_binary_files(workspace):
     }
 
 
+def test_shell_uses_zsh_in_workspace_and_returns_exit_status(workspace):
+    tmp_path, _, client = workspace
+
+    result = run_ops(
+        client,
+        {
+            "key": "s1",
+            "op": "shell",
+            "command": "print -r -- $ZSH_VERSION; pwd; exit 7",
+        },
+    )[0]
+
+    output_lines = result["output"].splitlines()
+    assert result["status"] == "failed"
+    assert result["exit_code"] == 7
+    assert output_lines[0]
+    assert output_lines[1] == str(tmp_path)
+
+
+def test_shell_changes_are_visible_to_later_batch_operations(workspace):
+    _, _, client = workspace
+
+    results = run_ops(
+        client,
+        {
+            "key": "s1",
+            "op": "shell",
+            "command": "print -r -- generated > generated.txt",
+        },
+        {"key": "r1", "op": "read", "path": "generated.txt"},
+    )
+
+    assert results[0]["status"] == "ok"
+    assert results[1]["content"] == "generated\n"
+
+
+def test_shell_requires_string_command(workspace):
+    _, _, client = workspace
+
+    result = run_ops(client, {"key": "s1", "op": "shell", "command": None})[0]
+
+    assert result["status"] == "error"
+
+
 def test_patch_applies_add_update_and_delete_sections(workspace):
     tmp_path, _, client = workspace
     (tmp_path / "keep.py").write_text("a\nb\n")

@@ -22,7 +22,8 @@ Mode routing and concrete language plugins are `PLANNED`.
 ## Current Generic File Tool
 
 - The built-in generic file tool implements batched reads, V4A patches, and
-  undo while mode routing remains planned.
+  undo while mode routing remains planned. It also executes shell commands
+  through `zsh` in the workspace root.
 - Each operation has a unique key and receives an individual result.
 - Patch file sections apply independently, so one failed section does not
   discard successful sections.
