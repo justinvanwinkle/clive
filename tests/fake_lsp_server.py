@@ -8,6 +8,12 @@ selects the diagnostics behavior:
 - "pull": textDocument/diagnostic requests return one diagnostic item.
 - "push": diagnostic requests return null, and every didOpen triggers a
   textDocument/publishDiagnostics notification instead.
+- "crash": the process exits without replying to any diagnostic request.
+- "crash_once": the first diagnostic request ever made against the
+  journal crashes the process (a sentinel file records that it
+  happened); a relaunched server then behaves like "pull".
+- "wedge": diagnostic requests are read but never answered.
+- "wedge_shutdown": behaves like "pull" but never answers shutdown.
 
 After answering initialize, the server sends a workspace/configuration
 request so tests can verify the client answers server-to-client
@@ -16,6 +22,7 @@ requests.
 
 import json
 import sys
+from pathlib import Path
 
 DIAGNOSTIC = {
     "range": {
@@ -54,7 +61,7 @@ def reply(stdout, request_id, result):
     send(stdout, {"jsonrpc": "2.0", "id": request_id, "result": result})
 
 
-def handle(stdout, message, mode):
+def handle(stdout, message, mode, sentinel):
     method = message.get("method")
     if method == "initialize":
         reply(stdout, message["id"], {"capabilities": {}})
@@ -78,19 +85,27 @@ def handle(stdout, message, mode):
             },
         )
     elif method == "textDocument/diagnostic":
-        if mode == "pull":
+        if mode == "crash":
+            sys.exit(1)
+        if mode == "crash_once" and not sentinel.exists():
+            sentinel.touch()
+            sys.exit(1)
+        if mode == "wedge":
+            return
+        if mode == "push":
+            reply(stdout, message["id"], None)
+        else:
             reply(
                 stdout, message["id"], {"kind": "full", "items": [DIAGNOSTIC]}
             )
-        else:
-            reply(stdout, message["id"], None)
-    elif method == "shutdown":
+    elif method == "shutdown" and mode != "wedge_shutdown":
         reply(stdout, message["id"], None)
 
 
 def main():
     journal_path = sys.argv[1]
     mode = sys.argv[2]
+    sentinel = Path(f"{journal_path}.crashed")
     stdin = sys.stdin.buffer
     stdout = sys.stdout.buffer
     with open(journal_path, "a", encoding="utf-8") as journal:
@@ -102,7 +117,7 @@ def main():
             journal.flush()
             if message.get("method") == "exit":
                 return
-            handle(stdout, message, mode)
+            handle(stdout, message, mode, sentinel)
 
 
 if __name__ == "__main__":

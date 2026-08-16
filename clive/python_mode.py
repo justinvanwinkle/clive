@@ -1,12 +1,19 @@
 """Python file mode backed by ty's language server."""
 
 import json
+import queue
 import subprocess
+import threading
 from pathlib import Path
 from urllib.parse import unquote
 from urllib.parse import urlparse
 
 from clive.tools import ModeError
+
+DEFAULT_REQUEST_TIMEOUT_SECONDS = 60
+_SHUTDOWN_TIMEOUT_SECONDS = 5
+# Queued by the reader thread when the server's stdout closes.
+_SERVER_STOPPED = object()
 
 
 class LspError(ModeError):
@@ -14,10 +21,18 @@ class LspError(ModeError):
 
 
 class TyLanguageServer:
-    def __init__(self, root, command):
+    def __init__(
+        self,
+        root,
+        command,
+        *,
+        request_timeout_seconds=DEFAULT_REQUEST_TIMEOUT_SECONDS,
+    ):
         self._root = Path(root).resolve()
         self._command = command
+        self._request_timeout_seconds = request_timeout_seconds
         self._process = None
+        self._messages = None
         self._next_id = 0
         self._versions = {}
         self._push_diagnostics = {}
@@ -29,19 +44,18 @@ class TyLanguageServer:
         self.close()
 
     def close(self):
-        process = self._process
-        if process is None:
+        if self._process is None:
             return
+        shutdown_timeout = min(
+            _SHUTDOWN_TIMEOUT_SECONDS, self._request_timeout_seconds
+        )
         try:
-            self._request("shutdown", None)
+            self._request("shutdown", None, timeout=shutdown_timeout)
             self._notify("exit", None)
-        except BrokenPipeError, EOFError, LspError:
+        except LspError:
             pass
         finally:
-            if process.poll() is None:
-                process.terminate()
-            process.wait()
-            self._process = None
+            self._abandon_process()
 
     def synchronize(self, changes):
         diagnostics = {}
@@ -88,6 +102,14 @@ class TyLanguageServer:
         except OSError as error:
             message = f"cannot start ty language server: {error}"
             raise LspError(message) from error
+        self._messages = queue.Queue()
+        reader = threading.Thread(
+            target=_read_messages,
+            args=(self._process.stdout, self._messages),
+            name="ty-lsp-reader",
+            daemon=True,
+        )
+        reader.start()
         root_uri = self._root.as_uri()
         self._request(
             "initialize",
@@ -112,9 +134,9 @@ class TyLanguageServer:
         self._start()
         text = path.read_text(encoding="utf-8")
         uri = path.as_uri()
-        version = self._versions.get(path)
+        version = self._versions.get(uri)
         if version is None:
-            self._versions[path] = 0
+            self._versions[uri] = 0
             self._notify(
                 "textDocument/didOpen",
                 {
@@ -128,7 +150,7 @@ class TyLanguageServer:
             )
             return
         version += 1
-        self._versions[path] = version
+        self._versions[uri] = version
         self._notify(
             "textDocument/didChange",
             {
@@ -138,17 +160,18 @@ class TyLanguageServer:
         )
 
     def _close(self, path):
-        if path not in self._versions:
+        uri = path.as_uri()
+        if uri not in self._versions:
             return
-        self._notify(
-            "textDocument/didClose", {"textDocument": {"uri": path.as_uri()}}
-        )
-        del self._versions[path]
+        self._notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+        del self._versions[uri]
 
     def _notify(self, method, params):
         self._send({"jsonrpc": "2.0", "method": method, "params": params})
 
-    def _request(self, method, params):
+    def _request(self, method, params, timeout=None):
+        if timeout is None:
+            timeout = self._request_timeout_seconds
         self._next_id += 1
         request_id = self._next_id
         self._send({
@@ -158,7 +181,7 @@ class TyLanguageServer:
             "params": params,
         })
         while True:
-            message = self._receive()
+            message = self._receive(timeout)
             if message.get("id") == request_id:
                 if "error" in message:
                     raise LspError(str(message["error"]))
@@ -182,38 +205,77 @@ class TyLanguageServer:
                 "result": result,
             })
 
-    def _send(self, message):
+    def _send(self, payload):
         process = self._process
         if process is None or process.stdin is None:
             message = "ty language server is not running"
             raise LspError(message)
-        body = json.dumps(message, separators=(",", ":")).encode()
-        process.stdin.write(f"Content-Length: {len(body)}\r\n\r\n".encode())
-        process.stdin.write(body)
-        process.stdin.flush()
+        body = json.dumps(payload, separators=(",", ":")).encode()
+        header = f"Content-Length: {len(body)}\r\n\r\n".encode()
+        try:
+            process.stdin.write(header)
+            process.stdin.write(body)
+            process.stdin.flush()
+        except (OSError, ValueError) as error:
+            self._abandon_process()
+            message = f"cannot write to ty language server: {error}"
+            raise LspError(message) from error
 
-    def _receive(self):
-        process = self._process
-        if process is None or process.stdout is None:
+    def _receive(self, timeout):
+        messages = self._messages
+        if messages is None:
             message = "ty language server is not running"
             raise LspError(message)
-        headers = {}
-        while True:
-            line = process.stdout.readline()
-            if not line:
-                message = "ty language server stopped"
-                raise EOFError(message)
-            if line == b"\r\n":
-                break
-            name, _, value = line.decode("ascii").partition(":")
-            headers[name.lower()] = value.strip()
-        length = int(headers["content-length"])
-        return json.loads(process.stdout.read(length))
+        try:
+            received = messages.get(timeout=timeout)
+        except queue.Empty:
+            self._abandon_process()
+            message = (
+                f"ty language server did not respond within {timeout} seconds"
+            )
+            raise LspError(message) from None
+        if received is _SERVER_STOPPED:
+            self._abandon_process()
+            message = "ty language server stopped"
+            raise LspError(message)
+        return received
+
+    def _abandon_process(self):
+        """Reap the server process and forget all per-server state.
+
+        The document versions and pushed diagnostics describe the dead
+        server's view; clearing them makes the next use start a fresh
+        server and re-open files with didOpen.
+        """
+        process = self._process
+        if process is None:
+            return
+        self._process = None
+        self._messages = None
+        self._versions.clear()
+        self._push_diagnostics.clear()
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=_SHUTDOWN_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        else:
+            process.wait()
 
 
 class PythonMode:
-    def __init__(self, root, command):
-        self._server = TyLanguageServer(root, command)
+    def __init__(
+        self,
+        root,
+        command,
+        *,
+        request_timeout_seconds=DEFAULT_REQUEST_TIMEOUT_SECONDS,
+    ):
+        self._server = TyLanguageServer(
+            root, command, request_timeout_seconds=request_timeout_seconds
+        )
 
     def notify_changes(self, event):
         python_changes = [
@@ -240,6 +302,45 @@ class PythonMode:
 
     def close(self):
         self._server.close()
+
+
+def _read_messages(stdout, messages):
+    """Reader-thread loop: queue framed messages until the pipe closes."""
+    try:
+        while True:
+            message = _read_framed_message(stdout)
+            if message is None:
+                return
+            messages.put(message)
+    finally:
+        messages.put(_SERVER_STOPPED)
+
+
+def _read_framed_message(stdout):
+    """Read one Content-Length framed message, or None at end of stream.
+
+    A malformed frame also returns None: the protocol offers no way to
+    resynchronize mid-stream, so it is treated as the server stopping.
+    """
+    try:
+        length = None
+        while True:
+            line = stdout.readline()
+            if not line:
+                return None
+            if line == b"\r\n":
+                break
+            name, _, value = line.decode("ascii").partition(":")
+            if name.lower() == "content-length":
+                length = int(value.strip())
+        if length is None:
+            return None
+        body = stdout.read(length)
+        if len(body) < length:
+            return None
+        return json.loads(body)
+    except OSError, ValueError, UnicodeDecodeError:
+        return None
 
 
 def _is_python(path):

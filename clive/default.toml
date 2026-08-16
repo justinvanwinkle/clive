@@ -16,6 +16,7 @@ max_bytes = 10485760
 
 [python]
 command = ["ty", "server"]
+request_timeout_seconds = 60
 
 [codex]
 endpoint = "https://chatgpt.com/backend-api/codex/responses"

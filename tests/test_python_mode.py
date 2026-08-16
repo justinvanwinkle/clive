@@ -1,9 +1,11 @@
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
+from clive.python_mode import LspError
 from clive.python_mode import PythonMode
 
 FAKE_SERVER = Path(__file__).parent / "fake_lsp_server.py"
@@ -16,10 +18,10 @@ EXPECTED_RANGE = {
 
 @pytest.fixture
 def make_mode(tmp_path):
-    def make(mode):
+    def make(mode, **kwargs):
         journal_path = tmp_path / "journal.jsonl"
         command = [sys.executable, str(FAKE_SERVER), str(journal_path), mode]
-        return PythonMode(tmp_path, command), journal_path
+        return PythonMode(tmp_path, command, **kwargs), journal_path
 
     return make
 
@@ -183,6 +185,58 @@ def test_non_python_changes_never_start_the_server(make_mode, tmp_path):
 
     assert diagnostics == {}
     assert not journal_path.exists()
+
+
+def test_server_crash_mid_request_raises_lsp_error(make_mode, tmp_path):
+    file_path = tmp_path / "file.py"
+    file_path.write_text("x = 1\n")
+    mode, _ = make_mode("crash")
+
+    with mode:
+        with pytest.raises(LspError, match="stopped"):
+            mode.diagnostics(file_path)
+        assert mode._server._process is None
+
+
+def test_server_restarts_after_a_crash(make_mode, tmp_path):
+    file_path = tmp_path / "file.py"
+    file_path.write_text("x = 1\n")
+    mode, journal_path = make_mode("crash_once")
+
+    with mode:
+        with pytest.raises(LspError):
+            mode.diagnostics(file_path)
+        diagnostics = mode.diagnostics(file_path)
+
+    assert diagnostics == [expected_diagnostic(file_path.resolve())]
+    initializes = journal_methods(journal_path).count("initialize")
+    assert initializes == 2
+
+
+def test_unresponsive_server_times_out_and_is_killed(make_mode, tmp_path):
+    file_path = tmp_path / "file.py"
+    file_path.write_text("x = 1\n")
+    mode, _ = make_mode("wedge", request_timeout_seconds=0.5)
+
+    with mode:
+        with pytest.raises(LspError, match="respond"):
+            mode.diagnostics(file_path)
+        assert mode._server._process is None
+
+
+def test_close_returns_promptly_when_server_ignores_shutdown(
+    make_mode, tmp_path
+):
+    file_path = tmp_path / "file.py"
+    file_path.write_text("x = 1\n")
+    mode, _ = make_mode("wedge_shutdown", request_timeout_seconds=0.5)
+    assert mode.diagnostics(file_path)
+
+    started = time.monotonic()
+    mode.close()
+
+    assert time.monotonic() - started < 3
+    assert mode._server._process is None
 
 
 def test_close_performs_the_shutdown_handshake_and_is_idempotent(

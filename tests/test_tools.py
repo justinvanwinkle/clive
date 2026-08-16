@@ -1,4 +1,6 @@
 import json
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -6,6 +8,8 @@ from clive.python_mode import PythonMode
 from clive.tools import BuiltinToolServer
 from clive.tools import ToolClient
 from clive.undo import UndoManager
+
+FAKE_LSP_SERVER = Path(__file__).parent / "fake_lsp_server.py"
 
 
 @pytest.fixture
@@ -535,6 +539,27 @@ def test_unexpected_os_error_fails_one_op_and_batch_continues(workspace):
     assert "Error" in results[0]["reason"]
     assert results[1]["status"] == "ok"
     assert results[1]["content"] == "still served\n"
+
+
+def test_python_patch_survives_a_language_server_crash(tmp_path):
+    server = BuiltinToolServer(
+        tmp_path, UndoManager(tmp_path / "session" / "undo")
+    )
+    command = [
+        sys.executable,
+        str(FAKE_LSP_SERVER),
+        str(tmp_path / "journal.jsonl"),
+        "crash",
+    ]
+    server.subscribe(PythonMode(tmp_path, command))
+    client = ToolClient(server)
+    document = patch_document("*** Add File: made.py", "+x = 1")
+
+    result = run_ops(client, {"key": "p1", "op": "patch", "document": document})
+
+    assert result[0]["status"] == "applied"
+    assert (tmp_path / "made.py").read_text() == "x = 1\n"
+    assert "stopped" in result[0]["diagnostics_error"]
 
 
 def test_key_reuse_across_server_restart_is_reported_not_raised(tmp_path):

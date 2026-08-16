@@ -342,7 +342,11 @@ def main():
             shell_timeout_seconds=config.tools["shell_timeout_seconds"],
             max_shell_output_bytes=config.tools["max_shell_output_bytes"],
         )
-        python_mode = PythonMode(Path.cwd(), config.python["command"])
+        python_mode = PythonMode(
+            Path.cwd(),
+            config.python["command"],
+            request_timeout_seconds=config.python["request_timeout_seconds"],
+        )
         tool_server.subscribe(python_mode)
         tool_client = ToolClient(tool_server)
     color = (

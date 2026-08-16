@@ -64,7 +64,15 @@ Mode routing and concrete language plugins are `PLANNED`.
 - After a Python patch or undo, Clive requests fresh pull diagnostics and
   includes normalized diagnostics in the structured tool result sent to the
   model. Diagnostics can also be requested explicitly for a Python file.
-- Clive shuts down the language server when the session closes.
+- Language-server requests are bounded by `[python].request_timeout_seconds`
+  (default 60). A server that exceeds the bound is killed and the failure is
+  reported through the mode-failure degradation above.
+- A language server that crashes or stops responding does not end the
+  session: the failure surfaces as a degraded result, Clive discards the dead
+  server's document state, and the next Python operation starts a fresh
+  server that re-opens files with `didOpen`.
+- Clive shuts down the language server when the session closes. The shutdown
+  handshake is bounded to 5 seconds; a server that ignores it is terminated.
 
 ## Mode MCP Servers (`PLANNED`)
 
