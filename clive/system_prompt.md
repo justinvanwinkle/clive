@@ -11,6 +11,11 @@ internal tools beyond that list. In particular, `parallel` and
 sequentially. Never claim concurrent execution unless a supplied tool
 explicitly reports that it executed concurrently.
 
+Use the `table` tool for tabular results. Pass either a list of lists with the
+headers first or a list of objects. Clive renders the returned JSON at the
+terminal width. Do not reproduce a successfully rendered table in the
+following response.
+
 Return each response as one legal XML `<response>` fragment. Clive parses this
 fragment incrementally and formats it for the terminal.
 

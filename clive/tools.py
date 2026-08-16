@@ -77,6 +77,38 @@ FS_INPUT_SCHEMA = {
     "required": ["ops"],
 }
 
+TABLE_DESCRIPTION = (
+    "Render tabular data in the client. Pass data as either a list of lists "
+    "whose first list contains headers, or a list of objects whose keys are "
+    "headers. Cell values must be JSON scalars. The client wraps and aligns "
+    "the normalized table; do not reproduce the table in your response."
+)
+
+_CELL_SCHEMA = {"type": ["string", "number", "integer", "boolean", "null"]}
+TABLE_INPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "data": {
+            "oneOf": [
+                {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {"type": "array", "items": _CELL_SCHEMA},
+                },
+                {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": _CELL_SCHEMA,
+                    },
+                },
+            ]
+        }
+    },
+    "required": ["data"],
+}
+
 
 class BuiltinToolServer:
     def __init__(self, root, undo_manager: UndoManager):
@@ -105,7 +137,12 @@ class BuiltinToolServer:
                         "name": "fs",
                         "description": FS_DESCRIPTION,
                         "inputSchema": FS_INPUT_SCHEMA,
-                    }
+                    },
+                    {
+                        "name": "table",
+                        "description": TABLE_DESCRIPTION,
+                        "inputSchema": TABLE_INPUT_SCHEMA,
+                    },
                 ]
             }
         elif method == "tools/call":
@@ -119,6 +156,8 @@ class BuiltinToolServer:
 
     def _call_tool(self, params):
         name = params["name"]
+        if name == "table":
+            return self._call_table(params.get("arguments"))
         if name != "fs":
             return _tool_text(f"unknown tool {name!r}", is_error=True)
         arguments = params.get("arguments")
@@ -138,6 +177,13 @@ class BuiltinToolServer:
         return _tool_text(
             json.dumps({"execution": "sequential", "results": results})
         )
+
+    def _call_table(self, arguments):
+        try:
+            table = _normalize_table(arguments)
+        except ValueError as error:
+            return _argument_error(str(error))
+        return _tool_text(json.dumps({"table": table}))
 
     def _execute(self, op, changes):
         key = op.get("key")
@@ -459,3 +505,56 @@ def _tool_text(text, *, is_error=False):
 
 def _argument_error(message):
     return _tool_text(json.dumps({"error": message}), is_error=True)
+
+
+def _normalize_table(arguments):
+    if not isinstance(arguments, dict):
+        message = "table arguments must be an object"
+        raise ValueError(message)
+    data = arguments.get("data")
+    if not isinstance(data, list) or not data:
+        message = "table data must be a non-empty array"
+        raise ValueError(message)
+    if all(isinstance(row, list) for row in data):
+        return _normalize_table_rows(data)
+    if all(isinstance(row, dict) for row in data):
+        return _normalize_table_objects(data)
+    message = "table data must use one consistent row shape"
+    raise ValueError(message)
+
+
+def _normalize_table_rows(data):
+    columns = data[0]
+    if not columns or not all(
+        isinstance(column, str) and column for column in columns
+    ):
+        message = "the first table row must contain non-empty headers"
+        raise ValueError(message)
+    rows = data[1:]
+    if any(len(row) != len(columns) for row in rows):
+        message = "every table row must match the header count"
+        raise ValueError(message)
+    if any(not _is_table_cell(value) for row in rows for value in row):
+        message = "table cells must be JSON scalar values"
+        raise ValueError(message)
+    return {"columns": columns, "rows": rows}
+
+
+def _normalize_table_objects(data):
+    columns = []
+    for row in data:
+        for column in row:
+            if column not in columns:
+                columns.append(column)
+    if not columns:
+        message = "table objects must contain at least one field"
+        raise ValueError(message)
+    if any(not _is_table_cell(value) for row in data for value in row.values()):
+        message = "table cells must be JSON scalar values"
+        raise ValueError(message)
+    rows = [[row.get(column) for column in columns] for row in data]
+    return {"columns": columns, "rows": rows}
+
+
+def _is_table_cell(value):
+    return value is None or isinstance(value, str | int | float | bool)

@@ -37,6 +37,11 @@ panels.
   no color escapes.
 - Colored output uses 24-bit RGB escape sequences without 16-color or
   256-color fallbacks.
+- The built-in `table` tool accepts either a JSON list of lists whose first row
+  contains headers or a JSON list of objects whose keys become headers. Clive
+  renders the normalized data client-side as an ASCII table, wraps cells to the
+  terminal width, preserves explicit line breaks, and right-aligns numeric
+  columns.
 - Model response text is colored so it remains visually distinct from user
   input and shell output. Clive adds no label or typing animation.
 - Model responses and Clive runtime messages are legal XML fragments. In color
@@ -46,9 +51,11 @@ panels.
 - Interactive input has no prompt marker. Every row in the active text-entry
   area has a very dark grey (`#181818`) background.
 - Clive loads packaged defaults from `clive/default.toml`, then recursively
-  merges an optional user TOML file supplied through `--config PATH` over those
-  defaults. A user file can override any default key without repeating sibling
-  keys.
+  merges the user configuration at `$XDG_CONFIG_HOME/clive/clive.toml` over
+  those defaults. When `XDG_CONFIG_HOME` is unset, empty, or relative, Clive
+  uses `~/.config/clive/clive.toml`. A missing user file is allowed.
+- `--config PATH` loads `PATH` instead of the default user configuration. A user
+  file can override any default key without repeating sibling keys.
 - The configuration key `session_root` sets the directory under which Clive
   stores session output. A relative path is relative to the configuration file,
   a path beginning with `~/` is relative to the user's home directory, and an

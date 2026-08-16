@@ -32,6 +32,7 @@ from clive.input import raw_terminal_input
 from clive.input import read_input
 from clive.input import TerminalRenderer
 from clive.meridian import MeridianEndpoint
+from clive.table import render_table
 from clive.tools import BuiltinToolServer
 from clive.tools import ToolClient
 from clive.undo import UndoManager
@@ -551,12 +552,33 @@ def _request_response(model_client, tool_client, input_items):
 
 
 def _tool_call_message(name, output_text):
+    if name == "table":
+        rendered_table = _render_table_output(output_text)
+        if rendered_table is not None:
+            return f"<clive>{escape(rendered_table)}</clive>"
     summary = _summarize_tool_output(output_text)
     text = f"{name}: {summary}"
     details = _tool_output_details(output_text)
     if details:
         text = f"{text}\n{details}"
     return f"<clive>{escape(_legal_xml_text(text))}</clive>"
+
+
+def _render_table_output(output_text):
+    try:
+        table = json.loads(output_text)["table"]
+        columns = table["columns"]
+        rows = table["rows"]
+    except KeyError, TypeError, ValueError:
+        return None
+    try:
+        terminal_width = os.get_terminal_size().columns
+    except OSError:
+        terminal_width = 80
+    try:
+        return render_table(columns, rows, max_width=terminal_width)
+    except ValueError:
+        return None
 
 
 def _tool_output_details(output_text):
@@ -709,6 +731,11 @@ def load_config(config_path):
     package_files = files("clive")
     with package_files.joinpath("default.toml").open("rb") as default_file:
         document = tomllib.load(default_file)
+
+    if config_path is None:
+        default_config_path = _default_config_path()
+        if default_config_path.is_file():
+            config_path = default_config_path
 
     resolved_config_path = None
     if config_path is not None:
@@ -867,6 +894,13 @@ def _default_session_root():
     if xdg_runtime_directory is not None:
         return Path(xdg_runtime_directory)
     return Path(tempfile.gettempdir())
+
+
+def _default_config_path():
+    config_home = os.environ.get("XDG_CONFIG_HOME")
+    if config_home and Path(config_home).is_absolute():
+        return Path(config_home) / "clive" / "clive.toml"
+    return Path.home() / ".config" / "clive" / "clive.toml"
 
 
 def _print_header(auth, session_directory, provider, model, color):

@@ -4,6 +4,15 @@ Clive is a shell-like terminal interface for interacting with large language
 models. It targets Linux, macOS, and Windows Subsystem for Linux. Native Windows
 is not supported.
 
+## Configuration
+
+Clive loads user configuration from
+`$XDG_CONFIG_HOME/clive/clive.toml`. If `XDG_CONFIG_HOME` is unset, empty, or
+relative, the path is `~/.config/clive/clive.toml`. The file is optional and its
+values recursively override `clive/default.toml`.
+
+Pass `--config PATH` to load a different user configuration file instead.
+
 ## Specification Contract
 
 The `spec/` directory and the implementation must always describe the same

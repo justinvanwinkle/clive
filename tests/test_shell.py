@@ -271,6 +271,19 @@ def test_tool_call_message_labels_multiple_result_payloads():
     )
 
 
+def test_table_tool_output_renders_client_side():
+    output = json.dumps({
+        "table": {"columns": ["Name", "Count"], "rows": [["alpha", 2]]}
+    })
+
+    fragment = _tool_call_message("table", output)
+
+    assert fragment.startswith("<clive>+")
+    assert "| Name  | Count |" in fragment
+    assert "| alpha |     2 |" in fragment
+    assert "table:" not in fragment
+
+
 def test_restart_command_emits_no_output(monkeypatch, tmp_path):
     terminal_output = io.StringIO()
     monkeypatch.setattr(sys, "stdin", io.StringIO("/restart\n"))
@@ -347,14 +360,41 @@ def test_exit_ends_session():
     assert output_lines == ()
 
 
-def test_missing_config_uses_xdg_runtime_or_system_temporary_directory():
+def test_missing_config_uses_xdg_runtime_or_system_temporary_directory(
+    tmp_path, monkeypatch
+):
     expected_root = Path(
         os.environ.get("XDG_RUNTIME_DIR", tempfile.gettempdir())
     )
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
 
     config = load_config(None)
 
     assert config.session_root == expected_root
+
+
+def test_default_config_loads_from_xdg_config_home(tmp_path, monkeypatch):
+    config_home = tmp_path / "config"
+    config_path = config_home / "clive" / "clive.toml"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text('[codex]\nmodel = "xdg-model"\n')
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
+
+    config = load_config(None)
+
+    assert config.codex["model"] == "xdg-model"
+
+
+def test_default_config_falls_back_to_dot_config(tmp_path, monkeypatch):
+    config_path = tmp_path / ".config" / "clive" / "clive.toml"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text('[codex]\nmodel = "home-model"\n')
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    config = load_config(None)
+
+    assert config.codex["model"] == "home-model"
 
 
 def test_relative_session_root_is_relative_to_config_file(tmp_path):

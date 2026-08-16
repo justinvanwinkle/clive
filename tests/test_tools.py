@@ -29,7 +29,7 @@ def test_responses_tools_lowering_is_stable(workspace):
 
     tools = client.responses_tools()
 
-    assert len(tools) == 1
+    assert [tool["name"] for tool in tools] == ["fs", "table"]
     tool = tools[0]
     assert tool["type"] == "function"
     assert tool["name"] == "fs"
@@ -38,6 +38,57 @@ def test_responses_tools_lowering_is_stable(workspace):
     assert "only operations" in tool["description"]
     assert "no parallel operation" in tool["description"]
     assert tools == client.responses_tools()
+
+
+def test_table_tool_returns_validated_json(workspace):
+    _, _, client = workspace
+    arguments = {"data": [["Name", "Count"], ["alpha", 2], ["beta", None]]}
+
+    output = json.loads(client.call("table", json.dumps(arguments)))
+
+    assert output == {
+        "table": {
+            "columns": ["Name", "Count"],
+            "rows": [["alpha", 2], ["beta", None]],
+        }
+    }
+
+
+def test_table_tool_normalizes_list_of_objects(workspace):
+    _, _, client = workspace
+    arguments = {
+        "data": [
+            {"Name": "alpha", "Count": 2},
+            {"Name": "beta", "Status": "ready"},
+        ]
+    }
+
+    output = json.loads(client.call("table", json.dumps(arguments)))
+
+    assert output == {
+        "table": {
+            "columns": ["Name", "Count", "Status"],
+            "rows": [["alpha", 2, None], ["beta", None, "ready"]],
+        }
+    }
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {},
+        {"data": []},
+        {"data": [["Name"], ["a", "extra"]]},
+        {"data": [["Name"], [{"nested": "value"}]]},
+        {"data": [["Name"], {"Name": "mixed shapes"}]},
+    ],
+)
+def test_table_tool_rejects_malformed_json(workspace, arguments):
+    _, _, client = workspace
+
+    output = json.loads(client.call("table", json.dumps(arguments)))
+
+    assert "error" in output
 
 
 def test_batch_result_explicitly_reports_sequential_execution(workspace):
