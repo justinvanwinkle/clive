@@ -75,20 +75,24 @@ panels.
 - After the command exits, Clive emits an XML `<clive>` message containing a
   file `<ref>`, naming the output file. It appends the fragment to `prefix.log`
   and a corresponding developer message to `conversation.jsonl`.
-- Clive prints output to the terminal and never redraws previous output.
+- Clive never redraws committed transcript output. It may erase and redraw the
+  active editor and queued input rows while output streams above them.
 - Interactive input uses curses terminal capabilities in an inline text-entry
   area. It does not enter the alternate screen or draw a separate window.
+- A fresh empty input occupies a normal unformatted terminal line. Typing the
+  first character paints that line with the editor background.
 - The editor reapplies its background to each displayed row, including rows
   exposed when multiline input scrolls the normal terminal.
 - Shift-Return inserts a newline in the editor. Pasted newlines remain editable
   and never submit individual lines.
 - Ctrl-J inserts a newline on every supported terminal. Option-Return also
   inserts a newline when the terminal encodes it as Escape followed by Return.
-- Plain Return submits the complete editor buffer, leaves its text in its
-  current terminal position, restores normal terminal input mode, and handles
-  it like ordinary prompt input.
-- Enhanced keyboard reporting and bracketed-paste mode are enabled when prompt
-  editing starts and disabled before any model, shell, or runtime output.
+- Plain Return commits the complete editor buffer, leaves its text in place,
+  and immediately advances to a normal unformatted terminal line. Repeated
+  Return presses therefore advance repeated blank terminal lines.
+- Enhanced keyboard reporting, bracketed-paste mode, and raw input mode remain
+  active for the interactive session so consecutive key presses cannot be lost
+  between prompts.
 - Newlines and wrapped input scroll the normal terminal window. Model and shell
   output continue immediately below the accepted input.
 - Prompt editing remains active while a model response streams. The terminal
@@ -97,14 +101,16 @@ panels.
 - One renderer thread exclusively owns terminal capability calls, cursor state,
   and interactive terminal writes. Input decoding and model processing never
   write to the terminal directly.
-- Return queues a complete input while a response is active and immediately
-  starts a new empty editor. Queued inputs remain below the active response and
-  are committed to the transcript in submission order.
+- Return queues a complete input while a response is active and advances to an
+  unformatted line immediately. Queued input rows remain movable until the
+  active response completes, allowing later response text to continue above
+  them without splitting the response. They enter the transcript in submission
+  order.
 - Model requests never overlap. A queued input starts only after the preceding
   response and all of its tool rounds complete, so each request includes the
   complete preceding conversation.
-- Enter submits a non-empty line. Until model integration is specified, ordinary
-  input produces `No model is configured.`
+- Enter submits a non-empty line. Enter on an empty line only advances the
+  terminal and does not call the model.
 - `help` displays the available commands.
 - `clear` clears the transcript.
 - `login` authenticates the active subscription provider. Codex owns its OAuth

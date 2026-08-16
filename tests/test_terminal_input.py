@@ -1,15 +1,177 @@
+import codecs
+import fcntl
 import os
 import pty
 import select
+import struct
 import subprocess
 import sys
+import termios
 import time
+import unicodedata
 from contextlib import suppress
 
+import pyte
 import pytest
 
 ENTRY_BACKGROUND = b"\x1b[48;2;24;24;24m"
 ERASE_TO_LINE_END = b"\x1b[K"
+ENTRY_BACKGROUND_COLOR = "181818"
+EDITING_STARTED = b"\x1b[?2004h"
+
+
+class PtyProcess:
+    def __init__(self, program, *, rows=24, columns=80, pass_fds=()):
+        self._rows = rows
+        self._columns = columns
+        self._master, slave = pty.openpty()
+        self._set_window_size(slave, rows, columns)
+        self.process = subprocess.Popen(
+            [sys.executable, "-c", program],
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            close_fds=True,
+            pass_fds=pass_fds,
+        )
+        os.close(slave)
+        self.output = bytearray()
+        self.screen = pyte.Screen(columns, rows)
+        self._stream = pyte.Stream(self.screen)
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+    def write(self, value):
+        os.write(self._master, value)
+
+    def read_until(self, expected, *, occurrences=1):
+        deadline = time.monotonic() + 5
+        while self.output.count(expected) < occurrences:
+            timeout = deadline - time.monotonic()
+            if timeout <= 0:
+                raise TimeoutError(bytes(self.output))
+            readable, _, _ = select.select([self._master], [], [], timeout)
+            if not readable:
+                raise TimeoutError(bytes(self.output))
+            self._read()
+
+    def resize(self, rows, columns):
+        self._rows = rows
+        self._columns = columns
+        self.screen.resize(lines=rows, columns=columns)
+        self._set_window_size(self._master, rows, columns)
+
+    def settle(self):
+        while True:
+            readable, _, _ = select.select([self._master], [], [], 0.05)
+            if not readable:
+                return
+            self._read()
+
+    def read_until_screen(self, predicate):
+        deadline = time.monotonic() + 5
+        while not predicate():
+            timeout = deadline - time.monotonic()
+            if timeout <= 0:
+                raise TimeoutError(bytes(self.output))
+            readable, _, _ = select.select([self._master], [], [], timeout)
+            if not readable:
+                raise TimeoutError(bytes(self.output))
+            self._read()
+
+    def wait(self):
+        return_code = self.process.wait(timeout=5)
+        self.read_remaining()
+        return return_code
+
+    def read_remaining(self):
+        while True:
+            try:
+                self._read()
+            except OSError as error:
+                if error.errno == 5:
+                    return
+                raise
+
+    def close(self):
+        if self.process.poll() is None:
+            self.process.terminate()
+            self.process.wait(timeout=5)
+        os.close(self._master)
+
+    def visible_lines(self):
+        return [line.rstrip() for line in self.screen.display]
+
+    def row_containing(self, text):
+        matches = [
+            row for row, line in enumerate(self.visible_lines()) if text in line
+        ]
+        if len(matches) != 1:
+            message = f"expected one row containing {text!r}: {matches}"
+            raise AssertionError(message)
+        return matches[0]
+
+    def backgrounds(self, row, start, end):
+        return [
+            self.screen.buffer[row][column].bg for column in range(start, end)
+        ]
+
+    def dark_blank_rows(self):
+        rows = []
+        for row, line in enumerate(self.visible_lines()):
+            if line:
+                continue
+            if (
+                self.backgrounds(row, 0, self._columns)
+                == [ENTRY_BACKGROUND_COLOR] * self._columns
+            ):
+                rows.append(row)
+        return rows
+
+    def snapshot(self):
+        cells = tuple(
+            tuple(
+                (
+                    self.screen.buffer[row][column].data,
+                    self.screen.buffer[row][column].fg,
+                    self.screen.buffer[row][column].bg,
+                )
+                for column in range(self._columns)
+            )
+            for row in range(self._rows)
+        )
+        return cells, self.screen.cursor.x, self.screen.cursor.y
+
+    def _read(self):
+        chunk = os.read(self._master, 65536)
+        self.output.extend(chunk)
+        self._stream.feed(self._decoder.decode(chunk))
+
+    @staticmethod
+    def _set_window_size(descriptor, rows, columns):
+        size = struct.pack("HHHH", rows, columns, 0, 0)
+        fcntl.ioctl(descriptor, termios.TIOCSWINSZ, size)
+
+
+def _assert_frame(terminal, lines, *, dark_rows, cursor):
+    terminal.settle()
+    expected_lines = [*lines, *([""] * (terminal._rows - len(lines)))]
+    assert terminal.visible_lines() == expected_lines
+    for row in range(terminal._rows):
+        expected_background = (
+            ENTRY_BACKGROUND_COLOR if row in dark_rows else "default"
+        )
+        assert (
+            terminal.backgrounds(row, 0, terminal._columns)
+            == [expected_background] * terminal._columns
+        )
+    assert (terminal.screen.cursor.x, terminal.screen.cursor.y) == cursor
+
+
+def _read_event(descriptor, expected):
+    readable, _, _ = select.select([descriptor], [], [], 5)
+    if not readable:
+        raise TimeoutError(expected)
+    assert os.read(descriptor, len(expected)) == expected
 
 
 @pytest.mark.parametrize(
@@ -88,7 +250,7 @@ def test_renderer_output_erases_and_redraws_active_editor():
     return_code, output = _run_editor_with_output(b"draft")
 
     assert return_code == 0, output.decode(errors="replace")
-    output_start = output.index(b"FIRST\nSECOND\n")
+    output_start = output.index(b"FIRST\r\nSECOND\r\n")
     after_output = output[output_start:]
     redraw = ENTRY_BACKGROUND + ERASE_TO_LINE_END + ENTRY_BACKGROUND + b"draft"
     assert redraw in after_output
@@ -100,7 +262,7 @@ def test_renderer_flush_does_not_redraw_stale_editor_text():
     return_code, output = _run_editor_with_output(b"current")
 
     assert return_code == 0, output.decode(errors="replace")
-    after_output = output[output.index(b"FIRST\nSECOND\n") :]
+    after_output = output[output.index(b"FIRST\r\nSECOND\r\n") :]
     final_redraw = (
         ENTRY_BACKGROUND + ERASE_TO_LINE_END + ENTRY_BACKGROUND + b"current"
     )
@@ -129,7 +291,7 @@ def test_session_accepts_queued_input_while_response_streams():
         ENTRY_BACKGROUND + ERASE_TO_LINE_END + ENTRY_BACKGROUND + b"two"
     )
     try:
-        output = _read_until(master, ENTRY_BACKGROUND)
+        output = _read_until(master, EDITING_STARTED)
         os.write(master, b"one\r")
         output += _read_until(master, b"FIRST")
         os.write(master, b"two\r")
@@ -156,6 +318,791 @@ def test_session_accepts_queued_input_while_response_streams():
     assert second_response < committed_second_input < third_response
 
 
+def test_active_text_and_unused_row_cells_have_entry_background():
+    program = (
+        "from clive.input import read_input\n"
+        'read_input("\\x01\\x1b[48;2;24;24;24m\\x02")\n'
+    )
+    terminal = PtyProcess(program, rows=5, columns=20)
+    colored_text = (
+        ENTRY_BACKGROUND + ERASE_TO_LINE_END + ENTRY_BACKGROUND + b"alpha beta"
+    )
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(b"alpha beta")
+        terminal.read_until(colored_text)
+        terminal.settle()
+
+        row = terminal.row_containing("alpha beta")
+        assert terminal.backgrounds(row, 0, 20) == [ENTRY_BACKGROUND_COLOR] * 20
+    finally:
+        terminal.close()
+
+
+def test_plain_return_leaves_editor_for_unformatted_terminal_line():
+    release_read, release_write = os.pipe()
+    started_read, started_write = os.pipe()
+    terminal = PtyProcess(
+        _blocked_response_session_program(release_read, started_write),
+        rows=4,
+        columns=30,
+        pass_fds=(release_read, started_write),
+    )
+    os.close(release_read)
+    os.close(started_write)
+    colored_input = (
+        ENTRY_BACKGROUND + ERASE_TO_LINE_END + ENTRY_BACKGROUND + b"hello"
+    )
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(b"hello")
+        terminal.read_until(colored_input)
+        terminal.settle()
+
+        terminal.write(b"\r")
+        readable, _, _ = select.select([started_read], [], [], 5)
+        assert readable
+        assert os.read(started_read, 1) == b"1"
+        terminal.settle()
+
+        assert terminal.visible_lines()[:2] == ["hello", ""]
+        assert terminal.backgrounds(0, 0, 5) == [ENTRY_BACKGROUND_COLOR] * 5
+        assert terminal.backgrounds(1, 0, 30) == ["default"] * 30
+        assert (terminal.screen.cursor.x, terminal.screen.cursor.y) == (0, 1)
+    finally:
+        with suppress(OSError):
+            os.write(release_write, b"1")
+            os.close(release_write)
+        os.close(started_read)
+        terminal.close()
+
+
+def test_repeated_empty_return_scrolls_unformatted_terminal_lines():
+    terminal = PtyProcess(_command_session_program(), rows=4, columns=30)
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.settle()
+        newline_count = terminal.output.count(b"\r\n")
+        terminal.write(b"\r\r\r")
+        terminal.read_until(b"\r\n", occurrences=newline_count + 3)
+        terminal.settle()
+
+        assert terminal.visible_lines() == ["", "", "", ""]
+        for row in range(4):
+            assert terminal.backgrounds(row, 0, 30) == ["default"] * 30
+        assert (terminal.screen.cursor.x, terminal.screen.cursor.y) == (0, 3)
+    finally:
+        terminal.close()
+
+
+def test_shift_return_stays_in_colored_multiline_editor_without_sending():
+    release_read, release_write = os.pipe()
+    started_read, started_write = os.pipe()
+    terminal = PtyProcess(
+        _blocked_response_session_program(release_read, started_write),
+        rows=4,
+        columns=30,
+        pass_fds=(release_read, started_write),
+    )
+    os.close(release_read)
+    os.close(started_write)
+    colored_input = (
+        ENTRY_BACKGROUND + ERASE_TO_LINE_END + ENTRY_BACKGROUND + b"hello"
+    )
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(b"hello")
+        terminal.read_until(colored_input)
+        terminal.write(b"\x1b[13;2uworld")
+        terminal.read_until(b"world\x1b[0m")
+        terminal.settle()
+
+        readable, _, _ = select.select([started_read], [], [], 0.1)
+        assert not readable
+        assert terminal.visible_lines()[:2] == ["hello", "world"]
+        for row in range(2):
+            assert (
+                terminal.backgrounds(row, 0, 30)
+                == [ENTRY_BACKGROUND_COLOR] * 30
+            )
+        assert (terminal.screen.cursor.x, terminal.screen.cursor.y) == (5, 1)
+    finally:
+        with suppress(OSError):
+            os.write(release_write, b"1")
+            os.close(release_write)
+        os.close(started_read)
+        terminal.close()
+
+
+def test_streaming_style_resets_do_not_remove_editor_background():
+    read_descriptor, write_descriptor = os.pipe()
+    terminal = PtyProcess(
+        _streaming_session_program(read_descriptor),
+        rows=5,
+        columns=30,
+        pass_fds=(read_descriptor,),
+    )
+    os.close(read_descriptor)
+    colored_second_input = (
+        ENTRY_BACKGROUND + ERASE_TO_LINE_END + ENTRY_BACKGROUND + b"two"
+    )
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(b"one\r")
+        terminal.read_until(b"FIRST")
+        terminal.write(b"two")
+        terminal.read_until(colored_second_input)
+        redraw_count = terminal.output.count(colored_second_input)
+        os.write(write_descriptor, b"1")
+        os.close(write_descriptor)
+        terminal.read_until(b"SECOND")
+        terminal.read_until(colored_second_input, occurrences=redraw_count + 1)
+
+        row = terminal.row_containing("two")
+        assert terminal.backgrounds(row, 0, 30) == [ENTRY_BACKGROUND_COLOR] * 30
+    finally:
+        with suppress(OSError):
+            os.close(write_descriptor)
+        terminal.close()
+
+
+def test_submission_racing_response_preserves_screen_order_and_columns():
+    read_descriptor, write_descriptor = os.pipe()
+    terminal = PtyProcess(
+        _streaming_session_program(read_descriptor),
+        rows=8,
+        columns=40,
+        pass_fds=(read_descriptor,),
+    )
+    os.close(read_descriptor)
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(b"one\r")
+        terminal.read_until(b"FIRST")
+        terminal.write(b"two\r")
+        os.write(write_descriptor, b"1")
+        os.close(write_descriptor)
+        terminal.read_until(b"THIRD")
+        terminal.settle()
+
+        lines = terminal.visible_lines()
+        assert [line for line in lines if line] == [
+            "one",
+            "FIRST SECOND",
+            "two",
+            "THIRD",
+        ]
+        second_input_row = terminal.row_containing("two")
+        assert (
+            terminal.backgrounds(second_input_row, 0, 3)
+            == [ENTRY_BACKGROUND_COLOR] * 3
+        )
+    finally:
+        with suppress(OSError):
+            os.close(write_descriptor)
+        terminal.close()
+
+
+def test_multiple_prompts_queued_during_response_preserve_turn_order():
+    read_descriptor, write_descriptor = os.pipe()
+    terminal = PtyProcess(
+        _streaming_session_program(read_descriptor),
+        rows=10,
+        columns=40,
+        pass_fds=(read_descriptor,),
+    )
+    os.close(read_descriptor)
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(b"one\r")
+        terminal.read_until(b"FIRST")
+        terminal.write(b"two\rthree\r")
+        os.write(write_descriptor, b"1")
+        os.close(write_descriptor)
+        terminal.read_until(b"THIRD", occurrences=2)
+        terminal.settle()
+
+        assert [line for line in terminal.visible_lines() if line] == [
+            "one",
+            "FIRST SECOND",
+            "two",
+            "THIRD",
+            "three",
+            "THIRD",
+        ]
+    finally:
+        with suppress(OSError):
+            os.close(write_descriptor)
+        terminal.close()
+
+
+def test_burst_text_and_empty_returns_preserve_lines_and_request_count():
+    read_descriptor, write_descriptor = os.pipe()
+    terminal = PtyProcess(
+        _streaming_session_program(read_descriptor),
+        rows=10,
+        columns=40,
+        pass_fds=(read_descriptor,),
+    )
+    os.close(read_descriptor)
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(b"one\r")
+        terminal.read_until(b"FIRST")
+        terminal.write(b"\rtwo\r")
+        os.write(write_descriptor, b"1")
+        os.close(write_descriptor)
+        terminal.read_until(b"THIRD")
+        terminal.settle()
+
+        lines = terminal.visible_lines()
+        assert lines[:6] == ["one", "FIRST SECOND", "", "two", "THIRD", ""]
+    finally:
+        with suppress(OSError):
+            os.close(write_descriptor)
+        terminal.close()
+
+
+def test_character_stream_preserves_multiline_editor_after_every_delta():
+    read_descriptor, write_descriptor = os.pipe()
+    terminal = PtyProcess(
+        _character_stream_session_program(read_descriptor),
+        rows=8,
+        columns=30,
+        pass_fds=(read_descriptor,),
+    )
+    os.close(read_descriptor)
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(b"go\r")
+        for character in b"ABC":
+            os.write(write_descriptor, b"1")
+            terminal.read_until(bytes([character]))
+        terminal.write(b"left\x1b[13;2uright")
+        terminal.read_until(b"right\x1b[0m")
+        terminal.settle()
+
+        for index, character in enumerate(b"DEFGHIJ", start=4):
+            os.write(write_descriptor, b"1")
+            terminal.read_until(bytes([character]))
+            terminal.settle()
+            lines = [line for line in terminal.visible_lines() if line]
+            assert lines == ["go", "ABCDEFGHIJ"[:index], "left", "right"]
+            for text in ("left", "right"):
+                row = terminal.row_containing(text)
+                assert (
+                    terminal.backgrounds(row, 0, 30)
+                    == [ENTRY_BACKGROUND_COLOR] * 30
+                )
+    finally:
+        with suppress(OSError):
+            os.close(write_descriptor)
+        terminal.close()
+
+
+def test_control_c_clears_draft_while_response_continues():
+    read_descriptor, write_descriptor = os.pipe()
+    terminal = PtyProcess(
+        _character_stream_session_program(read_descriptor),
+        rows=6,
+        columns=30,
+        pass_fds=(read_descriptor,),
+    )
+    os.close(read_descriptor)
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(b"go\r")
+        os.write(write_descriptor, b"111")
+        terminal.read_until(b"C")
+        terminal.write(b"discard")
+        terminal.read_until(b"discard\x1b[0m")
+        terminal.write(b"\x03")
+        terminal.settle()
+
+        assert "discard" not in terminal.visible_lines()
+        assert terminal.backgrounds(2, 0, 30) == ["default"] * 30
+
+        os.write(write_descriptor, b"1111111")
+        terminal.read_until(b"J")
+        terminal.settle()
+        assert [line for line in terminal.visible_lines() if line] == [
+            "go",
+            "ABCDEFGHIJ",
+        ]
+    finally:
+        with suppress(OSError):
+            os.close(write_descriptor)
+        terminal.close()
+
+
+def test_bracketed_multiline_paste_is_colored_then_submits_once():
+    read_descriptor, write_descriptor = os.pipe()
+    terminal = PtyProcess(
+        _streaming_session_program(read_descriptor),
+        rows=6,
+        columns=30,
+        pass_fds=(read_descriptor,),
+    )
+    os.close(read_descriptor)
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(b"\x1b[200~alpha\nbeta\x1b[201~")
+        terminal.read_until(b"beta\x1b[0m")
+        terminal.settle()
+
+        assert terminal.visible_lines()[:2] == ["alpha", "beta"]
+        for row in range(2):
+            assert (
+                terminal.backgrounds(row, 0, 30)
+                == [ENTRY_BACKGROUND_COLOR] * 30
+            )
+
+        terminal.write(b"\r")
+        terminal.read_until(b"FIRST")
+        terminal.settle()
+        assert terminal.visible_lines()[:3] == ["alpha", "beta", "FIRST"]
+    finally:
+        with suppress(OSError):
+            os.write(write_descriptor, b"1")
+            os.close(write_descriptor)
+        terminal.close()
+
+
+def test_unicode_width_and_combining_mark_place_cursor_correctly():
+    program = (
+        "from clive.input import read_input\n"
+        'read_input("\\x01\\x1b[48;2;24;24;24m\\x02")\n'
+    )
+    terminal = PtyProcess(program, rows=4, columns=10)
+    text = "a界e\u0301"
+    encoded = text.encode()
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(encoded)
+        terminal.read_until(encoded)
+        terminal.settle()
+
+        rendered = terminal.visible_lines()[0]
+        assert unicodedata.normalize("NFC", rendered).startswith(
+            unicodedata.normalize("NFC", text)
+        )
+        assert (terminal.screen.cursor.x, terminal.screen.cursor.y) == (4, 0)
+        assert terminal.backgrounds(0, 0, 10) == [ENTRY_BACKGROUND_COLOR] * 10
+    finally:
+        terminal.close()
+
+
+def test_history_recall_repaints_unformatted_line_as_editor():
+    terminal = PtyProcess(_command_session_program(), rows=8, columns=40)
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(b"help\r")
+        terminal.read_until(b"exit   leave Clive")
+        terminal.settle()
+        terminal.write(b"\x1b[A")
+        recalled = (
+            ENTRY_BACKGROUND + ERASE_TO_LINE_END + ENTRY_BACKGROUND + b"help"
+        )
+        terminal.read_until(recalled)
+        terminal.settle()
+
+        row = terminal.row_containing("help")
+        assert terminal.backgrounds(row, 0, 40) == [ENTRY_BACKGROUND_COLOR] * 40
+        assert (terminal.screen.cursor.x, terminal.screen.cursor.y) == (4, row)
+    finally:
+        terminal.close()
+
+
+def test_resize_during_character_stream_preserves_response_and_draft():
+    read_descriptor, write_descriptor = os.pipe()
+    terminal = PtyProcess(
+        _character_stream_session_program(read_descriptor),
+        rows=8,
+        columns=20,
+        pass_fds=(read_descriptor,),
+    )
+    os.close(read_descriptor)
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(b"go\r")
+        os.write(write_descriptor, b"11")
+        terminal.read_until(b"B")
+        terminal.write(b"long-draft-text")
+        terminal.read_until(b"long-draft-text")
+        terminal.resize(8, 10)
+        os.write(write_descriptor, b"11111111")
+        terminal.read_until_screen(
+            lambda: "ABCDEFGHIJ" in "".join(terminal.visible_lines())
+        )
+        terminal.settle()
+
+        visible_text = "\n".join(terminal.visible_lines())
+        assert "ABCDEFGHIJ" in visible_text.replace("\n", "")
+        assert "long-draft-text" in visible_text.replace("\n", "")
+    finally:
+        with suppress(OSError):
+            os.close(write_descriptor)
+        terminal.close()
+
+
+def test_carriage_return_shell_output_overwrites_without_cursor_drift():
+    terminal = PtyProcess(_command_session_program(), rows=8, columns=40)
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(b"!printf 'step1\\rstep2\\nfinal\\n'\r")
+        terminal.read_until(b"final")
+        terminal.settle()
+
+        lines = [line for line in terminal.visible_lines() if line]
+        assert "step2" in lines
+        assert "final" in lines
+        assert all(line == line.lstrip() for line in lines)
+    finally:
+        terminal.close()
+
+
+def test_startup_header_lines_begin_at_column_zero_in_raw_mode():
+    terminal = PtyProcess(
+        _command_session_program(quiet=False), rows=10, columns=80
+    )
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.settle()
+
+        lines = [line for line in terminal.visible_lines() if line]
+        assert lines[0] == "CLIVE / 0.1.0"
+        assert lines[1] == "  model    test / test"
+        assert lines[2] == "  auth     signed in"
+        assert lines[3].startswith("  session  /")
+    finally:
+        terminal.close()
+
+
+def test_complete_two_turn_interaction_matches_every_rendered_frame():
+    release_read, release_write = os.pipe()
+    events_read, events_write = os.pipe()
+    terminal = PtyProcess(
+        _frame_controlled_session_program(release_read, events_write),
+        rows=10,
+        columns=20,
+        pass_fds=(release_read, events_write),
+    )
+    os.close(release_read)
+    os.close(events_write)
+    try:
+        terminal.read_until(EDITING_STARTED)
+        _assert_frame(terminal, [], dark_rows=set(), cursor=(0, 0))
+
+        terminal.write(b"h")
+        terminal.read_until(b"h\x1b[0m")
+        _assert_frame(terminal, ["h"], dark_rows={0}, cursor=(1, 0))
+
+        terminal.write(b"i")
+        terminal.read_until(b"hi\x1b[0m")
+        _assert_frame(terminal, ["hi"], dark_rows={0}, cursor=(2, 0))
+
+        terminal.write(b"\x1b[13;2u")
+        terminal.read_until(b"hi\x1b[0m\r\n")
+        _assert_frame(terminal, ["hi", ""], dark_rows={0, 1}, cursor=(0, 1))
+
+        terminal.write(b"there")
+        terminal.read_until(b"there\x1b[0m")
+        _assert_frame(
+            terminal, ["hi", "there"], dark_rows={0, 1}, cursor=(5, 1)
+        )
+
+        terminal.write(b"\r")
+        _read_event(events_read, b"S1")
+        _assert_frame(
+            terminal, ["hi", "there", ""], dark_rows={0, 1}, cursor=(0, 2)
+        )
+
+        os.write(release_write, b"1")
+        terminal.read_until_screen(lambda: terminal.visible_lines()[2] == "A")
+        _assert_frame(
+            terminal, ["hi", "there", "A"], dark_rows={0, 1}, cursor=(1, 2)
+        )
+
+        terminal.write(b"next")
+        terminal.read_until(b"next\x1b[0m")
+        _assert_frame(
+            terminal,
+            ["hi", "there", "A", "next"],
+            dark_rows={0, 1, 3},
+            cursor=(4, 3),
+        )
+
+        os.write(release_write, b"1")
+        terminal.read_until_screen(lambda: terminal.visible_lines()[2] == "AB")
+        _assert_frame(
+            terminal,
+            ["hi", "there", "AB", "next"],
+            dark_rows={0, 1, 3},
+            cursor=(4, 3),
+        )
+
+        terminal.write(b"\r")
+        terminal.read_until_screen(lambda: terminal.screen.cursor.y == 4)
+        _assert_frame(
+            terminal,
+            ["hi", "there", "AB", "next", ""],
+            dark_rows={0, 1, 3},
+            cursor=(0, 4),
+        )
+
+        os.write(release_write, b"1")
+        _read_event(events_read, b"S2")
+        terminal.read_until_screen(lambda: terminal.visible_lines()[2] == "ABC")
+        _assert_frame(
+            terminal,
+            ["hi", "there", "ABC", "next", ""],
+            dark_rows={0, 1, 3},
+            cursor=(0, 4),
+        )
+
+        os.write(release_write, b"1")
+        terminal.read_until_screen(lambda: terminal.visible_lines()[4] == "D")
+        _assert_frame(
+            terminal,
+            ["hi", "there", "ABC", "next", "D"],
+            dark_rows={0, 1, 3},
+            cursor=(1, 4),
+        )
+
+        terminal.write(b"draft")
+        terminal.read_until(b"draft\x1b[0m")
+        _assert_frame(
+            terminal,
+            ["hi", "there", "ABC", "next", "D", "draft"],
+            dark_rows={0, 1, 3, 5},
+            cursor=(5, 5),
+        )
+
+        terminal.write(b"\x03")
+        terminal.read_until_screen(
+            lambda: "draft" not in terminal.visible_lines()
+        )
+        _assert_frame(
+            terminal,
+            ["hi", "there", "ABC", "next", "D"],
+            dark_rows={0, 1, 3},
+            cursor=(1, 4),
+        )
+
+        os.write(release_write, b"1")
+        terminal.read_until_screen(lambda: terminal.visible_lines()[4] == "DE")
+        _assert_frame(
+            terminal,
+            ["hi", "there", "ABC", "next", "DE", ""],
+            dark_rows={0, 1, 3},
+            cursor=(0, 5),
+        )
+    finally:
+        with suppress(OSError):
+            os.close(release_write)
+        os.close(events_read)
+        terminal.close()
+
+
+def test_two_turn_interaction_matches_frames_at_terminal_bottom_edge():
+    release_read, release_write = os.pipe()
+    events_read, events_write = os.pipe()
+    terminal = PtyProcess(
+        _frame_controlled_session_program(release_read, events_write),
+        rows=4,
+        columns=12,
+        pass_fds=(release_read, events_write),
+    )
+    os.close(release_read)
+    os.close(events_write)
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(b"one\r")
+        _read_event(events_read, b"S1")
+        _assert_frame(terminal, ["one", ""], dark_rows={0}, cursor=(0, 1))
+
+        os.write(release_write, b"1")
+        terminal.read_until_screen(lambda: terminal.visible_lines()[1] == "A")
+        terminal.write(b"two\r")
+        terminal.read_until_screen(lambda: terminal.screen.cursor.y == 3)
+        _assert_frame(
+            terminal, ["one", "A", "two", ""], dark_rows={0, 2}, cursor=(0, 3)
+        )
+
+        os.write(release_write, b"1")
+        terminal.read_until_screen(lambda: terminal.visible_lines()[1] == "AB")
+        _assert_frame(
+            terminal, ["one", "AB", "two", ""], dark_rows={0, 2}, cursor=(0, 3)
+        )
+
+        os.write(release_write, b"1")
+        _read_event(events_read, b"S2")
+        terminal.read_until_screen(lambda: terminal.visible_lines()[1] == "ABC")
+        _assert_frame(
+            terminal, ["one", "ABC", "two", ""], dark_rows={0, 2}, cursor=(0, 3)
+        )
+
+        os.write(release_write, b"1")
+        terminal.read_until_screen(lambda: "D" in terminal.visible_lines())
+        _assert_frame(
+            terminal,
+            ["one", "ABC", "two", "D"],
+            dark_rows={0, 2},
+            cursor=(1, 3),
+        )
+
+        terminal.write(b"x")
+        terminal.read_until(b"x\x1b[0m")
+        _assert_frame(
+            terminal, ["ABC", "two", "D", "x"], dark_rows={1, 3}, cursor=(1, 3)
+        )
+
+        os.write(release_write, b"1")
+        terminal.read_until_screen(lambda: "DE" in terminal.visible_lines())
+        _assert_frame(
+            terminal, ["ABC", "two", "DE", "x"], dark_rows={1, 3}, cursor=(1, 3)
+        )
+    finally:
+        with suppress(OSError):
+            os.close(release_write)
+        os.close(events_read)
+        terminal.close()
+
+
+@pytest.mark.parametrize("output_length", [9, 10, 11, 19, 20, 21])
+def test_output_at_right_margin_preserves_every_character(output_length):
+    read_descriptor, write_descriptor = os.pipe()
+    output_text = "X" * output_length
+    terminal = PtyProcess(
+        _renderer_output_program(read_descriptor, output_text),
+        rows=8,
+        columns=10,
+        pass_fds=(read_descriptor,),
+    )
+    os.close(read_descriptor)
+    colored_draft = (
+        ENTRY_BACKGROUND + ERASE_TO_LINE_END + ENTRY_BACKGROUND + b"draft"
+    )
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(b"draft")
+        terminal.read_until(colored_draft)
+        os.write(write_descriptor, b"1")
+        os.close(write_descriptor)
+        terminal.read_until_screen(
+            lambda: output_text in "".join(terminal.visible_lines())
+        )
+        terminal.settle()
+
+        visible = "".join(terminal.visible_lines())
+        assert output_text in visible
+        assert "draft" in visible
+    finally:
+        with suppress(OSError):
+            os.close(write_descriptor)
+        terminal.close()
+
+
+def test_ansi_colored_shell_output_keeps_following_lines_aligned():
+    terminal = PtyProcess(_command_session_program(), rows=8, columns=40)
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(b"!printf '\\033[31mred\\033[0m\\nplain\\n'\r")
+        terminal.read_until(b"plain")
+        terminal.settle()
+
+        lines = [line for line in terminal.visible_lines() if line]
+        assert "red" in lines
+        assert "plain" in lines
+        assert all(line == line.lstrip() for line in lines)
+        red_row = terminal.visible_lines().index("red")
+        assert [
+            terminal.screen.buffer[red_row][column].fg for column in range(3)
+        ] == ["red"] * 3
+    finally:
+        terminal.close()
+
+
+def test_long_shell_output_scrolls_without_diagonal_indentation():
+    terminal = PtyProcess(_command_session_program(), rows=8, columns=50)
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(b"!seq 1 40\r")
+        terminal.read_until(b"Command output written")
+        terminal.settle()
+
+        lines = [line for line in terminal.visible_lines() if line]
+        numeric_lines = [line for line in lines if line.isdecimal()]
+        assert numeric_lines
+        assert numeric_lines[-1] == "40"
+        assert all(line == line.lstrip() for line in lines)
+    finally:
+        terminal.close()
+
+
+def test_draft_remains_editable_during_long_shell_output():
+    terminal = PtyProcess(_command_session_program(), rows=8, columns=50)
+    command = (
+        b"!i=1; while [ $i -le 40 ]; do echo ROW-$i; "
+        b"i=$((i+1)); sleep 0.01; done\r"
+    )
+    colored_draft = (
+        ENTRY_BACKGROUND + ERASE_TO_LINE_END + ENTRY_BACKGROUND + b"draft"
+    )
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(command)
+        terminal.read_until(b"ROW-5")
+        terminal.write(b"draft")
+        terminal.read_until(colored_draft)
+        terminal.read_until(b"ROW-40")
+        redraw_count = terminal.output.count(colored_draft)
+        terminal.read_until(colored_draft, occurrences=redraw_count + 1)
+        terminal.settle()
+
+        row = terminal.row_containing("draft")
+        assert terminal.backgrounds(row, 0, 50) == [ENTRY_BACKGROUND_COLOR] * 50
+        output_lines = [
+            line for line in terminal.visible_lines() if line.startswith("ROW-")
+        ]
+        assert output_lines
+        assert all(line == line.lstrip() for line in output_lines)
+        assert (terminal.screen.cursor.x, terminal.screen.cursor.y) == (5, row)
+    finally:
+        terminal.close()
+
+
+def test_resize_reflows_editor_without_losing_text_or_background():
+    program = (
+        "from clive.input import read_input\n"
+        'read_input("\\x01\\x1b[48;2;24;24;24m\\x02")\n'
+    )
+    terminal = PtyProcess(program, rows=6, columns=20)
+    text = b"abcdefghijklmnopqr"
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(text)
+        terminal.read_until(text)
+        terminal.resize(6, 10)
+        terminal.write(b"s")
+        terminal.read_until(b"s\x1b[0m")
+        terminal.settle()
+
+        lines = [
+            line.rstrip() for line in terminal.visible_lines() if line.rstrip()
+        ]
+        assert "".join(lines) == "abcdefghijklmnopqrs"
+        for row, line in enumerate(terminal.visible_lines()):
+            if not line.rstrip():
+                continue
+            assert (
+                terminal.backgrounds(row, 0, 10)
+                == [ENTRY_BACKGROUND_COLOR] * 10
+            )
+    finally:
+        terminal.close()
+
+
 def _run_editor(keys):
     program = (
         "from clive.input import read_input\n"
@@ -172,7 +1119,7 @@ def _run_editor(keys):
     )
     os.close(slave)
     try:
-        output = _read_until(master, ENTRY_BACKGROUND)
+        output = _read_until(master, EDITING_STARTED)
         os.write(master, keys)
         return_code = process.wait(timeout=5)
         output += _read_remaining(master)
@@ -251,6 +1198,250 @@ with tempfile.TemporaryDirectory() as directory:
 """
 
 
+def _command_session_program(*, quiet=True):
+    return f"""
+import io
+import tempfile
+from pathlib import Path
+
+from clive.shell import _run_session
+
+
+class Auth:
+    is_authenticated = True
+
+
+class Model:
+    auth = Auth()
+
+    def stream_response(self, input_items):
+        raise AssertionError("shell command must not call the model")
+
+
+with tempfile.TemporaryDirectory() as directory:
+    session_directory = Path(directory)
+    with (session_directory / "prefix.log").open("w+b") as prefix_log:
+        _run_session(
+            io.StringIO(),
+            prefix_log,
+            io.StringIO(),
+            io.StringIO(),
+            Model(),
+            session_directory,
+            "test",
+            "test",
+            quiet={quiet!r},
+            color=True,
+            verbosity=0,
+        )
+"""
+
+
+def _character_stream_session_program(release_descriptor):
+    return f"""
+import io
+import os
+import tempfile
+from pathlib import Path
+
+from clive.shell import _run_session
+
+
+class Auth:
+    is_authenticated = True
+
+
+class Model:
+    auth = Auth()
+
+    def stream_response(self, input_items):
+        def stream():
+            yield "<response>"
+            for character in "ABCDEFGHIJ":
+                os.read({release_descriptor}, 1)
+                yield character
+            yield "</response>"
+            text = "<response>ABCDEFGHIJ</response>"
+            return {{
+                "output": [{{
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "final",
+                    "content": [{{"type": "output_text", "text": text}}],
+                }}],
+                "usage": None,
+            }}
+
+        return stream()
+
+
+with tempfile.TemporaryDirectory() as directory:
+    session_directory = Path(directory)
+    with (session_directory / "prefix.log").open("w+b") as prefix_log:
+        _run_session(
+            io.StringIO(),
+            prefix_log,
+            io.StringIO(),
+            io.StringIO(),
+            Model(),
+            session_directory,
+            "test",
+            "test",
+            quiet=True,
+            color=True,
+            verbosity=0,
+        )
+"""
+
+
+def _frame_controlled_session_program(release_descriptor, events_descriptor):
+    return f"""
+import io
+import os
+import tempfile
+from pathlib import Path
+
+from clive.shell import _run_session
+
+
+class Auth:
+    is_authenticated = True
+
+
+class Model:
+    auth = Auth()
+
+    def __init__(self):
+        self.turn = 0
+
+    def stream_response(self, input_items):
+        self.turn += 1
+        turn = self.turn
+        response_text = "ABC" if turn == 1 else "DE"
+
+        def stream():
+            os.write({events_descriptor}, f"S{{turn}}".encode())
+            yield "<response>"
+            for character in response_text:
+                os.read({release_descriptor}, 1)
+                yield character
+            yield "</response>"
+            text = f"<response>{{response_text}}</response>"
+            return {{
+                "output": [{{
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "final",
+                    "content": [{{"type": "output_text", "text": text}}],
+                }}],
+                "usage": None,
+            }}
+
+        return stream()
+
+
+with tempfile.TemporaryDirectory() as directory:
+    session_directory = Path(directory)
+    with (session_directory / "prefix.log").open("w+b") as prefix_log:
+        _run_session(
+            io.StringIO(),
+            prefix_log,
+            io.StringIO(),
+            io.StringIO(),
+            Model(),
+            session_directory,
+            "test",
+            "test",
+            quiet=True,
+            color=True,
+            verbosity=0,
+        )
+"""
+
+
+def _renderer_output_program(release_descriptor, output_text):
+    return f"""
+import os
+import threading
+
+from clive.input import TerminalRenderer
+from clive.input import read_input
+
+
+renderer = TerminalRenderer()
+
+
+def write_output():
+    os.read({release_descriptor}, 1)
+    renderer.write({output_text!r})
+    renderer.write("\\x1b[0m")
+    renderer.flush()
+
+
+writer = threading.Thread(target=write_output)
+writer.start()
+prompt = "\\x01\\x1b[48;2;24;24;24m\\x02"
+read_input(prompt, renderer=renderer)
+writer.join()
+renderer.close()
+"""
+
+
+def _blocked_response_session_program(release_descriptor, started_descriptor):
+    return f"""
+import io
+import os
+import tempfile
+from pathlib import Path
+
+from clive.shell import _run_session
+
+
+class Auth:
+    is_authenticated = True
+
+
+class Model:
+    auth = Auth()
+
+    def stream_response(self, input_items):
+        def stream():
+            os.write({started_descriptor}, b"1")
+            os.read({release_descriptor}, 1)
+            text = "<response>done</response>"
+            yield text
+            return {{
+                "output": [{{
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "final",
+                    "content": [{{"type": "output_text", "text": text}}],
+                }}],
+                "usage": None,
+            }}
+
+        return stream()
+
+
+with tempfile.TemporaryDirectory() as directory:
+    session_directory = Path(directory)
+    with (session_directory / "prefix.log").open("w+b") as prefix_log:
+        _run_session(
+            io.StringIO(),
+            prefix_log,
+            io.StringIO(),
+            io.StringIO(),
+            Model(),
+            session_directory,
+            "test",
+            "test",
+            quiet=True,
+            color=True,
+            verbosity=0,
+        )
+"""
+
+
 def _run_editor_with_output(initial_text):
     read_descriptor, write_descriptor = os.pipe()
     program = (
@@ -282,7 +1473,7 @@ def _run_editor_with_output(initial_text):
     os.close(slave)
     os.close(read_descriptor)
     try:
-        output = _read_until(master, ENTRY_BACKGROUND)
+        output = _read_until(master, EDITING_STARTED)
         os.write(master, initial_text)
         output += _read_until(master, initial_text)
         os.write(write_descriptor, b"1")

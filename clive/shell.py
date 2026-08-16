@@ -28,6 +28,7 @@ from clive.codex_auth import CodexAuth
 from clive.codex_auth import CredentialStore
 from clive.input import add_history
 from clive.input import InputStopped
+from clive.input import raw_terminal_input
 from clive.input import read_input
 from clive.input import TerminalRenderer
 from clive.meridian import MeridianEndpoint
@@ -333,7 +334,7 @@ def _run_interactive_session(
         target=run_worker, name="session-worker", daemon=True
     )
     try:
-        with redirect_stdout(renderer):
+        with redirect_stdout(renderer), raw_terminal_input():
             renderer.start()
             worker.start()
             ready.wait()
@@ -345,6 +346,7 @@ def _run_interactive_session(
                         renderer=renderer,
                         defer_submission=True,
                         stop=stop,
+                        input_is_raw=True,
                     )
                 except InputStopped:
                     break

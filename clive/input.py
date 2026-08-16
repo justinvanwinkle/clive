@@ -9,6 +9,7 @@ import termios
 import threading
 import tty
 import unicodedata
+from contextlib import contextmanager
 
 _HISTORY = []
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -23,7 +24,25 @@ def add_history(value):
     _HISTORY.append(value)
 
 
-def read_input(prompt, renderer=None, *, defer_submission=False, stop=None):
+@contextmanager
+def raw_terminal_input():
+    descriptor = sys.stdin.fileno()
+    previous_settings = termios.tcgetattr(descriptor)
+    tty.setraw(descriptor)
+    try:
+        yield
+    finally:
+        termios.tcsetattr(descriptor, termios.TCSADRAIN, previous_settings)
+
+
+def read_input(
+    prompt,
+    renderer=None,
+    *,
+    defer_submission=False,
+    stop=None,
+    input_is_raw=False,
+):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         return input(prompt)
     owns_renderer = renderer is None
@@ -32,7 +51,11 @@ def read_input(prompt, renderer=None, *, defer_submission=False, stop=None):
     renderer.start()
     try:
         return TerminalEditor(
-            prompt, renderer, defer_submission=defer_submission, stop=stop
+            prompt,
+            renderer,
+            defer_submission=defer_submission,
+            stop=stop,
+            input_is_raw=input_is_raw,
         ).read()
     finally:
         if owns_renderer:
@@ -119,8 +142,10 @@ class TerminalRenderer:
             self._snapshot = ("", 0)
             self._pending_submissions = []
             self._is_editing = False
-            self._has_saved_cursor = False
-            self._output_at_line_start = True
+            self._output_column = 0
+            self._output_wrap_pending = False
+            self._overlay_cursor_rows = 0
+            self._overlay_is_visible = False
             while True:
                 command = pending or self._commands.get()
                 command, pending = self._coalesce(command)
@@ -164,7 +189,10 @@ class TerminalRenderer:
             self._start_editing(command[1])
         elif name == "render":
             self._snapshot = (command[1], command[2])
-            self._draw_snapshot()
+            if command[1] or self._pending_submissions:
+                self._draw_snapshot()
+            else:
+                self._erase_editor()
         elif name == "submit":
             self._submit(command[1])
         elif name == "commit_submission":
@@ -187,85 +215,98 @@ class TerminalRenderer:
         self._prompt = prompt
         self._snapshot = ("", 0)
         if self._is_editing:
-            self._draw_snapshot()
             return
         self._is_editing = True
         self._write("\x1b[>1u\x1b[?2004h")
-        self._save_output_cursor()
 
     def _stop_editing(self):
         self._write("\x1b[?2004l\x1b[<u")
         self._is_editing = False
-        self._has_saved_cursor = False
+        self._overlay_is_visible = False
 
     def _submit(self, defer):
         if defer:
-            self._pending_submissions.append(self._snapshot[0])
+            value = self._snapshot[0]
+            self._pending_submissions.append(value)
             self._snapshot = ("", 0)
             self._draw_snapshot()
             return
-        self._restore_output_cursor()
-        self._put_cap("ed", b"\x1b[J")
+        self._erase_editor()
         self._write_colored_text(self._snapshot[0])
         self._write("\r\n")
+        self._output_column = 0
         self._stop_editing()
 
     def _commit_submission(self):
         if not self._pending_submissions:
             message = "no pending input to commit"
             raise RuntimeError(message)
-        self._restore_output_cursor()
-        self._put_cap("ed", b"\x1b[J")
-        if not self._output_at_line_start:
-            self._write("\r\n")
         value = self._pending_submissions.pop(0)
-        self._write_colored_text(value)
-        self._write("\r\n")
-        self._output_at_line_start = True
-        self._save_output_cursor()
-        self._draw_snapshot()
+        columns = shutil.get_terminal_size().columns
+        committed_rows = len(_visual_lines(value, columns))
+        self._overlay_cursor_rows = max(
+            0, self._overlay_cursor_rows - committed_rows
+        )
+        self._output_column = 0
+        self._overlay_is_visible = True
 
     def _write_output(self, text):
-        if not self._is_editing:
-            self._write(text)
-            return
-        self._restore_output_cursor()
-        self._put_cap("ed", b"\x1b[J")
+        if self._is_editing:
+            self._erase_editor()
+        text = text.replace("\r\n", "\n").replace("\n", "\r\n")
         self._write(text)
-        visible = _ANSI_ESCAPE.sub("", text)
-        if visible:
-            self._output_at_line_start = visible.endswith(("\n", "\r"))
-        self._save_output_cursor()
-        self._draw_snapshot()
+        self._update_output_position(text)
+        if self._is_editing:
+            if self._output_wrap_pending:
+                self._write("\r\n")
+                self._output_column = 0
+                self._output_wrap_pending = False
+            self._draw_snapshot()
 
     def _erase_editor(self):
-        self._restore_output_cursor()
+        self._return_to_output_cursor()
         self._put_cap("ed", b"\x1b[J")
+        self._overlay_is_visible = False
 
     def _draw_snapshot(self):
         if not self._is_editing:
             return
+        if not self._snapshot[0] and not self._pending_submissions:
+            return
         text, cursor = self._snapshot
         self._put_cap("civis", b"\x1b[?25l")
         try:
-            self._restore_output_cursor()
-            self._write("\x1b[0m")
-            self._put_cap("ed", b"\x1b[J")
+            self._erase_editor()
             columns = shutil.get_terminal_size().columns
-            if not self._output_at_line_start:
+            rows_from_output = 0
+            if self._output_column:
                 self._write("\r\n")
+                rows_from_output = 1
             for value in self._pending_submissions:
-                self._write_colored_text(value, columns)
+                if value:
+                    self._write_colored_text(value, columns)
+                else:
+                    self._write("\x1b[0m")
+                    self._put_cap("el", b"\x1b[K")
                 self._write("\r\n")
-            self._write_colored_text(text, columns)
-            end_row, _ = _screen_position(text, columns, 0)
-            cursor_row, cursor_column = _screen_position(
-                text[:cursor], columns, 0
-            )
-            if end_row > cursor_row:
-                self._move_up(end_row - cursor_row)
+                rows_from_output += len(_visual_lines(value, columns))
+            cursor_row = 0
+            cursor_column = 0
+            if text:
+                self._write_colored_text(text, columns)
+                end_row, _ = _screen_position(text, columns, 0)
+                cursor_row, cursor_column = _screen_position(
+                    text[:cursor], columns, 0
+                )
+                if end_row > cursor_row:
+                    self._move_up(end_row - cursor_row)
+            else:
+                self._write("\x1b[0m")
+                self._put_cap("el", b"\x1b[K")
             self._write("\r")
             self._move_right(cursor_column)
+            self._overlay_cursor_rows = rows_from_output + cursor_row
+            self._overlay_is_visible = True
         finally:
             self._put_cap("cnorm", b"\x1b[?25h")
 
@@ -282,13 +323,41 @@ class TerminalRenderer:
             if index < len(lines) - 1:
                 self._write("\r\n")
 
-    def _save_output_cursor(self):
-        self._put_cap("sc", b"\x1b7")
-        self._has_saved_cursor = True
+    def _return_to_output_cursor(self):
+        if not self._overlay_is_visible:
+            return
+        if self._overlay_cursor_rows:
+            self._move_up(self._overlay_cursor_rows)
+        self._write("\r")
+        self._move_right(self._output_column)
 
-    def _restore_output_cursor(self):
-        if self._has_saved_cursor:
-            self._put_cap("rc", b"\x1b8")
+    def _update_output_position(self, text):
+        if "\x1b[H" in text or "\x1b[f" in text:
+            self._output_column = 0
+        columns = shutil.get_terminal_size().columns
+        visible = _ANSI_ESCAPE.sub("", text)
+        for character in visible:
+            if character in {"\n", "\r"}:
+                self._output_column = 0
+                self._output_wrap_pending = False
+                continue
+            if character == "\b":
+                self._output_column = max(0, self._output_column - 1)
+                self._output_wrap_pending = False
+                continue
+            if self._output_wrap_pending:
+                self._output_column = 0
+                self._output_wrap_pending = False
+            if character == "\t":
+                self._output_column += 8 - self._output_column % 8
+            else:
+                width = _character_width(character)
+                if self._output_column + width > columns:
+                    self._output_column = 0
+                self._output_column += width
+                if self._output_column == columns:
+                    self._output_column = columns - 1
+                    self._output_wrap_pending = True
 
     def _put_cap(self, name, fallback):
         capability = curses.tigetstr(name) or fallback
@@ -327,7 +396,9 @@ class TerminalRenderer:
 
 
 class TerminalEditor:
-    def __init__(self, prompt, renderer, *, defer_submission, stop):
+    def __init__(
+        self, prompt, renderer, *, defer_submission, stop, input_is_raw
+    ):
         self._prompt = prompt.replace("\x01", "").replace("\x02", "")
         self._renderer = renderer
         self._characters = []
@@ -338,11 +409,14 @@ class TerminalEditor:
         self._editing_finished = False
         self._defer_submission = defer_submission
         self._stop = stop
+        self._input_is_raw = input_is_raw
 
     def read(self):
         input_descriptor = sys.stdin.fileno()
-        previous_settings = termios.tcgetattr(input_descriptor)
-        tty.setraw(input_descriptor)
+        previous_settings = None
+        if not self._input_is_raw:
+            previous_settings = termios.tcgetattr(input_descriptor)
+            tty.setraw(input_descriptor)
         try:
             self._renderer.start_editing(self._prompt)
             self._render()
@@ -356,9 +430,10 @@ class TerminalEditor:
                 if not self._editing_finished:
                     self._renderer.cancel()
             finally:
-                termios.tcsetattr(
-                    input_descriptor, termios.TCSADRAIN, previous_settings
-                )
+                if previous_settings is not None:
+                    termios.tcsetattr(
+                        input_descriptor, termios.TCSADRAIN, previous_settings
+                    )
 
     def _read_key(self, descriptor):
         if self._stop is not None:
