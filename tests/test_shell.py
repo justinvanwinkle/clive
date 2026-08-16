@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from clive.shell import _load_conversation
+from clive.shell import _display_xml
 from clive.shell import _print_header
 from clive.shell import _render_jsonl_records
 from clive.shell import _render_meta_fragments
@@ -193,7 +194,7 @@ def test_tool_calls_run_and_feed_results_back(session_runner, tmp_path):
     tool_client = ToolClient(BuiltinToolServer(tmp_path, undo_manager))
 
     output, prefix_bytes, _, conversation_jsonl = session_runner(
-        "make it\nexit\n", codex, color=False, tool_client=tool_client
+        "make it\nexit\n", codex, color=True, tool_client=tool_client
     )
 
     assert (tmp_path / "made.txt").read_text() == "hello\n"
@@ -206,8 +207,11 @@ def test_tool_calls_run_and_feed_results_back(session_runner, tmp_path):
     output_item = second_request[kinds.index("function_call_output")]
     assert output_item["call_id"] == "call_1"
     assert '"applied"' in output_item["output"]
-    assert "a1 made.txt:applied" in output
-    assert b"<clive>fs: a1 made.txt:applied</clive>\n" in prefix_bytes
+    plain_output = re.sub(r"\x1b\[[0-9;]*m", "", output)
+    assert "Created made.txt" in plain_output
+    assert "+1 -0" in plain_output
+    assert b"<clive><diff>--- /dev/null\n+++ made.txt\n" in prefix_bytes
+    assert b"\x1b[" not in prefix_bytes
     conversation = [
         json.loads(record) for record in conversation_jsonl.splitlines()
     ]
@@ -271,6 +275,50 @@ def test_tool_call_message_labels_multiple_result_payloads():
         "<clive>fs: first ok; second failed\n"
         "[first]\nalpha\n[second]\nbad input</clive>"
     )
+
+
+def test_tool_call_message_logs_a_semantic_raw_diff():
+    diff = (
+        "--- file.py\n"
+        "+++ file.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        " alpha\n"
+        "-before < value\n"
+        "+after > value\n"
+    )
+    output = json.dumps({
+        "results": [{"key": "patch", "status": "applied", "diff": diff}]
+    })
+
+    assert _tool_call_message("fs", output) == (
+        "<clive><diff>--- file.py\n"
+        "+++ file.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        " alpha\n"
+        "-before &lt; value\n"
+        "+after &gt; value\n"
+        "</diff></clive>"
+    )
+
+
+def test_diff_element_renders_file_summary_and_line_numbers(capsys):
+    fragment = (
+        "<clive><diff>--- file.py\n"
+        "+++ file.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        " alpha\n"
+        "-before\n"
+        "+after\n"
+        "</diff></clive>"
+    )
+
+    _display_xml(fragment, color=True)
+
+    output = re.sub(r"\x1b\[[0-9;]*m", "", capsys.readouterr().out)
+    assert "Patched file.py  +1 -1" in output
+    assert "1 1   alpha" in output
+    assert "2   - before" in output
+    assert "  2 + after" in output
 
 
 def test_table_element_rerenders_as_jsonl_lines_arrive():

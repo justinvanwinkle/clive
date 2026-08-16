@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from clive.python_mode import PythonMode
 from clive.tools import BuiltinToolServer
 from clive.tools import ToolClient
 from clive.undo import UndoManager
@@ -37,6 +38,7 @@ def test_responses_tools_lowering_is_stable(workspace):
     assert tool["parameters"]["required"] == ["ops"]
     assert "only operations" in tool["description"]
     assert "no parallel operation" in tool["description"]
+    assert "unique across the whole session" in tool["description"]
     assert tools == client.responses_tools()
 
 
@@ -156,6 +158,12 @@ def test_patch_applies_add_update_and_delete_sections(workspace):
 
     assert results[0]["status"] == "applied"
     assert [f["status"] for f in results[0]["files"]] == ["applied"] * 3
+    assert results[0]["diff"] == "".join(
+        file["diff"] for file in results[0]["files"]
+    )
+    assert "--- keep.py\n+++ keep.py\n" in results[0]["diff"]
+    assert "--- /dev/null\n+++ fresh.py\n" in results[0]["diff"]
+    assert "--- gone.py\n+++ /dev/null\n" in results[0]["diff"]
     assert (tmp_path / "keep.py").read_text() == "a\nB\n"
     assert (tmp_path / "fresh.py").read_text() == "created = True\n"
     assert not (tmp_path / "gone.py").exists()
@@ -182,6 +190,8 @@ def test_patch_reports_partial_success_per_file(workspace):
     assert results[0]["status"] == "partial"
     statuses = {f["path"]: f["status"] for f in results[0]["files"]}
     assert statuses == {"good.py": "applied", "missing.py": "failed"}
+    assert "--- good.py\n+++ good.py\n" in results[0]["diff"]
+    assert "missing.py" not in results[0]["diff"]
     assert (tmp_path / "good.py").read_text() == "new\n"
 
 
@@ -201,6 +211,9 @@ def test_patch_move_renames_while_updating(workspace):
     )
 
     assert results[0]["files"][0]["moved_to"] == "new.py"
+    assert results[0]["files"][0]["diff"].startswith(
+        "--- old.py\n+++ new.py\n"
+    )
     assert not (tmp_path / "old.py").exists()
     assert (tmp_path / "new.py").read_text() == "value = 2\n"
 
@@ -261,6 +274,9 @@ def test_undo_reverts_every_file_of_a_patch(workspace):
     results = run_ops(client, {"key": "u1", "op": "undo", "of": "p1"})
 
     assert results[0]["status"] == "reverted"
+    assert "--- keep.py\n+++ keep.py\n" in results[0]["diff"]
+    assert "--- fresh.py\n+++ /dev/null\n" in results[0]["diff"]
+    assert "--- /dev/null\n+++ gone.py\n" in results[0]["diff"]
     assert (tmp_path / "keep.py").read_text() == "a\n"
     assert not (tmp_path / "fresh.py").exists()
     assert (tmp_path / "gone.py").read_text() == "x\n"
@@ -371,6 +387,94 @@ def test_patch_reports_when_undo_history_was_evicted(tmp_path):
     assert first_result[0]["undoable"] is True
     assert second_result[0]["undoable"] is True
     assert old_undo[0]["status"] == "error"
+
+
+def test_diagnostics_for_missing_file_reports_missing(tmp_path):
+    server = BuiltinToolServer(
+        tmp_path, UndoManager(tmp_path / "session" / "undo")
+    )
+    server.subscribe(PythonMode(tmp_path, ["clive-no-such-binary"]))
+    client = ToolClient(server)
+
+    result = run_ops(
+        client, {"key": "d1", "op": "diagnostics", "path": "absent.py"}
+    )
+
+    assert result[0] == {"key": "d1", "status": "missing", "path": "absent.py"}
+
+
+def test_diagnostics_with_unstartable_server_is_an_error_result(tmp_path):
+    server = BuiltinToolServer(
+        tmp_path, UndoManager(tmp_path / "session" / "undo")
+    )
+    server.subscribe(PythonMode(tmp_path, ["clive-no-such-binary"]))
+    client = ToolClient(server)
+    (tmp_path / "file.py").write_text("x = 1\n")
+
+    result = run_ops(
+        client, {"key": "d1", "op": "diagnostics", "path": "file.py"}
+    )
+
+    assert result[0]["status"] == "error"
+    assert "clive-no-such-binary" in result[0]["reason"]
+
+
+def test_python_patch_applies_when_language_server_cannot_start(tmp_path):
+    server = BuiltinToolServer(
+        tmp_path, UndoManager(tmp_path / "session" / "undo")
+    )
+    server.subscribe(PythonMode(tmp_path, ["clive-no-such-binary"]))
+    client = ToolClient(server)
+    document = patch_document("*** Add File: made.py", "+x = 1")
+
+    result = run_ops(client, {"key": "p1", "op": "patch", "document": document})
+
+    assert result[0]["status"] == "applied"
+    assert (tmp_path / "made.py").read_text() == "x = 1\n"
+    assert "clive-no-such-binary" in result[0]["diagnostics_error"]
+
+
+def test_unexpected_os_error_fails_one_op_and_batch_continues(workspace):
+    tmp_path, _, client = workspace
+    (tmp_path / "blocker").write_text("i am a file\n")
+    (tmp_path / "readable.txt").write_text("still served\n")
+    document = patch_document("*** Add File: blocker/child.py", "+x = 1")
+
+    results = run_ops(
+        client,
+        {"key": "p1", "op": "patch", "document": document},
+        {"key": "r1", "op": "read", "path": "readable.txt"},
+    )
+
+    assert results[0]["status"] == "error"
+    assert "Error" in results[0]["reason"]
+    assert results[1]["status"] == "ok"
+    assert results[1]["content"] == "still served\n"
+
+
+def test_key_reuse_across_server_restart_is_reported_not_raised(tmp_path):
+    undo_directory = tmp_path / "session" / "undo"
+    (tmp_path / "file.py").write_text("a\n")
+    document = patch_document("*** Update File: file.py", "@@", "-a", "+b")
+    first_client = ToolClient(
+        BuiltinToolServer(tmp_path, UndoManager(undo_directory))
+    )
+    run_ops(first_client, {"key": "p1", "op": "patch", "document": document})
+
+    second_client = ToolClient(
+        BuiltinToolServer(tmp_path, UndoManager(undo_directory))
+    )
+    reuse = patch_document("*** Update File: file.py", "@@", "-b", "+c")
+    result = run_ops(
+        second_client, {"key": "p1", "op": "patch", "document": reuse}
+    )
+
+    assert result[0] == {
+        "key": "p1",
+        "status": "error",
+        "reason": "duplicate key",
+    }
+    assert (tmp_path / "file.py").read_text() == "b\n"
 
 
 def test_mutations_notify_subscribers_with_changed_paths(workspace):

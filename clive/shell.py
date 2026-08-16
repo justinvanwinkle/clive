@@ -27,6 +27,7 @@ from clive.auth import NotAuthenticated
 from clive.codex import Codex
 from clive.codex_auth import CodexAuth
 from clive.codex_auth import CredentialStore
+from clive.diff import render_unified_diff
 from clive.input import add_history
 from clive.input import history_values
 from clive.input import InputStopped
@@ -100,6 +101,7 @@ class _XmlTerminalFilter:
         self._wrote_colored_text = False
         self._table = None
         self._rendered_table = ""
+        self._diff = None
         self._parser = expat.ParserCreate()
         self._parser.StartElementHandler = self._start_element
         self._parser.EndElementHandler = self._end_element
@@ -146,6 +148,8 @@ class _XmlTerminalFilter:
                 terminal_width = 80
             self._table = StreamingTable(max_width=terminal_width)
             self._rendered_table = ""
+        elif name == "diff":
+            self._diff = []
         self._styles.append(style)
 
     def _end_element(self, name):
@@ -163,9 +167,16 @@ class _XmlTerminalFilter:
                 else:
                     self._write_text(rendered)
             self._table = None
+        elif name == "diff":
+            if self._color:
+                self._write_diff("".join(self._diff))
+            self._diff = None
         self._styles.pop()
 
     def _write_text(self, text):
+        if self._diff is not None:
+            self._diff.append(text)
+            return
         if not self._color or not text:
             return
         if self._table is not None:
@@ -188,6 +199,15 @@ class _XmlTerminalFilter:
             replacement(self._rendered_table, rendered)
         self._rendered_table = rendered
         self._last_character = rendered[-1]
+
+    def _write_diff(self, document):
+        try:
+            terminal_width = os.get_terminal_size().columns
+        except OSError:
+            terminal_width = 80
+        rendered = render_unified_diff(document, max_width=terminal_width)
+        self._write_raw(rendered, last_character=rendered[-1])
+        self._wrote_colored_text = True
 
     def _write_raw(self, text, *, last_character=None):
         if not text:
@@ -622,12 +642,31 @@ def _request_response(model_client, tool_client, input_items):
 
 
 def _tool_call_message(name, output_text):
+    diff_fragment = _tool_diff_fragment(output_text)
+    if diff_fragment is not None:
+        return diff_fragment
     summary = _summarize_tool_output(output_text)
     text = f"{name}: {summary}"
     details = _tool_output_details(output_text)
     if details:
         text = f"{text}\n{details}"
     return f"<clive>{escape(_legal_xml_text(text))}</clive>"
+
+
+def _tool_diff_fragment(output_text):
+    try:
+        results = json.loads(output_text)["results"]
+    except KeyError, TypeError, ValueError:
+        return None
+    diffs = [
+        result["diff"]
+        for result in results
+        if isinstance(result.get("diff"), str) and result["diff"]
+    ]
+    if not diffs:
+        return None
+    document = "".join(diffs)
+    return f"<clive><diff>{escape(_legal_xml_text(document))}</diff></clive>"
 
 
 def _tool_output_details(output_text):

@@ -132,7 +132,7 @@ def _fit_widths(natural_widths, minimum_widths, max_width):
 
 def _render_row(values, widths, align_right):
     wrapped = [
-        _wrap_display(value, width)
+        wrap_display(value, width)
         for value, width in zip(values, widths, strict=True)
     ]
     height = max(len(lines) for lines in wrapped)
@@ -149,7 +149,7 @@ def _render_row(values, widths, align_right):
     return rendered
 
 
-def _wrap_display(text, width):
+def wrap_display(text, width):
     lines = []
     for paragraph in text.split("\n"):
         if not paragraph:

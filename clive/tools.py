@@ -29,9 +29,21 @@ from clive.undo import UndoUnavailable
 MAX_READ_BYTES = 200_000
 PROTOCOL_VERSION = "2025-06-18"
 
+
+class ModeError(RuntimeError):
+    """A mode subscriber failure the server reports instead of raising.
+
+    Subscribers raise it (or a subclass) for failures of their own
+    machinery, such as an unstartable language server. The tool server
+    converts it into an error field on the affected results so a broken
+    mode degrades diagnostics without discarding file changes.
+    """
+
 FS_DESCRIPTION = (
-    "Batched file operations. Send ops in order; give every op a "
-    "unique short key and read the per-key results.\n"
+    "Batched file operations. Send ops in order; give every op a short "
+    "key that is unique across the whole session (keys from earlier fs "
+    "calls stay reserved; undo refers to them) and read the per-key "
+    "results.\n"
     "- op 'read' with path: returns full content on first read, "
     "'unchanged' when the file still matches what you last saw, or a "
     "unified diff of what changed since then.\n"
@@ -91,7 +103,9 @@ class BuiltinToolServer:
         self._root = Path(root)
         self._served = {}
         self._undo_manager = undo_manager
-        self._used_keys = set()
+        # Persisted undo entries reserve their keys, so a session resumed
+        # after /restart still rejects reuse the undo op could act on.
+        self._used_keys = set(undo_manager.keys())
         self._subscribers = []
 
     def subscribe(self, subscriber):
@@ -143,7 +157,11 @@ class BuiltinToolServer:
             event = {"changes": changes}
             diagnostics = {}
             for subscriber in self._subscribers:
-                subscriber_diagnostics = subscriber.notify_changes(event)
+                try:
+                    subscriber_diagnostics = subscriber.notify_changes(event)
+                except ModeError as error:
+                    self._report_mode_error(results, error)
+                    continue
                 if subscriber_diagnostics:
                     diagnostics.update(subscriber_diagnostics)
             if diagnostics:
@@ -174,6 +192,16 @@ class BuiltinToolServer:
         if key in self._used_keys:
             return {"key": key, "status": "error", "reason": "duplicate key"}
         self._used_keys.add(key)
+        try:
+            return self._dispatch(key, op, changes)
+        except (OSError, ValueError, ModeError) as error:
+            return {
+                "key": key,
+                "status": "error",
+                "reason": f"{type(error).__name__}: {error}",
+            }
+
+    def _dispatch(self, key, op, changes):
         action = op.get("op")
         if action == "read":
             return self._read(key, op)
@@ -191,6 +219,11 @@ class BuiltinToolServer:
             "reason": f"unknown op {action!r}",
         }
 
+    def _report_mode_error(self, results, error):
+        for result in results:
+            if "files" in result:
+                result["diagnostics_error"] = str(error)
+
     def _diagnostics(self, key, op):
         path_value = op.get("path")
         if not isinstance(path_value, str) or not path_value:
@@ -200,6 +233,8 @@ class BuiltinToolServer:
                 "reason": "diagnostics needs a path",
             }
         path = self._resolve(path_value)
+        if not path.is_file():
+            return {"key": key, "status": "missing", "path": path_value}
         for subscriber in self._subscribers:
             diagnostics = subscriber.diagnostics(path)
             if diagnostics is not None:
@@ -313,12 +348,16 @@ class BuiltinToolServer:
             status = "partial"
         else:
             status = "failed"
-        return {
+        result = {
             "key": key,
             "status": status,
             "files": files,
             "undoable": undoable,
         }
+        diff = "".join(file.get("diff", "") for file in files)
+        if diff:
+            result["diff"] = diff
+        return result
 
     def _apply_section(self, section, records, changes):
         action = section["action"]
@@ -340,7 +379,10 @@ class BuiltinToolServer:
                 before=None,
                 kind="created",
             )
-            return {**result, "status": "applied"}
+            diff = _unified_diff(
+                None, section["content"], "/dev/null", path_value
+            )
+            return {**result, "status": "applied", "diff": diff}
         before = self._read_text(path)
         if before is None:
             return {
@@ -353,7 +395,8 @@ class BuiltinToolServer:
             records.append((path, before, None))
             self._served.pop(str(path), None)
             changes.append({"path": str(path), "kind": "deleted"})
-            return {**result, "status": "applied"}
+            diff = _unified_diff(before, None, path_value, "/dev/null")
+            return {**result, "status": "applied", "diff": diff}
         try:
             after = apply_update(before, section["hunks"])
         except PatchError as error:
@@ -363,7 +406,8 @@ class BuiltinToolServer:
             self._write(
                 path, after, records, changes, before=before, kind="modified"
             )
-            return {**result, "status": "applied"}
+            diff = _unified_diff(before, after, path_value, path_value)
+            return {**result, "status": "applied", "diff": diff}
         target = self._resolve(move_to)
         if target.exists():
             return {
@@ -389,7 +433,13 @@ class BuiltinToolServer:
             "kind": "moved",
             "moved_to": str(target),
         })
-        return {**result, "status": "applied", "moved_to": move_to}
+        diff = _unified_diff(before, after, path_value, move_to)
+        return {
+            **result,
+            "status": "applied",
+            "moved_to": move_to,
+            "diff": diff,
+        }
 
     def _undo(self, key, op, changes):
         of = op.get("of")
@@ -406,9 +456,24 @@ class BuiltinToolServer:
                 self._served.pop(change["path"], None)
             else:
                 self._served[change["path"]] = self._read_text(path)
-            changes.append(change)
-            files.append({"path": change["path"], "status": "reverted"})
-        return {"key": key, "status": "reverted", "files": files}
+            changes.append({"path": change["path"], "kind": change["kind"]})
+            path_value = self._display_path(path)
+            fromfile = "/dev/null" if change["before"] is None else path_value
+            tofile = "/dev/null" if change["after"] is None else path_value
+            diff = _unified_diff(
+                change["before"], change["after"], fromfile, tofile
+            )
+            files.append({
+                "path": path_value,
+                "status": "reverted",
+                "diff": diff,
+            })
+        return {
+            "key": key,
+            "status": "reverted",
+            "files": files,
+            "diff": "".join(file["diff"] for file in files),
+        }
 
     def _write(self, path, content, records, changes, *, before, kind):
         self._write_bytes(path, content)
@@ -433,6 +498,12 @@ class BuiltinToolServer:
         if not path.is_absolute():
             path = self._root / path
         return path
+
+    def _display_path(self, path):
+        try:
+            return str(path.relative_to(self._root))
+        except ValueError:
+            return str(path)
 
 
 class ToolClient:
@@ -505,3 +576,15 @@ def _tool_text(text, *, is_error=False):
 
 def _argument_error(message):
     return _tool_text(json.dumps({"error": message}), is_error=True)
+
+
+def _unified_diff(before, after, fromfile, tofile):
+    before_lines = [] if before is None else before.splitlines(keepends=True)
+    after_lines = [] if after is None else after.splitlines(keepends=True)
+    lines = difflib.unified_diff(
+        before_lines,
+        after_lines,
+        fromfile=fromfile,
+        tofile=tofile,
+    )
+    return "".join(lines)

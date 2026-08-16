@@ -24,7 +24,12 @@ Mode routing and concrete language plugins are `PLANNED`.
 - The built-in generic file tool implements batched reads, V4A patches, and
   undo while mode routing remains planned. It also executes shell commands
   through `zsh` in the workspace root.
-- Each operation has a unique key and receives an individual result.
+- Each operation has a key that is unique across the whole session and
+  receives an individual result. Keys recorded in persisted undo history
+  stay reserved after a restart resumes the session.
+- An operation that fails unexpectedly (for example a filesystem error)
+  produces an error result for its key; the remaining operations in the
+  batch still execute.
 - Patch file sections apply independently, so one failed section does not
   discard successful sections.
 - A move rejects an existing destination without changing either file. It
@@ -32,7 +37,12 @@ Mode routing and concrete language plugins are `PLANNED`.
 - Malformed tool argument envelopes return tool errors instead of terminating
   the session.
 - The file tool accepts an explicit diagnostics operation. Python diagnostics
-  are served by the built-in Python mode; unsupported file types are reported.
+  are served by the built-in Python mode; unsupported file types are reported,
+  and diagnostics for a missing file report `missing`.
+- A mode failure degrades instead of ending the session: when a mode cannot
+  serve diagnostics after a mutation (for example its language server cannot
+  start), the file changes stand and each mutating result carries a
+  `diagnostics_error` explaining why diagnostics are unavailable.
 
 ## Python Mode
 

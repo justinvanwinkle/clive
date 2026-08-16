@@ -6,8 +6,10 @@ from pathlib import Path
 from urllib.parse import unquote
 from urllib.parse import urlparse
 
+from clive.tools import ModeError
 
-class LspError(RuntimeError):
+
+class LspError(ModeError):
     pass
 
 

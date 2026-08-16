@@ -32,6 +32,9 @@ class UndoManager:
         self._index_path = self._directory / "index.json"
         self._entries = self._load_index()
 
+    def keys(self):
+        return frozenset(entry["key"] for entry in self._entries)
+
     def remember(self, key: str, records: list[UndoRecord]) -> bool:
         if any(entry["key"] == key for entry in self._entries):
             message = f"undo key {key!r} is already retained"
@@ -68,13 +71,18 @@ class UndoManager:
             for record in reversed(payload["records"])
         ]
         changes = []
-        for path, desired, kind in plans:
+        for path, current, desired, kind in plans:
             if desired is None:
                 path.unlink()
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(desired.encode("utf-8"))
-            changes.append({"path": str(path), "kind": kind})
+            changes.append({
+                "path": str(path),
+                "kind": kind,
+                "before": current,
+                "after": desired,
+            })
         payload_path.unlink()
         self._entries.remove(entry)
         self._write_index()
@@ -85,13 +93,14 @@ class UndoManager:
         before = record["before"]
         after = record["after"]
         if before is None:
-            if _read_text(path) != after:
+            current = _read_text(path)
+            if current != after:
                 raise _conflict(path)
-            return path, None, "deleted"
+            return path, current, None, "deleted"
         if after is None:
             if path.exists():
                 raise _conflict(path)
-            return path, before, "created"
+            return path, None, before, "created"
         current = _read_text(path)
         if current is None:
             raise _conflict(path)
@@ -99,7 +108,7 @@ class UndoManager:
             desired = _apply_reverse(current, _reverse_hunks(after, before))
         except ValueError as error:
             raise _conflict(path) from error
-        return path, desired, "modified"
+        return path, current, desired, "modified"
 
     def _evict_until_fits(self, incoming_size):
         retained = sum(entry["size"] for entry in self._entries)
