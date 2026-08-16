@@ -10,16 +10,13 @@ LIGHT_GREY = "38;2;180;180;180"
 MUTED = "38;2;120;120;120"
 REMOVED = "38;2;224;108;117;48;2;55;31;35"
 
-_HUNK_HEADER = re.compile(
-    r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@"
-)
+_HUNK_HEADER = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
 def render_unified_diff(document, *, max_width, color=True):
     files = _parse_unified_diff(document)
     return "\n\n".join(
-        _render_file(file, max_width=max_width, color=color)
-        for file in files
+        _render_file(file, max_width=max_width, color=color) for file in files
     )
 
 
@@ -65,8 +62,13 @@ def _parse_hunk(lines, index, file):
     index += 1
     while old_remaining or new_remaining:
         if index >= len(lines):
-            raise ValueError("unified diff hunk ended early")
+            message = "unified diff hunk ended early"
+            raise ValueError(message)
         line = lines[index]
+        if line.startswith("\\ No newline"):
+            file["rows"].append({"kind": "meta", "text": line})
+            index += 1
+            continue
         kind = line[:1]
         text = line[1:]
         if kind == " ":
@@ -88,9 +90,6 @@ def _parse_hunk(lines, index, file):
         else:
             message = f"invalid unified diff line: {line!r}"
             raise ValueError(message)
-        index += 1
-    if index < len(lines) and lines[index].startswith("\\ No newline"):
-        file["rows"].append({"kind": "meta", "text": lines[index]})
         index += 1
     return index
 
@@ -127,10 +126,7 @@ def _render_file(file, *, max_width, color):
     number_width = len(str(largest_line))
     rows = [
         _render_row(
-            row,
-            number_width=number_width,
-            max_width=max_width,
-            color=color,
+            row, number_width=number_width, max_width=max_width, color=color
         )
         for row in file["rows"]
     ]
@@ -161,11 +157,9 @@ def _render_row(row, *, number_width, max_width, color):
     continuation = " " * len(gutter)
     lines = [f"{gutter}{wrapped[0]}"]
     lines.extend(f"{continuation}{line}" for line in wrapped[1:])
-    style = {
-        "added": ADDED,
-        "removed": REMOVED,
-        "context": LIGHT_GREY,
-    }[row["kind"]]
+    style = {"added": ADDED, "removed": REMOVED, "context": LIGHT_GREY}[
+        row["kind"]
+    ]
     return "\n".join(_style(line, style, color) for line in lines)
 
 

@@ -8,22 +8,28 @@ Clive will delegate file-specific behavior to mode MCP servers. The model uses
 one file-tool interface and does not select or communicate with modes directly.
 Mode routing and concrete language plugins are `PLANNED`.
 
-## Identification
+## Identification (`PLANNED`)
 
-- `FileIdentifier` identifies a file type without knowing which mode servers
-  are available.
-- Known filename extensions take precedence over shebangs.
+- A file identifier will identify a file type without knowing which mode
+  servers are available.
+- Known filename extensions will take precedence over shebangs.
 - Files without a known extension may be identified from Python and JavaScript
   shebangs.
-- An unknown UTF-8 file is text, and an unknown file containing binary data is
-  binary.
-- A missing file is text so a plain-text mode can create it.
+- An unknown UTF-8 file will be text, and an unknown file containing binary
+  data will be binary.
+- A missing file will be text so a plain-text mode can create it.
 
 ## Current Generic File Tool
 
 - The built-in generic file tool implements batched reads, V4A patches, and
   undo while mode routing remains planned. It also executes shell commands
   through `zsh` in the workspace root.
+- Shell commands are bounded. A command that exceeds
+  `[tools].shell_timeout_seconds` (default 120) is killed and reports a
+  `timeout` status with the output produced so far. Output longer than
+  `[tools].max_shell_output_bytes` (default 200000) is truncated with a
+  visible marker and the result reports `truncated`. Both bounds favor
+  keeping the session responsive over output completeness.
 - Each operation has a key that is unique across the whole session and
   receives an individual result. Keys recorded in persisted undo history
   stay reserved after a restart resumes the session.
@@ -32,6 +38,11 @@ Mode routing and concrete language plugins are `PLANNED`.
   batch still execute.
 - Patch file sections apply independently, so one failed section does not
   discard successful sections.
+- Successful patch and undo results contain standard unified diffs generated
+  from the content before and after the applied mutation. Added and restored
+  files diff from `/dev/null`, deleted files diff to `/dev/null`, and moves use
+  the source and destination paths. Partial results include diffs only for
+  sections that were applied.
 - A move rejects an existing destination without changing either file. It
   writes a new destination before removing the source.
 - Malformed tool argument envelopes return tool errors instead of terminating
@@ -61,30 +72,40 @@ Mode routing and concrete language plugins are `PLANNED`.
 - Built-in and future external mode servers expose equivalent MCP behavior.
 - MCP message parsing, tool dispatch, and transport do not belong to plugins.
 
-## Plugin Contract
+## Current Subscriber Contract
 
-- The `FilePlugin` and `LanguagePlugin` Python protocols are implemented.
-- Concrete plain-text and language plugins are `PLANNED`.
-- A file plugin has a stable name and declares the file types it understands.
-- Every file plugin implements file reads, patches, undo, and change
+Until mode routing exists, the built-in tool server talks to modes through a
+minimal subscriber contract, implemented today by the Python mode:
+
+- `notify_changes(event)` receives the changed paths after a mutating batch
+  and returns a mapping of resolved paths to normalized diagnostics.
+- `diagnostics(path)` returns normalized diagnostics for a supported file or
+  `None` for an unsupported one.
+- A subscriber reports failures of its own machinery by raising `ModeError`;
+  the server degrades as described above instead of ending the session.
+
+## Plugin Contract (`PLANNED`)
+
+- A file plugin will have a stable name and declare the file types it
+  understands.
+- Every file plugin will implement file reads, patches, undo, and change
   notifications.
-- A language plugin additionally implements symbol reads, definition lookup,
-  reference lookup, diagnostics, and structural import insertion.
-- The mode MCP server translates MCP tool calls into these plugin operations and
-  translates plugin results back into MCP content.
+- A language plugin will additionally implement symbol reads, definition
+  lookup, reference lookup, diagnostics, and structural import insertion.
+- The mode MCP server will translate MCP tool calls into these plugin
+  operations and translate plugin results back into MCP content.
 
-## Selection
+## Selection (`PLANNED`)
 
-- `FileIdentifier` and `ModeRegistry` are implemented, but application routing
-  through the registry is `PLANNED`.
-- A configured mode is selected when it is registered and declares support for
-  the identified file type.
-- Invalid configured selections fail instead of silently choosing another mode.
+- A configured mode will be selected when it is registered and declares
+  support for the identified file type.
+- Invalid configured selections will fail instead of silently choosing another
+  mode.
 - Without configuration, the supporting mode with the lexically smallest name
-  is selected. Registration order does not affect the result.
-- If no registered mode supports the file type, Clive uses the configured
+  will be selected. Registration order will not affect the result.
+- If no registered mode supports the file type, Clive will use the configured
   fallback mode.
-- Duplicate mode names are rejected.
+- Duplicate mode names will be rejected.
 
 ## Undo
 

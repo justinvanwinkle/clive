@@ -4,6 +4,8 @@ from clive.openai import ResponsesClient
 
 
 class Codex:
+    supports_tools = True
+
     def __init__(self, auth, config, system_prompt, session_id):
         self.auth = auth
         self.provider = "codex"

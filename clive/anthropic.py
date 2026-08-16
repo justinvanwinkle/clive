@@ -68,6 +68,8 @@ class ClaudeSubscriptionAuth:
 
 
 class Anthropic:
+    supports_tools = False
+
     def __init__(
         self, auth, config, system_prompt, *, session_id=None, gateway=None
     ):
@@ -86,7 +88,10 @@ class Anthropic:
         if self._gateway is not None:
             self._gateway.close()
 
-    def stream_response(self, input_items):
+    def stream_response(self, input_items, tools=None):
+        if tools:
+            message = "the anthropic provider does not support tools"
+            raise ValueError(message)
         endpoint = self._config["endpoint"]
         headers = self.auth.request_headers()
         if self._gateway is not None:

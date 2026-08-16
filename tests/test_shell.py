@@ -11,8 +11,11 @@ from pathlib import Path
 
 import pytest
 
-from clive.shell import _load_conversation
+from clive.auth import NotAuthenticated
+from clive.diff import render_unified_diff
+from clive.http import HttpError
 from clive.shell import _display_xml
+from clive.shell import _load_conversation
 from clive.shell import _print_header
 from clive.shell import _render_jsonl_records
 from clive.shell import _render_meta_fragments
@@ -26,6 +29,7 @@ from clive.shell import load_config
 from clive.shell import main
 from clive.shell import RestartRequested
 from clive.shell import run_shell_command
+from clive.table import display_width
 from clive.tools import BuiltinToolServer
 from clive.tools import ToolClient
 from clive.undo import UndoManager
@@ -154,6 +158,36 @@ class FakeShellToolCodex(FakeToolCodex):
         }
 
 
+class FlakyCodex(FakeCodex):
+    """Fails the first stream mid-response, then behaves normally."""
+
+    def __init__(self, *responses, usage=None):
+        super().__init__(*responses, usage=usage)
+        self._failed = False
+
+    def stream_response(self, input_items):
+        if self._failed:
+            return super().stream_response(input_items)
+        self._failed = True
+        self.inputs.append(json.loads(json.dumps(input_items)))
+
+        def failing_stream():
+            yield "<response>par"
+            raise HttpError(500, "server exploded")
+
+        return failing_stream()
+
+
+class ToolRoundFailingCodex(FakeToolCodex):
+    """Refuses the follow-up request after a successful tool round."""
+
+    def stream_response(self, input_items, tools=None):
+        if len(self.inputs) == 1:
+            message = "Not signed in. Run 'login'."
+            raise NotAuthenticated(message)
+        return super().stream_response(input_items, tools)
+
+
 @pytest.fixture
 def session_runner(monkeypatch, tmp_path):
     def run(terminal_input, codex, *, color, verbosity=0, tool_client=None):
@@ -251,6 +285,50 @@ def test_shell_tool_result_is_visible_and_preserved_in_every_history(
     assert second_request_result == tool_result
 
 
+def test_stream_failure_returns_to_prompt_and_session_continues(session_runner):
+    codex = FlakyCodex(["<response>recovered</response>"])
+
+    output, _, _, conversation_jsonl = session_runner(
+        "first\nsecond\nexit\n", codex, color=False
+    )
+
+    assert "request failed" in output
+    assert "HTTP 500" in output
+    assert "recovered" in output
+    conversation = [
+        json.loads(record) for record in conversation_jsonl.splitlines()
+    ]
+    texts = [item["content"][0]["text"] for item in conversation]
+    assert texts == [
+        "<user>first</user>",
+        "<user>second</user>",
+        "<response>recovered</response>",
+    ]
+
+
+def test_tool_round_failure_returns_to_prompt_with_history_intact(
+    session_runner, tmp_path
+):
+    codex = ToolRoundFailingCodex()
+    undo_manager = UndoManager(tmp_path / "session" / "undo")
+    tool_client = ToolClient(BuiltinToolServer(tmp_path, undo_manager))
+
+    output, _, _, conversation_jsonl = session_runner(
+        "make it\nexit\n", codex, color=False, tool_client=tool_client
+    )
+
+    assert "Not signed in. Run 'login'." in output
+    assert (tmp_path / "made.txt").read_text() == "hello\n"
+    conversation = [
+        json.loads(record) for record in conversation_jsonl.splitlines()
+    ]
+    kinds = [item.get("type") for item in conversation]
+    assert "function_call" in kinds
+    call_item = conversation[kinds.index("function_call")]
+    output_item = conversation[kinds.index("function_call_output")]
+    assert output_item["call_id"] == call_item["call_id"]
+
+
 def test_tool_call_message_displays_shell_output_as_escaped_text():
     output = json.dumps({
         "results": [
@@ -301,6 +379,30 @@ def test_tool_call_message_logs_a_semantic_raw_diff():
     )
 
 
+def test_tool_call_message_keeps_partial_patch_failures_after_diff():
+    output = json.dumps({
+        "results": [
+            {
+                "key": "patch",
+                "status": "partial",
+                "diff": "--- a\n+++ a\n",
+                "files": [
+                    {
+                        "path": "missing.py",
+                        "status": "failed",
+                        "reason": "file is missing",
+                    }
+                ],
+            }
+        ]
+    })
+
+    assert _tool_call_message("fs", output) == (
+        "<clive><diff>--- a\n+++ a\n</diff>\n"
+        "missing.py: file is missing</clive>"
+    )
+
+
 def test_diff_element_renders_file_summary_and_line_numbers(capsys):
     fragment = (
         "<clive><diff>--- file.py\n"
@@ -319,6 +421,84 @@ def test_diff_element_renders_file_summary_and_line_numbers(capsys):
     assert "1 1   alpha" in output
     assert "2   - before" in output
     assert "  2 + after" in output
+
+
+@pytest.mark.parametrize(
+    ("diff", "title"),
+    [
+        ("--- /dev/null\n+++ new.py\n", "Created new.py  +0 -0"),
+        ("--- old.py\n+++ /dev/null\n", "Deleted old.py  +0 -0"),
+        ("--- old.py\n+++ new.py\n", "Moved old.py -> new.py  +0 -0"),
+    ],
+)
+def test_diff_renderer_labels_file_operations(diff, title):
+    assert render_unified_diff(diff, max_width=80, color=False) == title
+
+
+def test_diff_renderer_wraps_content_inside_terminal_width():
+    diff = (
+        "--- file.py\n"
+        "+++ file.py\n"
+        "@@ -1 +1 @@\n"
+        "-abcdefghijklmnop\n"
+        "+qrstuvwxyzabcdef\n"
+    )
+
+    rendered = render_unified_diff(diff, max_width=12, color=False)
+    body = rendered.splitlines()[2:]
+
+    assert len(body) > 2
+    assert all(display_width(line) <= 12 for line in body)
+
+
+def strip_ansi(text):
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+
+def test_malformed_model_xml_degrades_to_raw_output():
+    output = io.StringIO()
+    with redirect_stdout(output):
+        with _XmlTerminalFilter(color=True) as terminal_filter:
+            terminal_filter.feed("<response>ok ")
+            terminal_filter.feed("& broken</wrong>")
+            terminal_filter.feed(" tail")
+
+    plain = strip_ansi(output.getvalue())
+    assert "ok " in plain
+    assert "& broken</wrong>" in plain
+    assert " tail" in plain
+
+
+def test_invalid_or_missing_span_color_renders_with_parent_style():
+    output = io.StringIO()
+    with redirect_stdout(output):
+        with _XmlTerminalFilter(color=True) as terminal_filter:
+            terminal_filter.feed(
+                '<response><span color="nope">first</span>'
+                "<span>second</span></response>"
+            )
+
+    plain = strip_ansi(output.getvalue())
+    assert "first" in plain
+    assert "second" in plain
+
+
+def test_invalid_table_jsonl_degrades_without_losing_text(capsys):
+    with _XmlTerminalFilter(color=True) as terminal_filter:
+        terminal_filter.feed("<response><table>\n")
+        terminal_filter.feed("not json at all\n")
+        terminal_filter.feed("</table>after</response>")
+
+    plain = strip_ansi(capsys.readouterr().out)
+    assert "not json at all" in plain
+    assert "after" in plain
+
+
+def test_no_color_output_passes_malformed_xml_through(capsys):
+    with _XmlTerminalFilter(color=False) as terminal_filter:
+        terminal_filter.feed("plain & <broken\n")
+
+    assert "plain & <broken" in capsys.readouterr().out
 
 
 def test_table_element_rerenders_as_jsonl_lines_arrive():
@@ -770,12 +950,79 @@ def test_main_reports_anthropic_subscription_authentication(
     main()
 
     terminal_output = capsys.readouterr().out
-    header = terminal_output.splitlines()[:4]
+    header = [
+        line
+        for line in terminal_output.splitlines()
+        if not line.startswith("tools disabled")
+    ][:4]
     assert header[0] == "CLIVE / 0.1.0"
     assert header[1] == "  model    anthropic / test-claude"
     assert header[2] == "  auth     signed in"
     assert header[3].startswith("  session  ")
     assert "Authenticated." in terminal_output
+
+
+def test_main_reports_tools_unsupported_for_anthropic(
+    tmp_path, monkeypatch, capsys
+):
+    claude_path = tmp_path / "claude"
+    claude_path.write_text(
+        '#!/bin/sh\nprintf \'{"loggedIn":true,"subscriptionType":"max"}\\n\'\n'
+    )
+    claude_path.chmod(claude_path.stat().st_mode | stat.S_IXUSR)
+    config_path = tmp_path / "clive.toml"
+    config_path.write_text(
+        'session_root = "sessions"\nprovider = "anthropic"\n'
+        '[anthropic]\nmodel = "test-claude"\nauthentication = "subscription"\n'
+        f'[anthropic.subscription]\nclaude_command = ["{claude_path}"]\n'
+    )
+    monkeypatch.setattr(sys, "argv", ["clive", "--config", str(config_path)])
+    monkeypatch.setattr(sys, "stdin", io.StringIO("exit\n"))
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    main()
+
+    terminal_output = capsys.readouterr().out
+    assert (
+        "tools disabled: the anthropic provider does not support them"
+        in terminal_output
+    )
+
+
+def test_restart_into_a_different_provider_starts_a_new_conversation(
+    tmp_path, monkeypatch, capsys
+):
+    claude_path = tmp_path / "claude"
+    claude_path.write_text(
+        '#!/bin/sh\nprintf \'{"loggedIn":true,"subscriptionType":"max"}\\n\'\n'
+    )
+    claude_path.chmod(claude_path.stat().st_mode | stat.S_IXUSR)
+    config_path = tmp_path / "clive.toml"
+    config_path.write_text(
+        'session_root = "sessions"\nprovider = "anthropic"\n'
+        '[anthropic]\nmodel = "test-claude"\nauthentication = "subscription"\n'
+        f'[anthropic.subscription]\nclaude_command = ["{claude_path}"]\n'
+    )
+    session_directory = tmp_path / "sessions" / "ABCDEFGH_session"
+    session_directory.mkdir(parents=True)
+    codex_item = {"type": "reasoning", "encrypted_content": "opaque"}
+    (session_directory / "conversation.jsonl").write_text(
+        json.dumps(codex_item) + "\n"
+    )
+    (session_directory / ".restart-history.json").write_text(
+        json.dumps({"history": ["earlier input"], "provider": "codex"})
+    )
+    monkeypatch.setenv("_CLIVE_RESTARTED", "1")
+    monkeypatch.setenv("_CLIVE_RESTART_SESSION", str(session_directory))
+    monkeypatch.setattr(sys, "argv", ["clive", "--config", str(config_path)])
+    monkeypatch.setattr(sys, "stdin", io.StringIO("exit\n"))
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    main()
+
+    terminal_output = capsys.readouterr().out
+    assert "provider changed" in terminal_output
+    assert "new conversation" in terminal_output
 
 
 def test_main_colorizes_terminal_output(tmp_path, monkeypatch):

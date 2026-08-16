@@ -179,3 +179,19 @@ def test_stream_response_includes_tools_in_payload(responses_server):
     list(stream)
 
     assert received["payload"]["tools"] == tools
+
+
+def test_codex_declares_tool_support():
+    client = Codex(
+        FakeAuth(),
+        {
+            "endpoint": "https://example.invalid",
+            "model": "test-model",
+            "originator": "clive",
+            "reasoning_effort": "medium",
+        },
+        "system prompt",
+        "ABCDEFGH",
+    )
+
+    assert client.supports_tools is True

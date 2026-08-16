@@ -10,9 +10,13 @@ class StreamingTable:
         self._buffer = ""
         self._columns = []
         self._rows = []
+        # Everything ever fed, kept so a caller can fall back to the
+        # raw text when the table content turns out to be invalid.
+        self.raw = ""
 
     def feed(self, text):
         self._buffer += text
+        self.raw += text
         rendered = []
         while "\n" in self._buffer:
             line, self._buffer = self._buffer.split("\n", maxsplit=1)

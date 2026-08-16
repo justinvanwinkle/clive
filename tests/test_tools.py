@@ -74,6 +74,20 @@ def test_read_serves_content_then_marker_then_diff(workspace):
     assert "+gamma" in third[0]["diff"]
 
 
+def test_read_ledger_identifies_a_file_across_path_spellings(workspace):
+    tmp_path, _, client = workspace
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "notes.txt").write_text("alpha\n")
+
+    first = run_ops(
+        client, {"key": "r1", "op": "read", "path": "sub/../notes.txt"}
+    )
+    second = run_ops(client, {"key": "r2", "op": "read", "path": "notes.txt"})
+
+    assert first[0]["status"] == "ok"
+    assert second[0]["status"] == "unchanged"
+
+
 def test_read_reports_missing_and_binary_files(workspace):
     tmp_path, _, client = workspace
     (tmp_path / "blob.bin").write_bytes(b"\xff\xfe\x00")
@@ -127,6 +141,47 @@ def test_shell_changes_are_visible_to_later_batch_operations(workspace):
 
     assert results[0]["status"] == "ok"
     assert results[1]["content"] == "generated\n"
+
+
+def test_shell_command_times_out_with_partial_output(tmp_path):
+    server = BuiltinToolServer(
+        tmp_path,
+        UndoManager(tmp_path / "session" / "undo"),
+        shell_timeout_seconds=0.2,
+    )
+    client = ToolClient(server)
+
+    result = run_ops(
+        client,
+        {"key": "s1", "op": "shell", "command": "print -r -- early; sleep 5"},
+    )[0]
+
+    assert result["status"] == "timeout"
+    assert "0.2" in result["reason"]
+    assert "early" in result["output"]
+
+
+def test_shell_output_is_truncated_with_a_visible_marker(tmp_path):
+    server = BuiltinToolServer(
+        tmp_path,
+        UndoManager(tmp_path / "session" / "undo"),
+        max_shell_output_bytes=100,
+    )
+    client = ToolClient(server)
+
+    result = run_ops(
+        client,
+        {
+            "key": "s1",
+            "op": "shell",
+            "command": "head -c 1000 /dev/zero | tr '\\0' 'x'",
+        },
+    )[0]
+
+    assert result["status"] == "ok"
+    assert result["truncated"] is True
+    assert result["output"].startswith("x" * 100)
+    assert "[output truncated at 100 bytes]" in result["output"]
 
 
 def test_shell_requires_string_command(workspace):
@@ -211,11 +266,41 @@ def test_patch_move_renames_while_updating(workspace):
     )
 
     assert results[0]["files"][0]["moved_to"] == "new.py"
-    assert results[0]["files"][0]["diff"].startswith(
-        "--- old.py\n+++ new.py\n"
-    )
+    assert results[0]["files"][0]["diff"].startswith("--- old.py\n+++ new.py\n")
     assert not (tmp_path / "old.py").exists()
     assert (tmp_path / "new.py").read_text() == "value = 2\n"
+
+
+def test_patch_move_without_content_change_still_reports_diff(workspace):
+    tmp_path, _, client = workspace
+    (tmp_path / "old.py").write_text("value = 1\n")
+    document = patch_document(
+        "*** Update File: old.py",
+        "*** Move to: new.py",
+        "@@",
+        "-value = 1",
+        "+value = 1",
+    )
+
+    result = run_ops(
+        client, {"key": "p1", "op": "patch", "document": document}
+    )[0]
+
+    assert result["diff"] == "--- old.py\n+++ new.py\n"
+
+
+def test_patch_diff_marks_missing_final_newlines(workspace):
+    tmp_path, _, client = workspace
+    (tmp_path / "file.txt").write_text("before")
+    document = patch_document(
+        "*** Update File: file.txt", "@@", "-before", "+after"
+    )
+
+    result = run_ops(
+        client, {"key": "p1", "op": "patch", "document": document}
+    )[0]
+
+    assert result["diff"].count("\\ No newline at end of file") == 2
 
 
 def test_patch_move_rejects_existing_destination_without_data_loss(workspace):

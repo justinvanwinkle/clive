@@ -12,6 +12,7 @@ import webbrowser
 from contextlib import nullcontext
 from contextlib import redirect_stdout
 from contextlib import suppress
+from http.client import HTTPException
 from importlib.metadata import version
 from importlib.resources import files
 from pathlib import Path
@@ -28,6 +29,7 @@ from clive.codex import Codex
 from clive.codex_auth import CodexAuth
 from clive.codex_auth import CredentialStore
 from clive.diff import render_unified_diff
+from clive.http import HttpError
 from clive.input import add_history
 from clive.input import history_values
 from clive.input import InputStopped
@@ -102,6 +104,7 @@ class _XmlTerminalFilter:
         self._table = None
         self._rendered_table = ""
         self._diff = None
+        self._degraded = False
         self._parser = expat.ParserCreate()
         self._parser.StartElementHandler = self._start_element
         self._parser.EndElementHandler = self._end_element
@@ -118,16 +121,42 @@ class _XmlTerminalFilter:
             self._finish_output()
 
     def feed(self, fragment):
-        if not self._color:
+        if not self._color or self._degraded:
             self._write_raw(fragment)
-        self._parser.Parse(fragment)
+            return
+        try:
+            self._parser.Parse(fragment)
+        except expat.ExpatError:
+            self._degrade(fragment)
 
     def close(self):
+        if not self._color or self._degraded:
+            self._finish_output()
+            return
         try:
             is_final = True
             self._parser.Parse("</stream>", is_final)
+        except expat.ExpatError:
+            self._degrade("")
         finally:
             self._finish_output()
+
+    def _degrade(self, fragment):
+        # Model output is untrusted; malformed XML switches to raw
+        # passthrough for the rest of the response instead of raising.
+        self._degraded = True
+        buffered = []
+        if self._table is not None:
+            buffered.append(self._table.raw)
+            self._table = None
+        if self._diff is not None:
+            buffered.append("".join(self._diff))
+            self._diff = None
+        pending = "".join(buffered)
+        if pending:
+            self._write_styled(pending)
+        if fragment:
+            self._write_raw(f"\x1b[0m{fragment}")
 
     def _start_element(self, name, attributes):
         if name == "stream":
@@ -138,7 +167,11 @@ class _XmlTerminalFilter:
         elif name == "clive":
             style = YELLOW
         elif name == "span":
-            style = _truecolor(attributes["color"])
+            # An invalid or missing color inherits the parent style; a
+            # model formatting mistake must not end the stream.
+            span_style = _truecolor(attributes.get("color"))
+            if span_style is not None:
+                style = span_style
         elif name == "ref":
             style = f"4;{CYAN}"
         elif name == "table":
@@ -156,20 +189,25 @@ class _XmlTerminalFilter:
         if name == "stream":
             return
         if name == "table":
-            if self._color:
+            if self._color and self._table is not None:
                 table = self._table
-                assert table is not None
-                rendered = table.finish()
-                self._table = None
-                if _can_replace_output():
-                    if rendered != self._rendered_table:
-                        self._replace_table(rendered)
+                try:
+                    rendered = table.finish()
+                except ValueError:
+                    self._abandon_table()
                 else:
-                    self._write_text(rendered)
+                    self._table = None
+                    if _can_replace_output():
+                        if rendered != self._rendered_table:
+                            self._replace_table(rendered)
+                    else:
+                        self._write_text(rendered)
             self._table = None
         elif name == "diff":
             if self._color:
-                self._write_diff("".join(self._diff))
+                diff = self._diff
+                assert diff is not None
+                self._write_diff("".join(diff))
             self._diff = None
         self._styles.pop()
 
@@ -180,13 +218,28 @@ class _XmlTerminalFilter:
         if not self._color or not text:
             return
         if self._table is not None:
-            for rendered in self._table.feed(text):
-                self._replace_table(rendered)
+            try:
+                for rendered in self._table.feed(text):
+                    self._replace_table(rendered)
+            except ValueError:
+                self._abandon_table()
             return
+        self._write_styled(text)
+
+    def _write_styled(self, text):
         style = self._styles[-1]
         prefix = "\x1b[0m" if style is None else f"\x1b[{style}m"
         self._write_raw(f"{prefix}{text}", last_character=text[-1])
         self._wrote_colored_text = True
+
+    def _abandon_table(self):
+        # Invalid table JSONL degrades to the raw text the model sent;
+        # only the table rendering is lost, not the data.
+        table = self._table
+        assert table is not None
+        self._table = None
+        if table.raw:
+            self._write_styled(table.raw)
 
     def _replace_table(self, rendered):
         replacement = getattr(sys.stdout, "replace_output", None)
@@ -253,25 +306,42 @@ def main():
         return
 
     config = load_config(arguments.config)
+    provider_switch_notice = None
     if restarted_session is None:
         session_directory = create_session_directory(config.session_root)
         conversation = []
     else:
         session_directory = Path(restarted_session)
-        conversation = _load_conversation(
-            session_directory / "conversation.jsonl"
-        )
-        _restore_restart_history(session_directory)
+        previous_provider = _restore_restart_history(session_directory)
+        if previous_provider not in (None, config.provider):
+            # Conversation items are provider-specific wire formats; a
+            # resumed conversation from another provider cannot be sent.
+            _retire_conversation(session_directory, previous_provider)
+            conversation = []
+            provider_switch_notice = (
+                f"provider changed from {previous_provider} to "
+                f"{config.provider}; starting a new conversation"
+            )
+        else:
+            conversation = _load_conversation(
+                session_directory / "conversation.jsonl"
+            )
     model_client = _create_model_client(
         config, session_directory.name.removesuffix("_session")
     )
     tool_client = None
     python_mode = None
-    if config.tools["enabled"] and config.provider == "codex":
+    tools_enabled = config.tools["enabled"]
+    if tools_enabled and model_client.supports_tools:
         undo_manager = UndoManager(
             session_directory / "undo", max_bytes=config.undo["max_bytes"]
         )
-        tool_server = BuiltinToolServer(Path.cwd(), undo_manager)
+        tool_server = BuiltinToolServer(
+            Path.cwd(),
+            undo_manager,
+            shell_timeout_seconds=config.tools["shell_timeout_seconds"],
+            max_shell_output_bytes=config.tools["max_shell_output_bytes"],
+        )
         python_mode = PythonMode(Path.cwd(), config.python["command"])
         tool_server.subscribe(python_mode)
         tool_client = ToolClient(tool_server)
@@ -280,6 +350,14 @@ def main():
         and os.environ.get("NO_COLOR") is None
         and sys.stdout.isatty()
     )
+    if tools_enabled and not model_client.supports_tools:
+        notice = (
+            f"tools disabled: the {config.provider} provider does not "
+            "support them"
+        )
+        print(_style(notice, YELLOW, color))
+    if provider_switch_notice is not None:
+        print(_style(provider_switch_notice, YELLOW, color))
     try:
         with (
             model_client,
@@ -312,7 +390,7 @@ def main():
                 initial_conversation=conversation,
             )
     except RestartRequested:
-        _restart_process(session_directory)
+        _restart_process(session_directory, config.provider)
 
 
 def _run_session(
@@ -559,63 +637,89 @@ def _run_session_loop(
         if output_lines or not command:
             continue
 
-        user_message = f"<user>{escape(line)}</user>"
-        user_item = _message_item("user", user_message)
         try:
-            response = _request_response(
-                model_client, tool_client, [*conversation, user_item]
+            _run_turn(
+                line,
+                model_client,
+                tool_client,
+                conversation,
+                conversation_log,
+                prefix_log,
+                meta_log,
+                color=color,
+                verbosity=verbosity,
+                max_tool_rounds=max_tool_rounds,
             )
         except NotAuthenticated as error:
             print(_style(str(error), YELLOW, color))
-            continue
+        except (HttpError, HTTPException, OSError) as error:
+            # A failed exchange must return the user to the prompt; the
+            # conversation stays consistent because output items and tool
+            # results are only recorded after each stream completes.
+            print(_style(f"request failed: {error}", YELLOW, color))
 
-        _append_conversation_item(conversation_log, conversation, user_item)
-        _append_prefix_fragment(prefix_log, user_message)
-        rounds = 0
-        while True:
-            completed_response = _stream_response(response, prefix_log, color)
-            for output_item in completed_response["output"]:
-                replay_item = dict(output_item)
-                replay_item.pop("id", None)
-                _append_conversation_item(
-                    conversation_log, conversation, replay_item
-                )
-            if verbosity >= 2:
-                meta_message = _usage_meta_message(completed_response["usage"])
-                _write_jsonl(meta_log, _message_item("developer", meta_message))
-            calls = [
-                item
-                for item in completed_response["output"]
-                if item.get("type") == "function_call"
-            ]
-            if not calls or tool_client is None:
-                break
-            rounds += 1
-            over_budget = rounds > max_tool_rounds
-            for call in calls:
-                if over_budget:
-                    output_text = "tool round limit reached"
-                else:
-                    output_text = tool_client.call(
-                        call["name"], call["arguments"]
-                    )
-                fragment = _tool_call_message(call["name"], output_text)
-                _append_prefix_fragment(prefix_log, fragment)
-                _display_xml(fragment, color)
-                _append_conversation_item(
-                    conversation_log,
-                    conversation,
-                    {
-                        "type": "function_call_output",
-                        "call_id": call["call_id"],
-                        "output": output_text,
-                    },
-                )
-            if over_budget:
-                break
-            response = _request_response(
-                model_client, tool_client, conversation
+
+def _run_turn(
+    line,
+    model_client,
+    tool_client,
+    conversation,
+    conversation_log,
+    prefix_log,
+    meta_log,
+    *,
+    color,
+    verbosity,
+    max_tool_rounds,
+):
+    user_message = f"<user>{escape(line)}</user>"
+    user_item = _message_item("user", user_message)
+    response = _request_response(
+        model_client, tool_client, [*conversation, user_item]
+    )
+    _append_conversation_item(conversation_log, conversation, user_item)
+    _append_prefix_fragment(prefix_log, user_message)
+    rounds = 0
+    while True:
+        completed_response = _stream_response(response, prefix_log, color)
+        for output_item in completed_response["output"]:
+            replay_item = dict(output_item)
+            replay_item.pop("id", None)
+            _append_conversation_item(
+                conversation_log, conversation, replay_item
             )
+        if verbosity >= 2:
+            meta_message = _usage_meta_message(completed_response["usage"])
+            _write_jsonl(meta_log, _message_item("developer", meta_message))
+        calls = [
+            item
+            for item in completed_response["output"]
+            if item.get("type") == "function_call"
+        ]
+        if not calls or tool_client is None:
+            return
+        rounds += 1
+        over_budget = rounds > max_tool_rounds
+        for call in calls:
+            if over_budget:
+                output_text = "tool round limit reached"
+            else:
+                output_text = tool_client.call(call["name"], call["arguments"])
+            fragment = _tool_call_message(call["name"], output_text)
+            _append_prefix_fragment(prefix_log, fragment)
+            _display_xml(fragment, color)
+            _append_conversation_item(
+                conversation_log,
+                conversation,
+                {
+                    "type": "function_call_output",
+                    "call_id": call["call_id"],
+                    "output": output_text,
+                },
+            )
+        if over_budget:
+            return
+        response = _request_response(model_client, tool_client, conversation)
 
 
 def _stream_response(response, prefix_log, color):
@@ -642,21 +746,28 @@ def _request_response(model_client, tool_client, input_items):
 
 
 def _tool_call_message(name, output_text):
-    diff_fragment = _tool_diff_fragment(output_text)
+    results = _tool_results(output_text)
+    diff_fragment = _tool_diff_fragment(results)
     if diff_fragment is not None:
         return diff_fragment
-    summary = _summarize_tool_output(output_text)
+    summary = _summarize_tool_output(results, output_text)
     text = f"{name}: {summary}"
-    details = _tool_output_details(output_text)
+    details = _tool_output_details(results)
     if details:
         text = f"{text}\n{details}"
     return f"<clive>{escape(_legal_xml_text(text))}</clive>"
 
 
-def _tool_diff_fragment(output_text):
+def _tool_results(output_text):
+    """Parse the structured results list, or None for unstructured output."""
     try:
-        results = json.loads(output_text)["results"]
+        return json.loads(output_text)["results"]
     except KeyError, TypeError, ValueError:
+        return None
+
+
+def _tool_diff_fragment(results):
+    if results is None:
         return None
     diffs = [
         result["diff"]
@@ -666,13 +777,34 @@ def _tool_diff_fragment(output_text):
     if not diffs:
         return None
     document = "".join(diffs)
-    return f"<clive><diff>{escape(_legal_xml_text(document))}</diff></clive>"
+    details = []
+    for result in results:
+        for file in result.get("files", ()):
+            if file.get("status") not in {"failed", "conflict"}:
+                continue
+            reason = file.get("reason", file["status"])
+            details.append(f"{file['path']}: {reason}")
+        if result.get("diff"):
+            continue
+        payload = next(
+            (
+                result[field]
+                for field in ("output", "content", "reason")
+                if isinstance(result.get(field), str) and result[field]
+            ),
+            None,
+        )
+        if payload is not None:
+            details.append(f"{result['key']} {result['status']}\n{payload}")
+    suffix = ""
+    if details:
+        suffix = "\n" + escape(_legal_xml_text("\n".join(details)))
+    escaped_diff = escape(_legal_xml_text(document))
+    return f"<clive><diff>{escaped_diff}</diff>{suffix}</clive>"
 
 
-def _tool_output_details(output_text):
-    try:
-        results = json.loads(output_text)["results"]
-    except KeyError, TypeError, ValueError:
+def _tool_output_details(results):
+    if results is None:
         return ""
     details = []
     labels_results = len(results) > 1
@@ -701,10 +833,8 @@ def _legal_xml_text(text):
     )
 
 
-def _summarize_tool_output(output_text):
-    try:
-        results = json.loads(output_text)["results"]
-    except KeyError, TypeError, ValueError:
+def _summarize_tool_output(results, output_text):
+    if results is None:
         return output_text[:400]
     parts = []
     for result in results:
@@ -802,16 +932,17 @@ def _tail_meta_log(meta_path):
 
 
 def _truecolor(value):
-    if len(value) != 7 or not value.startswith("#"):
-        message = f"invalid XML color {value!r}"
-        raise ValueError(message)
+    """Translate '#RRGGBB' to an SGR color, or None if it is invalid."""
+    if not isinstance(value, str) or len(value) != 7:
+        return None
+    if not value.startswith("#"):
+        return None
     try:
         red = int(value[1:3], 16)
         green = int(value[3:5], 16)
         blue = int(value[5:7], 16)
-    except ValueError as error:
-        message = f"invalid XML color {value!r}"
-        raise ValueError(message) from error
+    except ValueError:
+        return None
     return f"38;2;{red};{green};{blue}"
 
 
@@ -973,12 +1104,13 @@ def run_shell_command(command, shell_log, session_directory):
             return process.wait(), Path(output_log.name)
 
 
-def _restart_process(session_directory=None):
+def _restart_process(session_directory=None, provider=None):
     environment = {**os.environ, _RESTARTED_ENV: "1"}
     if session_directory is not None:
         session_directory = Path(session_directory)
         history_path = session_directory / _RESTART_HISTORY_FILE
-        history_path.write_text(json.dumps(history_values()), encoding="utf-8")
+        record = {"history": history_values(), "provider": provider}
+        history_path.write_text(json.dumps(record), encoding="utf-8")
         environment[_RESTART_SESSION_ENV] = str(session_directory)
     os.execvpe(sys.argv[0], sys.argv, environment)
 
@@ -988,11 +1120,21 @@ def _load_conversation(conversation_path):
         return [json.loads(line) for line in conversation_log if line.strip()]
 
 
+def _retire_conversation(session_directory, previous_provider):
+    conversation_path = session_directory / "conversation.jsonl"
+    if not conversation_path.is_file():
+        return
+    retired = session_directory / f"conversation.{previous_provider}.jsonl"
+    os.replace(conversation_path, retired)
+
+
 def _restore_restart_history(session_directory):
+    """Restore input history and return the recorded provider, if any."""
     history_path = session_directory / _RESTART_HISTORY_FILE
     if not history_path.is_file():
-        return
-    values = json.loads(history_path.read_text(encoding="utf-8"))
+        return None
+    record = json.loads(history_path.read_text(encoding="utf-8"))
+    values = record.get("history") if isinstance(record, dict) else None
     if not isinstance(values, list) or not all(
         isinstance(value, str) for value in values
     ):
@@ -1000,6 +1142,8 @@ def _restore_restart_history(session_directory):
         raise ValueError(message)
     restore_history(values)
     history_path.unlink()
+    provider = record.get("provider")
+    return provider if isinstance(provider, str) else None
 
 
 def _open_output_log(session_directory):

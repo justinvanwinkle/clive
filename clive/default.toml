@@ -8,6 +8,8 @@ color = true
 [tools]
 enabled = true
 max_rounds = 20
+shell_timeout_seconds = 120
+max_shell_output_bytes = 200000
 
 [undo]
 max_bytes = 10485760

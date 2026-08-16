@@ -27,6 +27,8 @@ from clive.undo import UndoManager
 from clive.undo import UndoUnavailable
 
 MAX_READ_BYTES = 200_000
+DEFAULT_SHELL_TIMEOUT_SECONDS = 120
+DEFAULT_MAX_SHELL_OUTPUT_BYTES = 200_000
 PROTOCOL_VERSION = "2025-06-18"
 
 
@@ -38,6 +40,7 @@ class ModeError(RuntimeError):
     converts it into an error field on the affected results so a broken
     mode degrades diagnostics without discarding file changes.
     """
+
 
 FS_DESCRIPTION = (
     "Batched file operations. Send ops in order; give every op a short "
@@ -57,7 +60,9 @@ FS_DESCRIPTION = (
     "- op 'diagnostics' with path: returns fresh language-server "
     "diagnostics for a supported file.\n"
     "- op 'shell' with command: runs the command through zsh in the "
-    "workspace and returns merged output and the exit status.\n"
+    "workspace and returns merged output and the exit status. Commands "
+    "have a time limit and long output is truncated with a visible "
+    "marker.\n"
     "These are the only operations. Operations execute sequentially; "
     "there is no parallel operation. Prefer one batched call over many "
     "small calls."
@@ -99,9 +104,18 @@ FS_INPUT_SCHEMA = {
 
 
 class BuiltinToolServer:
-    def __init__(self, root, undo_manager: UndoManager):
+    def __init__(
+        self,
+        root,
+        undo_manager: UndoManager,
+        *,
+        shell_timeout_seconds=DEFAULT_SHELL_TIMEOUT_SECONDS,
+        max_shell_output_bytes=DEFAULT_MAX_SHELL_OUTPUT_BYTES,
+    ):
         self._root = Path(root)
         self._served = {}
+        self._shell_timeout_seconds = shell_timeout_seconds
+        self._max_shell_output_bytes = max_shell_output_bytes
         self._undo_manager = undo_manager
         # Persisted undo entries reserve their keys, so a session resumed
         # after /restart still rejects reuse the undo op could act on.
@@ -307,21 +321,48 @@ class BuiltinToolServer:
                 "status": "error",
                 "reason": "shell needs a string command",
             }
-        completed = subprocess.run(
-            ["zsh", "-c", command],
-            cwd=self._root,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            check=False,
-        )
+        try:
+            completed = subprocess.run(
+                ["zsh", "-c", command],
+                cwd=self._root,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                check=False,
+                timeout=self._shell_timeout_seconds,
+            )
+        except subprocess.TimeoutExpired as expired:
+            output = expired.stdout or ""
+            if isinstance(output, bytes):
+                output = output.decode("utf-8", errors="replace")
+            output, truncated = self._bounded_output(output)
+            timeout = self._shell_timeout_seconds
+            return {
+                "key": key,
+                "status": "timeout",
+                "reason": f"command exceeded {timeout} seconds",
+                "output": output,
+                "truncated": truncated,
+            }
+        output, truncated = self._bounded_output(completed.stdout)
         status = "ok" if completed.returncode == 0 else "failed"
         return {
             "key": key,
             "status": status,
             "exit_code": completed.returncode,
-            "output": completed.stdout,
+            "output": output,
+            "truncated": truncated,
         }
+
+    def _bounded_output(self, output):
+        limit = self._max_shell_output_bytes
+        encoded = output.encode("utf-8")
+        if len(encoded) <= limit:
+            return output, False
+        # The prefix of valid UTF-8 stays valid except possibly at the
+        # cut point, so dropping an incomplete final character is safe.
+        clipped = encoded[:limit].decode("utf-8", errors="ignore")
+        return f"{clipped}\n[output truncated at {limit} bytes]", True
 
     def _patch(self, key, op, changes):
         document = op.get("document")
@@ -497,7 +538,9 @@ class BuiltinToolServer:
         path = Path(value).expanduser()
         if not path.is_absolute():
             path = self._root / path
-        return path
+        # Resolving gives every spelling of a file one ledger identity and
+        # matches the resolved paths language modes report diagnostics for.
+        return path.resolve()
 
     def _display_path(self, path):
         try:
@@ -582,9 +625,14 @@ def _unified_diff(before, after, fromfile, tofile):
     before_lines = [] if before is None else before.splitlines(keepends=True)
     after_lines = [] if after is None else after.splitlines(keepends=True)
     lines = difflib.unified_diff(
-        before_lines,
-        after_lines,
-        fromfile=fromfile,
-        tofile=tofile,
+        before_lines, after_lines, fromfile=fromfile, tofile=tofile
     )
-    return "".join(lines)
+    normalized = []
+    for line in lines:
+        if line.endswith("\n"):
+            normalized.append(line)
+            continue
+        normalized.extend((f"{line}\n", "\\ No newline at end of file\n"))
+    if not normalized and fromfile != tofile:
+        return f"--- {fromfile}\n+++ {tofile}\n"
+    return "".join(normalized)

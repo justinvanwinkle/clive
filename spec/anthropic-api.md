@@ -6,6 +6,10 @@ Status: IMPLEMENTED
 
 - The top-level `provider` configuration key selects `codex` or `anthropic`.
   It defaults to `codex`.
+- Every model client declares whether it supports tools. The Anthropic client
+  does not; when tools are enabled in configuration, Clive prints a startup
+  notice that tools are disabled for the provider and runs without them
+  instead of failing or degrading silently.
 - Anthropic API defaults live under `[anthropic]` in `clive/default.toml`.
   The section configures the Messages endpoint, model, and maximum output-token
   count.

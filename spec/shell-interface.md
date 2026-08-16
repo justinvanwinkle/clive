@@ -47,7 +47,13 @@ panels.
 - Model responses and Clive runtime messages are legal XML fragments. In color
   mode, Clive incrementally parses the fragments and renders their text and
   presentation elements. In no-color mode, it displays the original XML
-  fragments unchanged.
+  fragments unchanged and does not parse them.
+- Model output is untrusted, so rendering degrades instead of failing. A
+  `<span>` with a missing or invalid color renders with its parent style.
+  Invalid `<table>` content (or a table the terminal cannot fit) falls back to
+  the raw text the model sent, losing only the table rendering. Any other
+  malformed XML switches the remainder of that response to raw passthrough,
+  including text buffered for an open table or diff.
 - Interactive input has no prompt marker. Every row in the active text-entry
   area has a very dark grey (`#181818`) background.
 - Clive loads packaged defaults from `clive/default.toml`, then recursively
@@ -70,8 +76,10 @@ panels.
 - Each session directory contains `conversation.jsonl`, the canonical
   append-only sequence of provider-independent conversation items sent on later
   interactions.
-- Each session directory also contains `prefix.log`, a human-readable XML
-  projection with a newline after every complete interaction fragment.
+- Each session directory also contains `prefix.log`, a semantic XML transcript
+  with a newline after every complete interaction fragment. Presentation that
+  depends on the terminal, including edit line-number gutters and colors, is
+  produced when the fragment is displayed and is not stored in the log.
 - Each session directory contains bounded undo data under `undo/`. The global
   byte budget defaults to 10 MiB and is configured by `[undo].max_bytes`.
 - `!COMMAND` runs `COMMAND` through `zsh`. Its standard output and
@@ -120,9 +128,18 @@ panels.
 - Model requests never overlap. A queued input starts only after the preceding
   response and all of its tool rounds complete, so each request includes the
   complete preceding conversation.
+- A failed exchange returns to the prompt instead of ending the session. HTTP
+  errors, network failures, and authentication failures at any point in a turn
+  (including tool rounds) display a warning and leave the prompt active. Text
+  the model streamed before the failure is not recorded as a response; already
+  completed tool calls and their results remain in the conversation.
 - Tool calls display their status followed by readable shell output, file
-  content, diffs, or error reasons. The same visible fragment is appended to
-  `prefix.log`; `conversation.jsonl` and later model requests retain the exact
+  content, diffs, or error reasons. Successful file mutations are stored in
+  `prefix.log` as a `<diff>` element containing only an escaped standard
+  unified diff. Interactive display and `clive tail` render each changed file
+  with its operation, addition and deletion counts, line-number gutters, and
+  colored changed rows. Deleted files display a count instead of their full
+  contents. `conversation.jsonl` and later model requests retain the exact
   structured tool result.
 - Enter submits a non-empty line. Enter on an empty line only advances the
   terminal and does not call the model.
@@ -142,7 +159,14 @@ panels.
   same session, reloads its conversation and input history, and does not replay
   previous output to the terminal. This permits code changes to take effect
   without changing the active conversation.
+- Conversation items use the active provider's wire format, so a restart that
+  resumes under a different configured provider cannot reuse them. Clive
+  retires the recorded conversation to `conversation.<provider>.jsonl`, starts
+  a new conversation, and prints a notice naming the provider change. Input
+  history is restored either way.
 - `!COMMAND` runs a shell command.
 - `exit` exits Clive.
 - Ctrl-C clears the current input buffer and keeps the editor active.
+- A streaming response cannot be interrupted; it runs until it completes or
+  fails. Ctrl-C during streaming only affects the input editor.
 - Ctrl-D exits when the terminal reports end-of-file.

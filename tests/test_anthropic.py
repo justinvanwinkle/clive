@@ -262,3 +262,24 @@ def test_subscription_auth_delegates_to_claude_cli(tmp_path):
         "auth login",
         "auth logout",
     ]
+
+
+def test_anthropic_declares_no_tool_support():
+    client = Anthropic(
+        AnthropicAuth("api-key"),
+        {"endpoint": "https://example.invalid", "model": "m", "max_tokens": 1},
+        "system prompt",
+    )
+
+    assert client.supports_tools is False
+
+
+def test_stream_response_rejects_tools():
+    client = Anthropic(
+        AnthropicAuth("api-key"),
+        {"endpoint": "https://example.invalid", "model": "m", "max_tokens": 1},
+        "system prompt",
+    )
+
+    with pytest.raises(ValueError, match="tools"):
+        client.stream_response([], tools=[{"name": "fs"}])
