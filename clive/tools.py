@@ -44,7 +44,9 @@ FS_DESCRIPTION = (
     "patch op named by that key.\n"
     "- op 'shell' with command: runs the command through zsh in the "
     "workspace and returns merged output and the exit status.\n"
-    "Prefer one batched call over many small calls."
+    "These are the only operations. Operations execute sequentially; "
+    "there is no parallel operation. Prefer one batched call over many "
+    "small calls."
 )
 
 FS_INPUT_SCHEMA = {
@@ -133,7 +135,9 @@ class BuiltinToolServer:
             event = {"changes": changes}
             for subscriber in self._subscribers:
                 subscriber.notify_changes(event)
-        return _tool_text(json.dumps({"results": results}))
+        return _tool_text(
+            json.dumps({"execution": "sequential", "results": results})
+        )
 
     def _execute(self, op, changes):
         key = op.get("key")

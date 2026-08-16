@@ -113,6 +113,10 @@ panels.
 - Model requests never overlap. A queued input starts only after the preceding
   response and all of its tool rounds complete, so each request includes the
   complete preceding conversation.
+- Tool calls display their status followed by readable shell output, file
+  content, diffs, or error reasons. The same visible fragment is appended to
+  `prefix.log`; `conversation.jsonl` and later model requests retain the exact
+  structured tool result.
 - Enter submits a non-empty line. Enter on an empty line only advances the
   terminal and does not call the model.
 - `help` displays the available commands.
@@ -124,6 +128,11 @@ panels.
   subscription mode delegates to `claude auth logout`; API-key mode cannot
   remove an environment-provided key.
 - `status` reports whether the active provider is authenticated.
+- `/restart` discards its input line, closes the current session resources,
+  restores terminal state, and replaces the process with the original command
+  and arguments. The restarted process suppresses its startup header once, so
+  the visible terminal text and cursor position do not change. Restart creates
+  a new session directory and does not replay the previous conversation.
 - `!COMMAND` runs a shell command.
 - `exit` exits Clive.
 - Ctrl-C clears the current input buffer and keeps the editor active.

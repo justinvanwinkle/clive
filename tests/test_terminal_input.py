@@ -691,6 +691,32 @@ def test_control_c_clears_draft_while_response_continues():
         terminal.close()
 
 
+def test_restart_recreates_session_without_changing_screen():
+    terminal = PtyProcess(
+        _restart_command_session_program(), rows=4, columns=30
+    )
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.settle()
+        before = terminal.snapshot()
+
+        terminal.write(b"/restart\r")
+        terminal.read_until(EDITING_STARTED, occurrences=2)
+        terminal.settle()
+
+        after = terminal.snapshot()
+        # pyte renders the unsupported Kitty keyboard-mode final byte as "u".
+        assert after[0][0][1:] == before[0][0][1:]
+        assert after[0][1:] == before[0][1:]
+        assert after[1:] == before[1:]
+        assert "/restart" not in terminal.visible_lines()
+
+        terminal.write(b"exit\r")
+        assert terminal.wait() == 0
+    finally:
+        terminal.close()
+
+
 def test_bracketed_multiline_paste_is_colored_then_submits_once():
     read_descriptor, write_descriptor = os.pipe()
     terminal = PtyProcess(
@@ -1088,6 +1114,29 @@ def test_ansi_colored_shell_output_keeps_following_lines_aligned():
         terminal.close()
 
 
+def test_streamed_model_output_keeps_xml_color_while_editor_is_active():
+    terminal = PtyProcess(
+        _colored_response_session_program(), rows=8, columns=40
+    )
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(b"question\r")
+        terminal.read_until(b"COLOR")
+        terminal.settle()
+
+        row = terminal.row_containing("COLOR")
+        start = terminal.visible_lines()[row].index("COLOR")
+        assert [
+            terminal.screen.buffer[row][column].fg
+            for column in range(start, start + len("COLOR"))
+        ] == ["123456"] * len("COLOR")
+
+        terminal.write(b"exit\r")
+        assert terminal.wait() == 0
+    finally:
+        terminal.close()
+
+
 def test_long_shell_output_scrolls_without_diagonal_indentation():
     terminal = PtyProcess(_command_session_program(), rows=8, columns=50)
     try:
@@ -1298,7 +1347,105 @@ with tempfile.TemporaryDirectory() as directory:
             quiet={quiet!r},
             color=True,
             verbosity=0,
+    )
+"""
+
+
+def _colored_response_session_program():
+    return """
+import io
+import tempfile
+from pathlib import Path
+
+from clive.shell import _run_session
+
+
+class Auth:
+    is_authenticated = True
+
+
+class Model:
+    auth = Auth()
+
+    def stream_response(self, input_items):
+        text = '<response><span color="#123456">COLOR</span></response>'
+
+        def stream():
+            yield text
+            return {
+                "output": [{
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "final",
+                    "content": [{"type": "output_text", "text": text}],
+                }],
+                "usage": None,
+            }
+
+        return stream()
+
+
+with tempfile.TemporaryDirectory() as directory:
+    session_directory = Path(directory)
+    with (session_directory / "prefix.log").open("w+b") as prefix_log:
+        _run_session(
+            io.StringIO(),
+            prefix_log,
+            io.StringIO(),
+            io.StringIO(),
+            Model(),
+            session_directory,
+            "test",
+            "test",
+            quiet=True,
+            color=True,
+            verbosity=0,
         )
+"""
+
+
+def _restart_command_session_program():
+    return """
+import io
+import tempfile
+from pathlib import Path
+
+from clive.shell import _run_session
+from clive.shell import RestartRequested
+
+
+class Auth:
+    is_authenticated = True
+
+
+class Model:
+    auth = Auth()
+
+    def stream_response(self, input_items):
+        raise AssertionError("restart must not call the model")
+
+
+with tempfile.TemporaryDirectory() as directory:
+    session_directory = Path(directory)
+    for attempt in range(2):
+        with (session_directory / f"prefix-{attempt}.log").open("w+b") as log:
+            try:
+                _run_session(
+                    io.StringIO(),
+                    log,
+                    io.StringIO(),
+                    io.StringIO(),
+                    Model(),
+                    session_directory,
+                    "test",
+                    "test",
+                    quiet=True,
+                    color=True,
+                    verbosity=0,
+                )
+            except RestartRequested:
+                continue
+            break
 """
 
 

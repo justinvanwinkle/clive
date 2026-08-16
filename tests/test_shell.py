@@ -3,6 +3,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import tempfile
 from contextlib import redirect_stdout
@@ -14,11 +15,13 @@ from clive.shell import _print_header
 from clive.shell import _render_jsonl_records
 from clive.shell import _render_meta_fragments
 from clive.shell import _run_session
+from clive.shell import _tool_call_message
 from clive.shell import create_session_directory
 from clive.shell import execute_line
 from clive.shell import HELP
 from clive.shell import load_config
 from clive.shell import main
+from clive.shell import RestartRequested
 from clive.shell import run_shell_command
 from clive.tools import BuiltinToolServer
 from clive.tools import ToolClient
@@ -123,6 +126,31 @@ class FakeToolCodex:
         }
 
 
+class FakeShellToolCodex(FakeToolCodex):
+    def _tool_call_turn(self):
+        yield from ()
+        arguments = json.dumps({
+            "ops": [
+                {
+                    "key": "shell-result",
+                    "op": "shell",
+                    "command": "printf 'visible output\\n'",
+                }
+            ]
+        })
+        return {
+            "output": [
+                {
+                    "type": "function_call",
+                    "call_id": "call_shell",
+                    "name": "fs",
+                    "arguments": arguments,
+                }
+            ],
+            "usage": None,
+        }
+
+
 @pytest.fixture
 def session_runner(monkeypatch, tmp_path):
     def run(terminal_input, codex, *, color, verbosity=0, tool_client=None):
@@ -184,6 +212,111 @@ def test_tool_calls_run_and_feed_results_back(session_runner, tmp_path):
     assert conversation[-1]["content"][0]["text"] == (
         "<response>done</response>"
     )
+
+
+def test_shell_tool_result_is_visible_and_preserved_in_every_history(
+    session_runner, tmp_path
+):
+    codex = FakeShellToolCodex()
+    undo_manager = UndoManager(tmp_path / "session" / "undo")
+    tool_client = ToolClient(BuiltinToolServer(tmp_path, undo_manager))
+
+    output, prefix_bytes, _, conversation_jsonl = session_runner(
+        "show it\nexit\n", codex, color=False, tool_client=tool_client
+    )
+
+    visible_result = "fs: shell-result ok\nvisible output\n"
+    assert visible_result in output
+    assert visible_result.encode() in prefix_bytes
+    conversation = [
+        json.loads(line) for line in conversation_jsonl.splitlines()
+    ]
+    tool_result = next(
+        item
+        for item in conversation
+        if item.get("type") == "function_call_output"
+    )
+    assert "visible output\\n" in tool_result["output"]
+    second_request_result = next(
+        item
+        for item in codex.inputs[1]
+        if item.get("type") == "function_call_output"
+    )
+    assert second_request_result == tool_result
+
+
+def test_tool_call_message_displays_shell_output_as_escaped_text():
+    output = json.dumps({
+        "results": [
+            {"key": "list", "status": "ok", "output": "one\n<two> & three\n"}
+        ]
+    })
+
+    assert _tool_call_message("fs", output) == (
+        "<clive>fs: list ok\none\n&lt;two&gt; &amp; three\n</clive>"
+    )
+
+
+def test_tool_call_message_labels_multiple_result_payloads():
+    output = json.dumps({
+        "results": [
+            {"key": "first", "status": "ok", "content": "alpha"},
+            {"key": "second", "status": "failed", "reason": "bad input"},
+        ]
+    })
+
+    assert _tool_call_message("fs", output) == (
+        "<clive>fs: first ok; second failed\n"
+        "[first]\nalpha\n[second]\nbad input</clive>"
+    )
+
+
+def test_restart_command_emits_no_output(monkeypatch, tmp_path):
+    terminal_output = io.StringIO()
+    monkeypatch.setattr(sys, "stdin", io.StringIO("/restart\n"))
+
+    with (
+        (tmp_path / "prefix.log").open("w+b") as prefix_log,
+        redirect_stdout(terminal_output),
+        pytest.raises(RestartRequested),
+    ):
+        _run_session(
+            io.StringIO(),
+            prefix_log,
+            io.StringIO(),
+            io.StringIO(),
+            FakeCodex(),
+            tmp_path,
+            "codex",
+            "test-model",
+            quiet=True,
+            color=False,
+            verbosity=0,
+        )
+
+    assert terminal_output.getvalue() == ""
+
+
+def test_restart_process_reexecutes_original_command(tmp_path):
+    script = tmp_path / "restart-check"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import os\n"
+        "from clive.shell import _restart_process\n"
+        "if os.environ.pop('_CLIVE_RESTARTED', None):\n"
+        "    print('restarted')\n"
+        "else:\n"
+        "    _restart_process()\n"
+    )
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+
+    completed = subprocess.run(
+        [str(script)], capture_output=True, text=True, check=False
+    )
+
+    assert completed.returncode == 0
+    assert completed.stdout == "restarted\n"
+    assert completed.stderr == ""
 
 
 def test_prompt_is_left_for_model_handling():
@@ -481,7 +614,10 @@ def test_model_output_is_colorized_without_a_label(session_runner):
 
     output, _, _, _ = session_runner("question\nexit\n", codex, color=True)
 
-    assert "\x1b[38;2;160;160;160mhello world\x1b[0m" in output
+    response_style = "\x1b[38;2;160;160;160m"
+    assert f"{response_style}hello" in output
+    assert f"{response_style} world" in output
+    assert output.endswith("\x1b[48;2;24;24;24m\x02")
     assert "<response>" not in output
     assert "Clive:" not in output
 

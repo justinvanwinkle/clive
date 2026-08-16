@@ -35,7 +35,19 @@ def test_responses_tools_lowering_is_stable(workspace):
     assert tool["name"] == "fs"
     assert tool["strict"] is False
     assert tool["parameters"]["required"] == ["ops"]
+    assert "only operations" in tool["description"]
+    assert "no parallel operation" in tool["description"]
     assert tools == client.responses_tools()
+
+
+def test_batch_result_explicitly_reports_sequential_execution(workspace):
+    _, _, client = workspace
+
+    output = client.call(
+        "fs", json.dumps({"ops": [{"key": "r1", "op": "read", "path": "x"}]})
+    )
+
+    assert json.loads(output)["execution"] == "sequential"
 
 
 def test_read_serves_content_then_marker_then_diff(workspace):

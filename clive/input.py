@@ -121,6 +121,9 @@ class TerminalRenderer:
     def commit_submission(self):
         self._send(("commit_submission",), wait=True)
 
+    def discard_submission(self):
+        self._send(("discard_submission",), wait=True)
+
     def cancel(self):
         self._send(("cancel",), wait=True)
 
@@ -199,6 +202,8 @@ class TerminalRenderer:
                 self._submit(command[1])
             elif name == "commit_submission":
                 self._commit_submission()
+            elif name == "discard_submission":
+                self._discard_submission()
             elif name == "cancel":
                 self._erase_editor()
                 self._stop_editing()
@@ -251,6 +256,14 @@ class TerminalRenderer:
         )
         self._output_column = 0
         self._overlay_is_visible = True
+
+    def _discard_submission(self):
+        if not self._pending_submissions:
+            message = "no pending input to discard"
+            raise RuntimeError(message)
+        self._pending_submissions.pop(0)
+        self._snapshot = ("", 0)
+        self._draw_snapshot()
 
     def _write_output(self, text):
         if self._is_editing:

@@ -42,6 +42,7 @@ LIGHT_GREY = "38;2;160;160;160"
 YELLOW = "38;2;220;180;80"
 INPUT_BACKGROUND = "48;2;24;24;24"
 ID_ALPHABET = "ABCDEFGHJKMNPRSTUVWXYZ"
+_RESTARTED_ENV = "_CLIVE_RESTARTED"
 
 HELP = (
     "Commands:",
@@ -51,8 +52,13 @@ HELP = (
     "  logout sign out of the active provider",
     "  status show active-provider authentication status",
     "  !CMD   run a shell command",
+    "  /restart restart Clive in place",
     "  exit   leave Clive",
 )
+
+
+class RestartRequested(Exception):
+    pass
 
 
 class Config:
@@ -82,6 +88,7 @@ class _XmlTerminalFilter:
         self._color = color
         self._styles = [None]
         self._last_character = None
+        self._wrote_colored_text = False
         self._parser = expat.ParserCreate()
         self._parser.StartElementHandler = self._start_element
         self._parser.EndElementHandler = self._end_element
@@ -112,8 +119,7 @@ class _XmlTerminalFilter:
     def _start_element(self, name, attributes):
         if name == "stream":
             return
-        current_style = self._styles[-1]
-        style = current_style
+        style = self._styles[-1]
         if name == "response":
             style = LIGHT_GREY
         elif name == "clive":
@@ -123,34 +129,28 @@ class _XmlTerminalFilter:
         elif name == "ref":
             style = f"4;{CYAN}"
         self._styles.append(style)
-        self._write_style(style, current_style)
 
     def _end_element(self, name):
         if name == "stream":
             return
-        current_style = self._styles.pop()
-        self._write_style(self._styles[-1], current_style)
+        self._styles.pop()
 
     def _write_text(self, text):
-        if self._color:
-            self._write_raw(text)
-
-    def _write_style(self, style, current_style):
-        if not self._color or style == current_style:
+        if not self._color or not text:
             return
-        if style is None:
-            print("\x1b[0m", end="", flush=True)
-        else:
-            print(f"\x1b[{style}m", end="", flush=True)
+        style = self._styles[-1]
+        prefix = "\x1b[0m" if style is None else f"\x1b[{style}m"
+        self._write_raw(f"{prefix}{text}", last_character=text[-1])
+        self._wrote_colored_text = True
 
-    def _write_raw(self, text):
+    def _write_raw(self, text, *, last_character=None):
         if not text:
             return
         print(text, end="", flush=True)
-        self._last_character = text[-1]
+        self._last_character = last_character or text[-1]
 
     def _finish_output(self):
-        if self._color and self._styles[-1] is not None:
+        if self._color and self._wrote_colored_text:
             print("\x1b[0m", end="", flush=True)
         if self._last_character not in (None, "\n"):
             print()
@@ -159,6 +159,7 @@ class _XmlTerminalFilter:
 def main():
     import argparse
 
+    restarted = os.environ.pop(_RESTARTED_ENV, None) == "1"
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--config", type=Path, help="path to a TOML configuration file"
@@ -196,34 +197,37 @@ def main():
         and os.environ.get("NO_COLOR") is None
         and sys.stdout.isatty()
     )
-    with (
-        model_client,
-        (session_directory / "shell.log").open(
-            "w", encoding="utf-8"
-        ) as shell_log,
-        (session_directory / "prefix.log").open("w+b") as prefix_log,
-        (session_directory / "meta.jsonl").open(
-            "w", encoding="utf-8"
-        ) as meta_log,
-        (session_directory / "conversation.jsonl").open(
-            "w", encoding="utf-8"
-        ) as conversation_log,
-    ):
-        _run_session(
-            shell_log,
-            prefix_log,
-            meta_log,
-            conversation_log,
+    try:
+        with (
             model_client,
-            session_directory,
-            model_client.provider,
-            model_client.model,
-            quiet=arguments.quiet,
-            color=color,
-            verbosity=arguments.verbose,
-            tool_client=tool_client,
-            max_tool_rounds=config.tools["max_rounds"],
-        )
+            (session_directory / "shell.log").open(
+                "w", encoding="utf-8"
+            ) as shell_log,
+            (session_directory / "prefix.log").open("w+b") as prefix_log,
+            (session_directory / "meta.jsonl").open(
+                "w", encoding="utf-8"
+            ) as meta_log,
+            (session_directory / "conversation.jsonl").open(
+                "w", encoding="utf-8"
+            ) as conversation_log,
+        ):
+            _run_session(
+                shell_log,
+                prefix_log,
+                meta_log,
+                conversation_log,
+                model_client,
+                session_directory,
+                model_client.provider,
+                model_client.model,
+                quiet=arguments.quiet or restarted,
+                color=color,
+                verbosity=arguments.verbose,
+                tool_client=tool_client,
+                max_tool_rounds=config.tools["max_rounds"],
+            )
+    except RestartRequested:
+        _restart_process()
 
 
 def _run_session(
@@ -297,12 +301,15 @@ def _run_interactive_session(
     ready = threading.Event()
     failures = []
     end_input = object()
+    restart_input = object()
 
     def queued_input(_prompt_text):
         ready.set()
         value = input_lines.get()
         if value is end_input:
             raise EOFError
+        if value is restart_input:
+            raise RestartRequested
         renderer.commit_submission()
         return value
 
@@ -355,6 +362,10 @@ def _run_interactive_session(
                 except EOFError:
                     input_lines.put(end_input)
                     break
+                if line.strip() == "/restart":
+                    renderer.discard_submission()
+                    input_lines.put(restart_input)
+                    break
                 if line:
                     add_history(line)
                 input_lines.put(line)
@@ -406,9 +417,11 @@ def _run_session_loop(
             print()
             return
 
+        command = line.strip()
+        if command == "/restart":
+            raise RestartRequested
         if line and record_history:
             add_history(line)
-        command = line.strip()
         if command == "login":
             try:
                 _login(model_client.auth, color)
@@ -539,7 +552,43 @@ def _request_response(model_client, tool_client, input_items):
 
 def _tool_call_message(name, output_text):
     summary = _summarize_tool_output(output_text)
-    return f"<clive>{escape(name)}: {escape(summary)}</clive>"
+    text = f"{name}: {summary}"
+    details = _tool_output_details(output_text)
+    if details:
+        text = f"{text}\n{details}"
+    return f"<clive>{escape(_legal_xml_text(text))}</clive>"
+
+
+def _tool_output_details(output_text):
+    try:
+        results = json.loads(output_text)["results"]
+    except KeyError, TypeError, ValueError:
+        return ""
+    details = []
+    labels_results = len(results) > 1
+    for result in results:
+        payload = next(
+            (
+                result[field]
+                for field in ("output", "content", "diff", "reason")
+                if isinstance(result.get(field), str) and result[field]
+            ),
+            None,
+        )
+        if payload is None:
+            continue
+        if labels_results:
+            details.append(f"[{result['key']}]\n{payload}")
+        else:
+            details.append(payload)
+    return "\n".join(details)
+
+
+def _legal_xml_text(text):
+    return "".join(
+        character if character in "\t\n\r" or ord(character) >= 32 else "\ufffd"
+        for character in text
+    )
 
 
 def _summarize_tool_output(output_text):
@@ -784,6 +833,11 @@ def run_shell_command(command, shell_log, session_directory):
                 output_log.write(output_line)
                 output_log.flush()
             return process.wait(), Path(output_log.name)
+
+
+def _restart_process():
+    environment = {**os.environ, _RESTARTED_ENV: "1"}
+    os.execvpe(sys.argv[0], sys.argv, environment)
 
 
 def _open_output_log(session_directory):
