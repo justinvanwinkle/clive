@@ -1,0 +1,200 @@
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from clive.python_mode import PythonMode
+
+FAKE_SERVER = Path(__file__).parent / "fake_lsp_server.py"
+
+EXPECTED_RANGE = {
+    "start": {"line": 0, "character": 0},
+    "end": {"line": 0, "character": 4},
+}
+
+
+@pytest.fixture
+def make_mode(tmp_path):
+    def make(mode):
+        journal_path = tmp_path / "journal.jsonl"
+        command = [sys.executable, str(FAKE_SERVER), str(journal_path), mode]
+        return PythonMode(tmp_path, command), journal_path
+
+    return make
+
+
+def read_journal(journal_path):
+    return [
+        json.loads(line)
+        for line in journal_path.read_text(encoding="utf-8").splitlines()
+    ]
+
+
+def journal_methods(journal_path):
+    return [entry.get("method") for entry in read_journal(journal_path)]
+
+
+def expected_diagnostic(path):
+    return {
+        "path": str(path),
+        "range": EXPECTED_RANGE,
+        "severity": 2,
+        "code": "fake-warning",
+        "message": "fake diagnostic",
+        "related_information": [],
+    }
+
+
+def test_diagnostics_normalizes_pull_results(make_mode, tmp_path):
+    file_path = tmp_path / "file.py"
+    file_path.write_text("x = 1\n")
+    mode, _ = make_mode("pull")
+
+    with mode:
+        diagnostics = mode.diagnostics(file_path)
+
+    assert diagnostics == [expected_diagnostic(file_path.resolve())]
+
+
+def test_push_diagnostics_serve_as_pull_fallback(make_mode, tmp_path):
+    file_path = tmp_path / "file.py"
+    file_path.write_text("x = 1\n")
+    mode, _ = make_mode("push")
+
+    with mode:
+        diagnostics = mode.diagnostics(file_path)
+
+    assert diagnostics == [expected_diagnostic(file_path.resolve())]
+
+
+def test_notify_changes_returns_diagnostics_per_python_file(
+    make_mode, tmp_path
+):
+    file_path = tmp_path / "file.py"
+    file_path.write_text("x = 1\n")
+    mode, journal_path = make_mode("pull")
+    event = {"changes": [{"path": str(file_path), "kind": "created"}]}
+
+    with mode:
+        diagnostics = mode.notify_changes(event)
+
+    resolved = str(file_path.resolve())
+    assert diagnostics == {resolved: [expected_diagnostic(resolved)]}
+    methods = journal_methods(journal_path)
+    assert "textDocument/didOpen" in methods
+
+
+def test_repeated_syncs_open_once_then_send_increasing_versions(
+    make_mode, tmp_path
+):
+    file_path = tmp_path / "file.py"
+    mode, journal_path = make_mode("pull")
+    event = {"changes": [{"path": str(file_path), "kind": "modified"}]}
+
+    with mode:
+        file_path.write_text("x = 1\n")
+        mode.notify_changes(event)
+        file_path.write_text("x = 2\n")
+        mode.notify_changes(event)
+
+    journal = read_journal(journal_path)
+    opens = [
+        entry
+        for entry in journal
+        if entry.get("method") == "textDocument/didOpen"
+    ]
+    changes = [
+        entry
+        for entry in journal
+        if entry.get("method") == "textDocument/didChange"
+    ]
+    assert len(opens) == 1
+    assert opens[0]["params"]["textDocument"]["version"] == 0
+    versions = [entry["params"]["textDocument"]["version"] for entry in changes]
+    assert versions == sorted(set(versions))
+    assert changes[-1]["params"]["contentChanges"] == [{"text": "x = 2\n"}]
+
+
+def test_move_closes_the_source_and_opens_the_destination(make_mode, tmp_path):
+    old_path = tmp_path / "old.py"
+    new_path = tmp_path / "new.py"
+    old_path.write_text("x = 1\n")
+    mode, journal_path = make_mode("pull")
+
+    with mode:
+        mode.notify_changes({
+            "changes": [{"path": str(old_path), "kind": "created"}]
+        })
+        old_path.rename(new_path)
+        mode.notify_changes({
+            "changes": [
+                {
+                    "path": str(old_path),
+                    "kind": "moved",
+                    "moved_to": str(new_path),
+                }
+            ]
+        })
+
+    journal = read_journal(journal_path)
+    closes = [
+        entry
+        for entry in journal
+        if entry.get("method") == "textDocument/didClose"
+    ]
+    assert len(closes) == 1
+    closed_uri = closes[0]["params"]["textDocument"]["uri"]
+    assert closed_uri == old_path.resolve().as_uri()
+    opened_uris = [
+        entry["params"]["textDocument"]["uri"]
+        for entry in journal
+        if entry.get("method") == "textDocument/didOpen"
+    ]
+    assert new_path.resolve().as_uri() in opened_uris
+
+
+def test_client_answers_workspace_configuration_requests(make_mode, tmp_path):
+    file_path = tmp_path / "file.py"
+    file_path.write_text("x = 1\n")
+    mode, journal_path = make_mode("pull")
+
+    with mode:
+        mode.diagnostics(file_path)
+
+    replies = [
+        entry
+        for entry in read_journal(journal_path)
+        if entry.get("id") == 1000 and "method" not in entry
+    ]
+    assert replies == [{"jsonrpc": "2.0", "id": 1000, "result": []}]
+
+
+def test_non_python_changes_never_start_the_server(make_mode, tmp_path):
+    notes = tmp_path / "notes.txt"
+    notes.write_text("hello\n")
+    mode, journal_path = make_mode("pull")
+
+    with mode:
+        diagnostics = mode.notify_changes({
+            "changes": [{"path": str(notes), "kind": "created"}]
+        })
+        assert mode.diagnostics(notes) is None
+
+    assert diagnostics == {}
+    assert not journal_path.exists()
+
+
+def test_close_performs_the_shutdown_handshake_and_is_idempotent(
+    make_mode, tmp_path
+):
+    file_path = tmp_path / "file.py"
+    file_path.write_text("x = 1\n")
+    mode, journal_path = make_mode("pull")
+    mode.diagnostics(file_path)
+
+    mode.close()
+    mode.close()
+
+    assert "shutdown" in journal_methods(journal_path)
+    assert mode._server._process is None
