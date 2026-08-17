@@ -10,6 +10,8 @@ selects the diagnostics behavior:
   textDocument/publishDiagnostics notification instead.
 - "status_pull": initialized triggers a quiescent server-status notification,
   then diagnostic requests behave like "pull".
+- "status_push": initialized triggers a quiescent server-status notification,
+  then every didOpen publishes diagnostics like "push".
 - "crash": the process exits without replying to any diagnostic request.
 - "crash_once": the first diagnostic request ever made against the
   journal crashes the process (a sentinel file records that it
@@ -81,7 +83,7 @@ def handle(stdout, message, mode, sentinel, configuration_items):
                 "params": {"items": [{"section": "ty"}] * configuration_items},
             },
         )
-    elif method == "initialized" and mode == "status_pull":
+    elif method == "initialized" and mode in {"status_pull", "status_push"}:
         send(
             stdout,
             {
@@ -90,10 +92,10 @@ def handle(stdout, message, mode, sentinel, configuration_items):
                 "params": {"health": "ok", "quiescent": True},
             },
         )
-    elif (
-        method in {"textDocument/didOpen", "textDocument/didChange"}
-        and mode == "push"
-    ):
+    elif method in {
+        "textDocument/didOpen",
+        "textDocument/didChange",
+    } and mode in {"push", "status_push"}:
         uri = message["params"]["textDocument"]["uri"]
         send(
             stdout,
@@ -111,7 +113,7 @@ def handle(stdout, message, mode, sentinel, configuration_items):
             sys.exit(1)
         if mode == "wedge":
             return
-        if mode == "push":
+        if mode in {"push", "status_push"}:
             reply(stdout, message["id"], None)
         else:
             reply(

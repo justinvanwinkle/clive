@@ -146,10 +146,12 @@ directly. Configurable mode discovery and external mode servers are `PLANNED`.
 - A cross-process file lock serializes setup; completed installations are
   reused. Download and lock waits share the bound configured by
   `[rust].install_timeout_seconds` (default 120).
-- rust-analyzer publishes diagnostics asynchronously. Clive clears the
-  previous result after each open or change and waits up to
-  `[rust].request_timeout_seconds` for a fresh publication. It does not send a
-  pull-diagnostics request.
+- In a Cargo project, Clive waits for rust-analyzer's pushed `cargo check`
+  diagnostics. For a detached `.rs` file, Clive registers that file as a
+  standalone linked project, waits for rust-analyzer to finish loading it,
+  and requests pull diagnostics. Switching between detached files restarts
+  rust-analyzer with the requested file as the standalone project.
+- Diagnostic waits are bounded by `[rust].request_timeout_seconds`.
 - Clive manages rust-analyzer, not the Rust compiler or Cargo. A workspace that
   requires them must provide its own Rust toolchain.
 

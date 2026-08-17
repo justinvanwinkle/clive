@@ -28,7 +28,7 @@ class RustMode(LspMode):
             root,
             command,
             {".rs": "rust"},
-            "pull",
+            _diagnostics_kind(root),
             "Rust",
             _initialization_options(root),
             request_timeout_seconds=request_timeout_seconds,
@@ -41,13 +41,30 @@ def _initialization_options(root):
 
     def options(path):
         path = Path(path).resolve()
-        current = path.parent
-        while current == root or root in current.parents:
-            if (current / "Cargo.toml").is_file():
-                return None
-            if current == root:
-                break
-            current = current.parent
+        if _has_cargo_project(root, path):
+            return None
         return {"linkedProjects": [str(path)], "checkOnSave": False}
 
     return options
+
+
+def _diagnostics_kind(root):
+    root = Path(root).resolve()
+
+    def kind(path):
+        if _has_cargo_project(root, Path(path).resolve()):
+            return "push"
+        return "pull"
+
+    return kind
+
+
+def _has_cargo_project(root, path):
+    current = path.parent
+    while current == root or root in current.parents:
+        if (current / "Cargo.toml").is_file():
+            return True
+        if current == root:
+            break
+        current = current.parent
+    return False

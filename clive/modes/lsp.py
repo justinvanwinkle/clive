@@ -83,7 +83,10 @@ class LspLanguageServer:
         path = Path(path).resolve()
         self._open_or_change(path)
         uri = path.as_uri()
-        if self._diagnostics_kind == "push":
+        diagnostics_kind = self._diagnostics_kind
+        if callable(diagnostics_kind):
+            diagnostics_kind = diagnostics_kind(path)
+        if diagnostics_kind == "push":
             return self._wait_for_push(uri)
         result = self._request(
             "textDocument/diagnostic", {"textDocument": {"uri": uri}}
