@@ -40,6 +40,28 @@ unimplemented, unmarked specifications may be merged.
 - Keep lines at or below 80 characters.
 - Use absolute imports. Do not use relative imports.
 - Do not use dataclasses.
+- Mutable state is owned, named, and passed. `main()` creates it and hands it
+  to whatever needs it. This rules out module-level mutable values, `global`,
+  `nonlocal`, singletons, class-level mutable attributes, memoizing decorators
+  that outlive a call, and any other hidden place a value can be reached from
+  without being passed there. Give the state a small class with named methods
+  and pass the instance.
+
+  The decisive reason is that global state fixes the number of instances at
+  one. Whatever holds it can never be created twice in a process, so hosting
+  two Clive sessions together stops being a design question and becomes a
+  rewrite. Ownership costs nothing to establish now and cannot be retrofitted
+  cheaply later.
+
+  Two more follow. Hidden state makes a function untestable in isolation,
+  because a test cannot construct the state it reads or reset what an earlier
+  test left behind. It also makes a free-threaded build unsound: a
+  module-level value is shared by every thread with no lock and no owner to
+  add one.
+
+  Constants are not state. A module-level value that is never rebound and
+  never mutated, such as a style code, a timeout, or a frozen mapping, is
+  fine.
 - Omit type annotations unless ty cannot validate an important contract through
   inference. Run ty on unannotated code and fix every diagnostic; do not suppress
   ty rules without a concrete reason.

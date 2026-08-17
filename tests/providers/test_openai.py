@@ -2,6 +2,7 @@ import json
 import threading
 import time
 from compression import zstd
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
 
@@ -83,6 +84,82 @@ def responses_server():
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+@contextmanager
+def serving(body):
+    """Serve one fixed server-sent event stream over loopback."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            payload = zstd.compress(body, level=4)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Encoding", "zstd")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/responses"
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def stream_of(body):
+    with serving(body) as endpoint:
+        stream = ResponsesClient(endpoint, {}).stream_text(
+            model="test-model",
+            input_items=[],
+            instructions="system prompt",
+            prompt_cache_key="ABCDEFGH",
+            reasoning_effort="medium",
+        )
+        return "".join(stream)
+
+
+COMPLETED_EVENT = (
+    b'data: {"type":"response.completed","response":{"id":"r",'
+    b'"output":[],"usage":null}}\n\n'
+)
+
+
+def test_reasoning_summary_streams_as_an_escaped_reasoning_element():
+    body = (
+        b'data: {"type":"response.reasoning_summary_part.added",'
+        b'"part":{}}\n\n'
+        b'data: {"type":"response.reasoning_summary_text.delta",'
+        b'"delta":"weighing "}\n\n'
+        b'data: {"type":"response.reasoning_summary_text.delta",'
+        b'"delta":"a & b"}\n\n'
+        b'data: {"type":"response.reasoning_summary_text.done",'
+        b'"text":"weighing a & b"}\n\n'
+        b'data: {"type":"response.output_text.delta","delta":"done"}\n\n'
+        + COMPLETED_EVENT
+    )
+
+    assert stream_of(body) == "<reasoning>weighing a &amp; b</reasoning>\ndone"
+
+
+def test_unclosed_reasoning_summary_closes_before_response_text():
+    """A provider that omits the done event must not leave it open."""
+    body = (
+        b'data: {"type":"response.reasoning_summary_text.delta",'
+        b'"delta":"thinking"}\n\n'
+        b'data: {"type":"response.output_text.delta","delta":"done"}\n\n'
+        + COMPLETED_EVENT
+    )
+
+    assert stream_of(body) == "<reasoning>thinking</reasoning>\ndone"
 
 
 def test_stream_response_sends_session_id_and_yields_deltas(responses_server):

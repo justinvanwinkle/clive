@@ -14,6 +14,7 @@ from clive.app import create_session_directory
 from clive.app import load_config
 from clive.app import main
 from clive.app import require_free_threading
+from clive.session.rendering import content_digest
 
 
 class TerminalOutput(io.StringIO):
@@ -113,6 +114,28 @@ def test_relative_system_prompt_and_startup_sources_are_tracked(tmp_path):
         True,
         True,
     ]
+    instructions = [
+        item for item in config.startup_files if item["instructions"]
+    ]
+    assert [item["digest"] for item in instructions] == [
+        content_digest(b"Custom prompt.\n"),
+        content_digest(b"Use the smallest change.\n"),
+    ]
+
+
+def test_instruction_digest_changes_with_the_file(tmp_path):
+    """A path alone stops describing what was sent once the file moves on."""
+    prompt_path = tmp_path / "prompt.md"
+    prompt_path.write_text("First prompt.\n")
+    path = tmp_path / "clive.toml"
+    path.write_text('system_prompt_file = "prompt.md"\n')
+    before = load_config(path, workspace=tmp_path).startup_files[-1]
+
+    prompt_path.write_text("Second prompt.\n")
+    after = load_config(path, workspace=tmp_path).startup_files[-1]
+
+    assert before["path"] == after["path"]
+    assert before["digest"] != after["digest"]
 
 
 def test_claude_instructions_are_fallback_only(tmp_path):

@@ -13,13 +13,15 @@ from clive.providers.http import Cancellation
 from clive.providers.http import HttpError
 from clive.providers.http import RequestCancelled
 from clive.session.history import add_history
-from clive.session.history import append_conversation_item
+from clive.session.history import ALREADY_STREAMED
+from clive.session.history import append_interaction
 from clive.session.history import append_prefix_fragment
 from clive.session.history import message_item
 from clive.session.history import write_jsonl
 from clive.session.rendering import command_output_message
 from clive.session.rendering import display_xml
 from clive.session.rendering import GREEN
+from clive.session.rendering import output_item_fragment
 from clive.session.rendering import print_header
 from clive.session.rendering import prompt
 from clive.session.rendering import startup_files_message
@@ -238,7 +240,8 @@ def _run_session_loop(
             color,
             release,
         )
-    startup_message = startup_files_message(startup_files)
+    tools = None if tool_client is None else tool_client.responses_tools()
+    startup_message = startup_files_message(startup_files, tools)
     if startup_message is not None:
         append_prefix_fragment(prefix_log, startup_message)
         if not quiet:
@@ -269,8 +272,9 @@ def _run_session_loop(
             )
             clive_message = command_output_message(output_path)
             item = message_item("developer", clive_message)
-            append_conversation_item(conversation_log, conversation, item)
-            append_prefix_fragment(prefix_log, clive_message)
+            append_interaction(
+                conversation_log, conversation, prefix_log, item, clive_message
+            )
             display_xml(clive_message, color)
             continue
         should_continue, output_lines = execute_line(line)
@@ -342,8 +346,9 @@ def _run_turn(
     response = _request_response(
         model_client, tool_client, [*conversation, user_item], cancel
     )
-    append_conversation_item(conversation_log, conversation, user_item)
-    append_prefix_fragment(prefix_log, user_message)
+    append_interaction(
+        conversation_log, conversation, prefix_log, user_item, user_message
+    )
     rounds = 0
     while True:
         completed_response = stream_response(
@@ -352,9 +357,16 @@ def _run_turn(
         for output_item in completed_response["output"]:
             replay_item = dict(output_item)
             replay_item.pop("id", None)
-            append_conversation_item(
-                conversation_log, conversation, replay_item
+            fragment = output_item_fragment(replay_item)
+            append_interaction(
+                conversation_log,
+                conversation,
+                prefix_log,
+                replay_item,
+                fragment,
             )
+            if fragment is not ALREADY_STREAMED:
+                display_xml(fragment, color)
         meta_message = usage_meta_message(completed_response["usage"])
         write_jsonl(meta_log, message_item("developer", meta_message))
         calls = [
@@ -373,17 +385,18 @@ def _run_turn(
                 else tool_client.call(call["name"], call["arguments"])
             )
             fragment = tool_call_message(call["name"], output_text)
-            append_prefix_fragment(prefix_log, fragment)
-            display_xml(fragment, color)
-            append_conversation_item(
+            append_interaction(
                 conversation_log,
                 conversation,
+                prefix_log,
                 {
                     "type": "function_call_output",
                     "call_id": call["call_id"],
                     "output": output_text,
                 },
+                fragment,
             )
+            display_xml(fragment, color)
         if over_budget:
             return
         if cancel is not None and cancel.is_cancelled:

@@ -3,7 +3,8 @@ import json
 
 import pytest
 
-from clive.session.history import append_conversation_item
+from clive.session.history import ALREADY_STREAMED
+from clive.session.history import append_interaction
 from clive.session.history import append_prefix_fragment
 from clive.session.history import history_values
 from clive.session.history import load_conversation
@@ -28,15 +29,31 @@ def test_prefix_fragment_appends_utf8_bytes():
     assert log.getvalue() == "caf\u00e9\n".encode()
 
 
-def test_conversation_item_updates_memory_and_jsonl():
+def test_interaction_records_item_and_fragment_together():
     log = io.StringIO()
+    prefix = io.BytesIO()
     conversation = []
     item = {"role": "user", "content": []}
 
-    append_conversation_item(log, conversation, item)
+    append_interaction(log, conversation, prefix, item, "<user>hi</user>")
 
     assert conversation == [item]
     assert json.loads(log.getvalue()) == item
+    assert prefix.getvalue() == b"<user>hi</user>\n"
+
+
+def test_streamed_item_is_recorded_without_repeating_its_fragment():
+    """Response text already reached prefix.log delta by delta."""
+    log = io.StringIO()
+    prefix = io.BytesIO()
+    conversation = []
+    item = {"type": "message", "content": []}
+
+    append_interaction(log, conversation, prefix, item, ALREADY_STREAMED)
+
+    assert conversation == [item]
+    assert json.loads(log.getvalue()) == item
+    assert prefix.getvalue() == b""
 
 
 def test_load_conversation_restores_logged_items(tmp_path):

@@ -6,6 +6,10 @@ from clive.constants import CONVERSATION_LOG_FILENAME
 _INPUT_HISTORY = []
 _RESTART_HISTORY_FILE = ".restart-history.json"
 
+# Marks an item whose fragment prefix.log already holds because the
+# text was written to it delta by delta as the response streamed.
+ALREADY_STREAMED = object()
+
 
 def add_history(value):
     _INPUT_HISTORY.append(value)
@@ -33,7 +37,22 @@ def message_item(role, text):
     return {"role": role, "content": [{"type": "input_text", "text": text}]}
 
 
-def append_conversation_item(conversation_log, conversation, item):
+def append_interaction(
+    conversation_log, conversation, prefix_log, item, fragment
+):
+    """Record one conversation item and its transcript fragment.
+
+    Nothing may reach a provider without appearing in `prefix.log`, so
+    both records are written here rather than at two call sites that can
+    drift apart. The transcript is written first: a crash between the
+    two leaves a fragment with no item, which the contract allows, while
+    the reverse would hide something that was sent.
+
+    Pass ALREADY_STREAMED for an item whose text reached `prefix.log`
+    while it streamed, which is how response and reasoning text arrives.
+    """
+    if fragment is not ALREADY_STREAMED:
+        append_prefix_fragment(prefix_log, fragment)
     conversation.append(item)
     write_jsonl(conversation_log, item)
 

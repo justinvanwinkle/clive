@@ -3,6 +3,7 @@ import json
 import re
 import sys
 from contextlib import redirect_stdout
+from xml.parsers import expat
 
 import pytest
 
@@ -303,8 +304,125 @@ def test_empty_input_does_not_call_model(session_runner):
     assert model.inputs == []
 
 
+class ReasoningModel(FakeModel):
+    """Emits the item kinds a reasoning model actually returns.
+
+    The second reasoning item carries only an encrypted payload, which
+    streams nothing and so is the case a transcript most easily loses.
+    """
+
+    def stream_response(self, input_items, tools=None, cancel=None):
+        self.inputs.append(json.loads(json.dumps(input_items)))
+
+        def stream():
+            yield "<reasoning>weighing options</reasoning>\n"
+            yield "<response>done</response>"
+            return {
+                "output": [
+                    {
+                        "type": "reasoning",
+                        "summary": [
+                            {"type": "summary_text", "text": "weighing options"}
+                        ],
+                        "encrypted_content": "opaque",
+                    },
+                    {
+                        "type": "reasoning",
+                        "summary": [],
+                        "encrypted_content": "opaque",
+                    },
+                    {
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "output_text",
+                                "text": "<response>done</response>",
+                            }
+                        ],
+                    },
+                ],
+                "usage": TEST_USAGE,
+            }
+
+        return stream()
+
+
+class FragmentTags:
+    """Collects the tag of every top-level element in a fragment stream."""
+
+    def __init__(self):
+        self.tags = []
+        self._depth = 0
+
+    def start(self, name, _attributes):
+        if self._depth == 1:
+            self.tags.append(name)
+        self._depth += 1
+
+    def end(self, _name):
+        self._depth -= 1
+
+
+def prefix_fragments(prefix_bytes):
+    """The tag of every top-level fragment in a prefix log."""
+    collector = FragmentTags()
+    parser = expat.ParserCreate()
+    parser.StartElementHandler = collector.start
+    parser.EndElementHandler = collector.end
+    is_final = True
+    parser.Parse(f"<stream>{prefix_bytes.decode()}</stream>", is_final)
+    return collector.tags
+
+
+def test_every_conversation_item_is_recorded_in_the_prefix_log(session_runner):
+    _, conversation, prefix = session_runner(
+        "question\nexit\n", ReasoningModel()
+    )
+
+    items = [json.loads(line) for line in conversation.splitlines()]
+    fragments = prefix_fragments(prefix)
+    assert [item.get("type") or item["role"] for item in items] == [
+        "user",
+        "reasoning",
+        "reasoning",
+        "message",
+    ]
+    assert sorted(fragments) == sorted([
+        "user",
+        "reasoning",
+        "reasoning",
+        "response",
+    ])
+    assert "<reasoning>weighing options</reasoning>" in prefix.decode()
+    assert "<reasoning></reasoning>" in prefix.decode()
+
+
+def test_tool_call_arguments_are_recorded_in_the_prefix_log(
+    session_runner, tmp_path
+):
+    model = ToolModel()
+    server = BuiltinToolServer(
+        tmp_path,
+        UndoManager(tmp_path / "undo"),
+        shell_timeout_seconds=DEFAULT_SHELL_TIMEOUT_SECONDS,
+    )
+
+    _, _, prefix = session_runner(
+        "make it\nexit\n", model, tool_client=ToolClient(server)
+    )
+
+    text = prefix.decode()
+    assert '<call name="fs">' in text
+    assert "*** Add File: made.txt" in text
+    assert "call" in prefix_fragments(prefix)
+
+
 def test_tool_call_without_client_stops_after_first_response(session_runner):
     model = ToolModel()
-    output, _, _ = session_runner("question\nexit\n", model, tool_client=None)
-    assert output == ""
+    output, _, prefix = session_runner(
+        "question\nexit\n", model, tool_client=None
+    )
+    assert '<call name="fs">' in output
+    assert b'<call name="fs">' in prefix
     assert len(model.inputs) == 1

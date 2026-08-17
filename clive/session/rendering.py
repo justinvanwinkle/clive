@@ -24,6 +24,7 @@ operations, appending text and repainting earlier text, and callers must
 apply them in order.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -40,6 +41,7 @@ from pygments.token import Error
 from pygments.util import ClassNotFound
 
 from clive.constants import CYAN
+from clive.session.history import ALREADY_STREAMED
 from clive.session.history import append_prefix
 from clive.terminal.diff import render_unified_diff
 from clive.terminal.table import StreamingTable
@@ -51,6 +53,10 @@ INPUT_BACKGROUND = "48;2;24;24;24"
 
 HEADING_STYLE = "1;38;2;220;220;220"
 CODE_STYLE = "38;2;209;154;102"
+# Dimmer than response text: reasoning supports the answer, and a tool
+# call reports what was asked rather than what the user asked for.
+REASONING_STYLE = "38;2;110;110;110"
+CALL_STYLE = "38;2;140;140;140"
 MARKER_STYLE = CYAN
 DONE_STYLE = GREEN
 QUOTE_STYLE = "38;2;120;120;120"
@@ -76,6 +82,16 @@ _STYLE_PATTERN = re.compile(r"\x1b\[([0-9;]*)m")
 # emit the text literally, so a stray marker cannot stall streaming.
 INLINE_LIMIT = 200
 
+# A tool call's arguments can hold a whole patch document, which the
+# diff below it already shows. prefix.log keeps them in full; the
+# display shows this much so the call stays readable.
+CALL_DISPLAY_LIMIT = 200
+
+DIGEST_LENGTH = 12
+
+# LSP DiagnosticSeverity values.
+SEVERITY_NAMES = {1: "error", 2: "warning", 3: "info", 4: "hint"}
+
 
 class _XmlTerminalFilter:
     def __init__(self, color):
@@ -88,6 +104,8 @@ class _XmlTerminalFilter:
         self._table = None
         self._rendered_table = ""
         self._diff = None
+        self._call = None
+        self._call_name = ""
         self._degraded = False
         self._parser = expat.ParserCreate()
         self._parser.StartElementHandler = self._start_element
@@ -149,6 +167,12 @@ class _XmlTerminalFilter:
         style_code = self._styles[-1]
         if name == "response":
             style_code = LIGHT_GREY
+        elif name == "reasoning":
+            style_code = REASONING_STYLE
+        elif name == "call":
+            style_code = CALL_STYLE
+            self._call = []
+            self._call_name = attributes.get("name", "")
         elif name == "clive":
             style_code = YELLOW
         elif name == "span":
@@ -190,11 +214,22 @@ class _XmlTerminalFilter:
                 assert diff is not None
                 self._write_diff("".join(diff))
             self._diff = None
+        elif name == "call":
+            if self._color:
+                call = self._call
+                assert call is not None
+                self._write_styled(
+                    _call_display(self._call_name, "".join(call))
+                )
+            self._call = None
         self._styles.pop()
 
     def _write_text(self, text):
         if self._diff is not None:
             self._diff.append(text)
+            return
+        if self._call is not None:
+            self._call.append(text)
             return
         if not self._color or not text:
             return
@@ -234,10 +269,10 @@ class _XmlTerminalFilter:
         self._last_character = "\n"
 
     def _markdown_active(self):
-        return "response" in self._elements and self._elements[-1] in (
-            "response",
-            "span",
-        )
+        styled = {"response", "reasoning"}
+        return bool(styled.intersection(self._elements)) and self._elements[
+            -1
+        ] in ("response", "reasoning", "span")
 
     def _flush_markdown(self):
         self._perform(self._markdown.flush(self._styles[-1]))
@@ -750,6 +785,13 @@ def _styled_characters(text):
     return pairs
 
 
+def _call_display(name, arguments):
+    compact = " ".join(arguments.split())
+    if len(compact) > CALL_DISPLAY_LIMIT:
+        compact = f"{compact[:CALL_DISPLAY_LIMIT]}..."
+    return f"{name} {compact}\n" if compact else f"{name}\n"
+
+
 def _leading_blanks(text):
     """The spaces and tabs opening a line, never crossing a newline."""
     return text[: len(text) - len(text.lstrip(" \t"))]
@@ -840,6 +882,34 @@ def stream_response(response, prefix_log, color, cancel=None):
     raise StreamInterrupted
 
 
+def output_item_fragment(item):
+    """The `prefix.log` fragment for one item of a completed response.
+
+    Response text and reasoning summaries reach `prefix.log` while they
+    stream, so those items are recorded already. A reasoning item with
+    no summary streamed nothing to record, and gets an empty element so
+    the transcript still shows an item exists and is resent.
+    """
+    kind = item.get("type")
+    if kind == "message":
+        return ALREADY_STREAMED
+    if kind == "reasoning":
+        if item.get("summary"):
+            return ALREADY_STREAMED
+        return "<reasoning></reasoning>"
+    if kind == "function_call":
+        return call_message(item.get("name", ""), item.get("arguments", ""))
+    text = legal_xml_text(f"{kind} item")
+    return f"<clive>{escape(text)}</clive>"
+
+
+def call_message(name, arguments):
+    return (
+        f"<call name={quoteattr(name)}>"
+        f"{escape(legal_xml_text(arguments))}</call>"
+    )
+
+
 def tool_call_message(name, output_text):
     results = _tool_results(output_text)
     diff_fragment = _tool_diff_fragment(results)
@@ -878,6 +948,7 @@ def _tool_diff_fragment(results):
                 continue
             reason = file.get("reason", file["status"])
             details.append(f"{file['path']}: {reason}")
+        details.extend(_diagnostic_lines(result))
         if result.get("diff"):
             continue
         payload = next(
@@ -911,13 +982,45 @@ def _tool_output_details(results):
             ),
             None,
         )
-        if payload is None:
+        parts = [payload] if payload is not None else []
+        parts.extend(_diagnostic_lines(result))
+        if not parts:
             continue
+        body = "\n".join(parts)
         if labels_results:
-            details.append(f"[{result['key']}]\n{payload}")
+            details.append(f"[{result['key']}]\n{body}")
         else:
-            details.append(payload)
+            details.append(body)
     return "\n".join(details)
+
+
+def _diagnostic_lines(result):
+    """Readable lines for whatever diagnostics a result carries.
+
+    A patch result reports them keyed by path and a diagnostics op
+    reports one list. Either can accompany a diff, which the display
+    would otherwise show on its own.
+    """
+    diagnostics = result.get("diagnostics")
+    if isinstance(diagnostics, dict):
+        entries = [entry for group in diagnostics.values() for entry in group]
+    elif isinstance(diagnostics, list):
+        entries = diagnostics
+    else:
+        return []
+    return [_diagnostic_line(entry) for entry in entries]
+
+
+def _diagnostic_line(entry):
+    location = entry["path"]
+    span = entry["range"]
+    if span is not None:
+        start = span["start"]
+        location = f"{location}:{start['line'] + 1}:{start['character'] + 1}"
+    severity = SEVERITY_NAMES.get(entry["severity"], "note")
+    code = entry["code"]
+    label = f"{severity}[{code}]" if code else severity
+    return f"{location} {label}: {entry['message']}"
 
 
 def legal_xml_text(text):
@@ -1019,15 +1122,30 @@ def command_output_message(output_path):
     )
 
 
-def startup_files_message(startup_files):
+def content_digest(data):
+    """Identify bytes sent to the model compactly enough to read.
+
+    A transcript that names only a path stops describing what was sent
+    the moment that file changes, so instruction entries carry this
+    instead of relying on the path alone.
+    """
+    return hashlib.sha256(data).hexdigest()[:DIGEST_LENGTH]
+
+
+def startup_files_message(startup_files, tools):
     if not startup_files:
         return None
     lines = ["Startup files read:"]
     for item in startup_files:
-        suffix = (
-            " (included in model instructions)" if item["instructions"] else ""
-        )
+        suffix = ""
+        if item["instructions"]:
+            suffix = f" (included in model instructions, {item['digest']})"
         lines.append(f"{item['path']}{suffix}")
+    if tools:
+        names = " ".join(sorted(tool["name"] for tool in tools))
+        schema = json.dumps(tools, sort_keys=True, separators=(",", ":"))
+        digest = content_digest(schema.encode("utf-8"))
+        lines.append(f"Tools offered: {names} ({digest})")
     text = legal_xml_text("\n".join(lines))
     return f"<clive>{escape(text)}</clive>"
 

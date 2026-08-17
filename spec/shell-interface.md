@@ -263,8 +263,11 @@ different content:
 ### Completeness
 
 - Every item appended to `conversation.jsonl` has a corresponding fragment in
-  `prefix.log`, appended in the same order. Nothing reaches a provider without
-  appearing in the transcript.
+  `prefix.log`. Nothing reaches a provider without appearing in the transcript.
+- Fragments appear in the order Clive records them. Response and reasoning text
+  is written to `prefix.log` as it streams, so a fragment for an item of the
+  same response that streamed nothing, such as a reasoning item carrying only
+  an encrypted payload, follows the text rather than preceding it.
 - Clive appends both records in one operation, so a conversation item cannot be
   recorded without its fragment. Adding a new kind of conversation item
   therefore requires deciding how it displays.

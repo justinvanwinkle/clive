@@ -29,6 +29,7 @@ from clive.session.history import retire_conversation
 from clive.session.history import save_restart_history
 from clive.session.loop import RestartRequested
 from clive.session.loop import run_session
+from clive.session.rendering import content_digest
 from clive.session.rendering import style
 from clive.session.rendering import tail_meta_log
 from clive.session.rendering import YELLOW
@@ -227,7 +228,11 @@ def load_config(config_path, *, workspace=None):
             prompt_path = resolved_config_path.parent / prompt_path
         prompt_path = prompt_path.resolve()
     system_prompt = prompt_path.read_text(encoding="utf-8")
-    startup_files.append({"path": str(prompt_path), "instructions": True})
+    startup_files.append({
+        "path": str(prompt_path),
+        "instructions": True,
+        "digest": content_digest(prompt_path.read_bytes()),
+    })
     workspace = Path.cwd() if workspace is None else workspace
     system_prompt, instruction_path = _add_repository_instructions(
         system_prompt, workspace
@@ -236,6 +241,7 @@ def load_config(config_path, *, workspace=None):
         startup_files.append({
             "path": str(instruction_path),
             "instructions": True,
+            "digest": content_digest(instruction_path.read_bytes()),
         })
     provider = document["provider"]
     if provider not in SUPPORTED_PROVIDERS:

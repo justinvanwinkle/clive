@@ -391,6 +391,68 @@ def test_tool_output_prefers_semantic_diff():
     )
 
 
+PATCH_DIAGNOSTIC = {
+    "path": "/w/probe.py",
+    "range": {
+        "start": {"line": 1, "character": 4},
+        "end": {"line": 1, "character": 16},
+    },
+    "severity": 1,
+    "code": "unresolved-reference",
+    "message": "Name `missing_name` used when not defined",
+}
+
+
+def test_diff_result_still_reports_its_diagnostics():
+    """A diff used to suppress everything reported beside it."""
+    output = json.dumps({
+        "results": [
+            {
+                "key": "patch",
+                "status": "applied",
+                "diff": "--- a\n+++ b\n",
+                "diagnostics": {"/w/probe.py": [PATCH_DIAGNOSTIC]},
+            }
+        ]
+    })
+
+    fragment = tool_call_message("fs", output)
+
+    assert "<diff>--- a\n+++ b\n</diff>" in fragment
+    assert (
+        "/w/probe.py:2:5 error[unresolved-reference]: Name `missing_name` "
+        "used when not defined"
+    ) in fragment
+
+
+def test_diagnostics_only_result_reports_its_diagnostics():
+    output = json.dumps({
+        "results": [
+            {
+                "key": "check",
+                "status": "ok",
+                "path": "probe.py",
+                "diagnostics": [PATCH_DIAGNOSTIC],
+            }
+        ]
+    })
+
+    assert "/w/probe.py:2:5 error[unresolved-reference]" in tool_call_message(
+        "fs", output
+    )
+
+
+def test_diagnostic_without_a_range_reports_its_path_alone():
+    entry = {**PATCH_DIAGNOSTIC, "range": None, "code": None}
+    output = json.dumps({
+        "results": [{"key": "check", "status": "ok", "diagnostics": [entry]}]
+    })
+
+    fragment = tool_call_message("fs", output)
+
+    assert "/w/probe.py error: Name `missing_name`" in fragment
+
+
 def test_malformed_xml_degrades_to_raw_output():
     output = io.StringIO()
     with redirect_stdout(output):

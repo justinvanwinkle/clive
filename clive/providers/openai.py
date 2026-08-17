@@ -1,9 +1,26 @@
+from xml.sax.saxutils import escape
+
 from clive.providers.http import iter_server_sent_events
 from clive.providers.http import open_json_stream
 
 # Bounds a whole streamed answer, including a long reasoning pause
 # before the first token.
 STREAM_TIMEOUT_SECONDS = 300
+
+# Reasoning summaries arrive under three names depending on the model,
+# each framed by a part.added and a matching done event. Clive treats
+# any of them as summary text for the same open element.
+REASONING_DELTA_EVENTS = frozenset({
+    "response.reasoning_summary_text.delta",
+    "response.reasoning_summary.delta",
+    "response.reasoning_text.delta",
+})
+REASONING_DONE_EVENTS = frozenset({
+    "response.reasoning_summary_text.done",
+    "response.reasoning_summary.done",
+    "response.reasoning_text.done",
+    "response.reasoning_summary_part.done",
+})
 
 
 class ResponsesClient:
@@ -42,18 +59,38 @@ class ResponsesClient:
             cancel=cancel,
         ) as response:
             output_items = []
+            reasoning_open = False
             for event in iter_server_sent_events(response):
                 event_type = event["type"]
-                if event_type == "response.output_text.delta":
+                if event_type in REASONING_DELTA_EVENTS:
+                    delta = event["delta"]
+                    if not isinstance(delta, str):
+                        message = "reasoning delta must be text"
+                        raise TypeError(message)
+                    if not reasoning_open:
+                        reasoning_open = True
+                        yield "<reasoning>"
+                    yield escape(delta)
+                elif event_type in REASONING_DONE_EVENTS:
+                    if reasoning_open:
+                        reasoning_open = False
+                        yield "</reasoning>\n"
+                elif event_type == "response.output_text.delta":
                     delta = event["delta"]
                     if not isinstance(delta, str):
                         message = "response delta must be text"
                         raise TypeError(message)
+                    if reasoning_open:
+                        reasoning_open = False
+                        yield "</reasoning>\n"
                     yield delta
                 elif event_type == "response.failed":
                     message = f"response failed: {event['response']['error']}"
                     raise RuntimeError(message)
                 elif event_type == "response.output_item.done":
+                    if reasoning_open:
+                        reasoning_open = False
+                        yield "</reasoning>\n"
                     output_items.append(event["item"])
                 elif event_type == "response.completed":
                     completed = event["response"]
