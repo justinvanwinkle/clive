@@ -9,6 +9,8 @@ ID_ALPHABET = "ABCDEFGHJKMNPRSTUVWXYZ"
 ID_LENGTH = 8
 LOOPBACK_HOSTS = frozenset(("127.0.0.1", "::1", "localhost"))
 UNIFIED_DIFF_NULL_PATH = "/dev/null"
+GOPLS_BUILD_PROGRESS_SECONDS = 5
+GOPLS_TERMINATION_TIMEOUT_SECONDS = 5
 
 CYAN = "38;2;86;182;194"
 # The waiting strip interpolates up from black, and a cell that rounds

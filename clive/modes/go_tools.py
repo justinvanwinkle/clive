@@ -9,6 +9,8 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
+from clive.constants import GOPLS_BUILD_PROGRESS_SECONDS
+from clive.constants import GOPLS_TERMINATION_TIMEOUT_SECONDS
 from clive.modes.lsp import LspError
 from clive.modes.managed import acquire_lock
 from clive.modes.managed import architecture
@@ -71,8 +73,7 @@ def _require_supported_platform():
     if system in {"darwin", "linux"} and architecture(machine) is not None:
         return
     message = (
-        f"gopls is unavailable for {system or 'unknown'} "
-        f"{machine or 'unknown'}"
+        f"gopls is unavailable for {system or 'unknown'} {machine or 'unknown'}"
     )
     raise LspError(message)
 
@@ -104,13 +105,13 @@ def _install_gopls(go, target, version, timeout):
             while process.poll() is None:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    _terminate(process)
+                    _terminate(process, GOPLS_TERMINATION_TIMEOUT_SECONDS)
                     message = f"gopls install exceeded {timeout} seconds"
                     raise LspError(message)
                 with suppress(subprocess.TimeoutExpired):
                     process.wait(timeout=min(1, remaining))
                 now = time.monotonic()
-                if now - reported >= 5:
+                if now - reported >= GOPLS_BUILD_PROGRESS_SECONDS:
                     print(
                         f"Building gopls for {int(now - started)}s...",
                         flush=True,
@@ -129,10 +130,10 @@ def _install_gopls(go, target, version, timeout):
         os.replace(installed, target)
 
 
-def _terminate(process):
+def _terminate(process, timeout):
     process.terminate()
     try:
-        process.wait(timeout=5)
+        process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait()
