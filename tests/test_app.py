@@ -34,6 +34,8 @@ def test_config_is_composed_from_explicit_sections(tmp_path):
     assert config.typescript["install_timeout_seconds"] == 120
     assert config.rust["analyzer_version"] == "2026-08-17.4"
     assert config.rust["install_timeout_seconds"] == 120
+    assert config.go["gopls_version"] == "0.23.0"
+    assert config.go["install_timeout_seconds"] == 300
 
 
 def test_missing_config_uses_runtime_or_temporary_directory(

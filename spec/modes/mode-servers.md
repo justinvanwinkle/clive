@@ -23,8 +23,8 @@ directly. Configurable mode discovery and external mode servers are `PLANNED`.
 
 - The base text mode implements batched reads, V4A patches, content-ledger
   behavior, and undo. The mode router coordinates it with the Python,
-  TypeScript, and Rust modes. The tool server exposes those operations through
-  MCP and dispatches shell commands to the bounded shell executor.
+  TypeScript, Rust, and Go modes. The tool server exposes those operations
+  through MCP and dispatches shell commands to the bounded shell executor.
 - Shell commands are bounded. A command that exceeds
   `[tools].shell_timeout_seconds` (default 120) is killed and reports a
   `timeout` status with the output produced so far. Output longer than
@@ -53,9 +53,9 @@ directly. Configurable mode discovery and external mode servers are `PLANNED`.
 - Malformed tool argument envelopes return tool errors instead of terminating
   the session.
 - The file tool accepts an explicit diagnostics operation. Python, TypeScript,
-  JavaScript, and Rust diagnostics are served by built-in modes; unsupported
-  file types are reported, and diagnostics for a missing file report
-  `missing`.
+  JavaScript, Rust, and Go diagnostics are served by built-in modes;
+  unsupported file types are reported, and diagnostics for a missing file
+  report `missing`.
 - A mode failure degrades instead of ending the session: when a mode cannot
   serve diagnostics after a mutation (for example its language server cannot
   start), the file changes stand and each mutating result carries a
@@ -155,6 +155,25 @@ directly. Configurable mode discovery and external mode servers are `PLANNED`.
 - Clive manages rust-analyzer, not the Rust compiler or Cargo. A workspace that
   requires them must provide its own Rust toolchain.
 
+## Go Mode
+
+- The Go mode supports `.go` with language ID `go` and uses pushed gopls
+  diagnostics.
+- It manages gopls under `$XDG_CACHE_HOME/clive/go`. If `XDG_CACHE_HOME` is
+  unset, empty, or relative, it uses `~/.cache/clive/go`. It does not change
+  the workspace.
+- `[go].gopls_version` selects the pinned gopls release (default 0.23.0).
+  Because the official project publishes source rather than binary release
+  assets, Clive runs `go install golang.org/x/tools/gopls@v0.23.0` on first
+  use and atomically publishes the resulting executable into the cache. A Go
+  toolchain is therefore required when the selected gopls version is not yet
+  cached.
+- A cross-process file lock serializes setup; completed installations are
+  reused. Build and lock waits share the bound configured by
+  `[go].install_timeout_seconds` (default 300). The build reports progress
+  every 5 seconds.
+- Diagnostic waits are bounded by `[go].request_timeout_seconds` (default 60).
+
 ## Mode MCP Servers (`PLANNED`)
 
 - A mode MCP server is a transport adapter around a file plugin.
@@ -164,7 +183,7 @@ directly. Configurable mode discovery and external mode servers are `PLANNED`.
 ## Current Mode Contract
 
 The mode router coordinates the base text mode with a minimal language-mode
-contract, implemented today by the Python, TypeScript, and Rust modes:
+contract, implemented today by the Python, TypeScript, Rust, and Go modes:
 
 - `notify_changes(event)` receives the changed paths after a mutating batch
   and returns a mapping of resolved paths to normalized diagnostics.
