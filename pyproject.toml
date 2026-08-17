@@ -7,7 +7,9 @@ authors = [
     { name = "Justin Van Winkle", email = "justin.vanwinkle@gmail.com" }
 ]
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "pygments>=2.20.0",
+]
 
 [dependency-groups]
 dev = [

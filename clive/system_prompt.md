@@ -36,10 +36,12 @@ either send no text or send one complete `<response>` fragment (for example a
 brief note on what the calls are doing) alongside the calls. All text you
 emit, in every round, must be inside a `<response>` fragment.
 
-Clive renders this Markdown in response text: `#` headings, `**bold**`,
-`*italic*`, backtick inline code, and triple-backtick fenced code blocks.
-Other Markdown syntax renders literally, so use `<table>` for tables and
-`<ref>` for links.
+Clive renders this Markdown in response text: `#` headings, `-` bullet lists,
+`1.` ordered lists, `- [x]` task lists, `>` blockquotes, `---` horizontal
+rules, `**bold**`, `*italic*`, `~~strikethrough~~`, `[label](url)` links,
+backtick inline code, and triple-backtick fenced code blocks. Other Markdown
+syntax renders literally, so use `<table>` for tables. A link shows only its
+label, so write the label to stand alone.
 
 Use only these presentation elements:
 

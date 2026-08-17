@@ -258,7 +258,9 @@ def test_renderer_output_erases_and_redraws_active_editor():
     return_code, output = _run_editor_with_output(b"draft")
 
     assert return_code == 0, output.decode(errors="replace")
-    output_start = output.index(b"FIRST\r\nSECOND\r\n")
+    # Write coalescing is opportunistic, so the two writes reach the
+    # terminal as one batch or two; only their order is guaranteed.
+    output_start = output.index(b"FIRST")
     after_output = output[output_start:]
     redraw = ENTRY_BACKGROUND + ERASE_TO_LINE_END + ENTRY_BACKGROUND + b"draft"
     assert redraw in after_output
@@ -270,7 +272,7 @@ def test_renderer_flush_does_not_redraw_stale_editor_text():
     return_code, output = _run_editor_with_output(b"current")
 
     assert return_code == 0, output.decode(errors="replace")
-    after_output = output[output.index(b"FIRST\r\nSECOND\r\n") :]
+    after_output = output[output.index(b"FIRST") :]
     final_redraw = (
         ENTRY_BACKGROUND + ERASE_TO_LINE_END + ENTRY_BACKGROUND + b"current"
     )

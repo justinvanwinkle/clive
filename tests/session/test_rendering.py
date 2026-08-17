@@ -15,14 +15,17 @@ from clive.session.rendering import tool_call_message
 from clive.session.rendering import usage_meta_message
 
 GREY = "38;2;160;160;160"
+CYAN = "38;2;86;182;194"
+GREEN = "38;2;120;200;140"
+QUOTE = "38;2;120;120;120"
 
 
 def strip_ansi(text):
     return re.sub(r"\x1b\[[0-9;]*m", "", text)
 
 
-def render(chunks, style=GREY):
-    styler = MarkdownStyler()
+def render(chunks, style=GREY, width=80):
+    styler = MarkdownStyler(width)
     output = "".join(styler.feed(chunk, style) for chunk in chunks)
     return output + styler.flush(style)
 
@@ -59,16 +62,65 @@ def test_fence_markers_dropped_and_content_styled():
     assert "\x1b[0;38;2;209;154;102mx = 1\n" in output
 
 
+@pytest.mark.parametrize("text", ["- item\n", "* item\n", "+ item\n"])
+def test_list_markers_normalize_to_one_styled_bullet(text):
+    output = render([text])
+    assert strip_ansi(output) == "- item\n"
+    assert f"\x1b[0;{CYAN}m-" in output
+
+
+def test_nested_list_indent_is_preserved():
+    output = render(["- outer\n    - inner\n"])
+    assert strip_ansi(output) == "- outer\n    - inner\n"
+
+
+def test_task_boxes_replace_the_bullet_and_mark_completion():
+    output = render(["- [x] done\n- [ ] todo\n"])
+    assert strip_ansi(output) == "[x] done\n[ ] todo\n"
+    assert f"\x1b[0;{GREEN}m[x]" in output
+    assert f"\x1b[0;{GREY}m[ ]" in output
+
+
+def test_ordered_list_keeps_its_number():
+    output = render(["1. first\n27) later\n"])
+    assert strip_ansi(output) == "1. first\n27. later\n"
+    assert f"\x1b[0;{CYAN}m1." in output
+
+
+def test_blockquote_bar_colors_the_rest_of_its_line():
+    output = render(["> quoted **word**\nplain\n"])
+    assert strip_ansi(output) == "| quoted word\nplain\n"
+    assert f"\x1b[0;{QUOTE}m| " in output
+    assert f"\x1b[0;{QUOTE}mquoted " in output
+    assert f"\x1b[0;{GREY}mplain\n" in output
+
+
+def test_horizontal_rule_fills_the_terminal_width():
+    output = render(["a\n---\nb\n"], width=12)
+    assert strip_ansi(output) == "a\n" + "-" * 12 + "\nb\n"
+
+
+def test_strikethrough_and_link_render_without_markers():
+    output = render(["~~gone~~ see [docs](http://x/y)\n"])
+    assert strip_ansi(output) == "gone see docs\n"
+    assert f"\x1b[0;9;{GREY}mgone" in output
+    assert f"\x1b[0;4;{CYAN}mdocs" in output
+
+
 @pytest.mark.parametrize(
     "text",
     [
-        "* bullet line\n",
         "2 * 3 = 6\n",
         "a ** b\n",
         "ls *.py\n",
         "#!/usr/bin/env zsh\n",
         "#nospace\n",
         "`` \n",
+        "2026 was a year\n",
+        "-x marks it\n",
+        "-- two dashes\n",
+        "~single~\n",
+        "[not a link]\n",
     ],
 )
 def test_non_markdown_marker_uses_pass_through_unstyled(text):
@@ -77,6 +129,51 @@ def test_non_markdown_marker_uses_pass_through_unstyled(text):
     plain_prefix = f"\x1b[0;{GREY}m"
     styles = set(re.findall(r"\x1b\[[0-9;]*m", output))
     assert styles == {plain_prefix}
+
+
+MARKDOWN_SAMPLE = """# Plan
+Some **bold** and *it* and `code` and ~~gone~~ and [docs](http://x).
+
+- alpha
+- [x] done
+- [ ] todo
+    - nested
+1. first
+2) second
+
+> quoted **word** line
+---
+```python
+x = 1
+```
+2026 was a year, ls *.py, 2 * 3 = 6, -x, [not a link], ~one~
+"""
+
+
+def styled_characters(text):
+    """Pair every visible character with the style in force for it."""
+    pairs = []
+    style = None
+    index = 0
+    while index < len(text):
+        match = re.compile(r"\x1b\[([0-9;]*)m").match(text, index)
+        if match:
+            style = match.group(1)
+            index = match.end()
+            continue
+        pairs.append((style, text[index]))
+        index += 1
+    return pairs
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 5, 7, 13, 64])
+def test_chunk_boundaries_never_change_what_is_displayed(size):
+    document = MARKDOWN_SAMPLE
+    chunks = [document[i : i + size] for i in range(0, len(document), size)]
+
+    assert styled_characters(render(chunks)) == styled_characters(
+        render([document])
+    )
 
 
 def test_unclosed_marker_resolves_literally_at_flush():

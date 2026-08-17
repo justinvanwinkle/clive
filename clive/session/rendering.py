@@ -2,11 +2,12 @@
 
 The model streams raw Markdown in response text; the conversation and
 session logs keep it verbatim. This module styles a small construct set
-with ANSI escapes as text arrives: ATX headings, **bold**, *italic*,
-`inline code`, and ``` fenced code blocks. Every other construct passes
-through unchanged. Emphasis and code spans resolve within one line and a
-fence within one block, so a chunk boundary can only delay output, never
-change what is displayed.
+with ANSI escapes as text arrives: ATX headings, bullet, ordered and task
+lists, blockquotes, horizontal rules, **bold**, *italic*, ~~strikethrough~~,
+[links](url), `inline code`, and ``` fenced code blocks. Every other
+construct passes through unchanged. Line constructs resolve within one
+line and a fence within one block, so a chunk boundary can only delay
+output, never change what is displayed.
 """
 
 import json
@@ -29,6 +30,16 @@ INPUT_BACKGROUND = "48;2;24;24;24"
 
 HEADING_STYLE = "1;38;2;220;220;220"
 CODE_STYLE = "38;2;209;154;102"
+MARKER_STYLE = CYAN
+DONE_STYLE = GREEN
+QUOTE_STYLE = "38;2;120;120;120"
+RULE_STYLE = "38;2;90;90;90"
+LINK_STYLE = f"4;{CYAN}"
+
+BULLET = "-"
+CHECKED_BOX = "[x]"
+UNCHECKED_BOX = "[ ]"
+QUOTE_BAR = "| "
 
 # Give up waiting for a closing marker past this many characters and
 # emit the text literally, so a stray marker cannot stall streaming.
@@ -40,7 +51,7 @@ class _XmlTerminalFilter:
         self._color = color
         self._styles = [None]
         self._elements = []
-        self._markdown = MarkdownStyler()
+        self._markdown = MarkdownStyler(_terminal_width())
         self._last_character = None
         self._wrote_colored_text = False
         self._table = None
@@ -116,11 +127,7 @@ class _XmlTerminalFilter:
         elif name == "ref":
             style_code = f"4;{CYAN}"
         elif name == "table":
-            try:
-                terminal_width = os.get_terminal_size().columns
-            except OSError:
-                terminal_width = 80
-            self._table = StreamingTable(max_width=terminal_width)
+            self._table = StreamingTable(max_width=_terminal_width())
             self._rendered_table = ""
         elif name == "diff":
             self._diff = []
@@ -215,11 +222,7 @@ class _XmlTerminalFilter:
         self._last_character = rendered[-1]
 
     def _write_diff(self, document):
-        try:
-            terminal_width = os.get_terminal_size().columns
-        except OSError:
-            terminal_width = 80
-        rendered = render_unified_diff(document, max_width=terminal_width)
+        rendered = render_unified_diff(document, max_width=_terminal_width())
         self._write_raw(rendered, last_character=rendered[-1])
         self._wrote_colored_text = True
 
@@ -237,10 +240,14 @@ class _XmlTerminalFilter:
 
 
 class MarkdownStyler:
-    def __init__(self):
+    def __init__(self, width=80):
+        self._width = width
         self._pending = ""
         self._at_line_start = True
         self._in_fence = False
+        # A blockquote colors the rest of its line, overriding the style
+        # the surrounding element asked for.
+        self._line_style = None
 
     def feed(self, text, base_style):
         """Style what is resolvable, keeping ambiguous tails pending."""
@@ -258,9 +265,10 @@ class MarkdownStyler:
             if self._in_fence:
                 progressing = self._fence_line(output, final)
             elif self._at_line_start:
-                progressing = self._line_start(output, final)
+                progressing = self._line_start(output, base_style, final)
             else:
-                progressing = self._inline(output, base_style, final)
+                style_code = self._line_style or base_style
+                progressing = self._inline(output, style_code, final)
         return "".join(output)
 
     def _fence_line(self, output, final):
@@ -276,42 +284,160 @@ class MarkdownStyler:
             output.append(_styled(text, CODE_STYLE))
         return True
 
-    def _line_start(self, output, final):
-        pending = self._pending
-        if pending.startswith("```"):
-            _, newline, rest = pending.partition("\n")
+    def _line_start(self, output, base_style, final):
+        indent = _leading_blanks(self._pending)
+        if len(indent) == len(self._pending):
+            if not final:
+                return False
+            self._emit_plain(output, indent, base_style)
+            self._pending = ""
+            return True
+        rest = self._pending[len(indent) :]
+        handled = self._try_fence(rest, final)
+        if handled is None:
+            handled = self._try_heading(output, rest, final)
+        if handled is None:
+            handled = self._try_rule(output, rest, final)
+        if handled is None:
+            handled = self._try_task(output, indent, rest, base_style, final)
+        if handled is None:
+            handled = self._try_bullet(output, indent, rest, base_style, final)
+        if handled is None:
+            handled = self._try_ordered(output, indent, rest, base_style, final)
+        if handled is None:
+            handled = self._try_quote(output, indent, rest, base_style, final)
+        if handled is not None:
+            return handled
+        self._at_line_start = False
+        return True
+
+    def _try_fence(self, rest, final):
+        if not rest.startswith("`"):
+            return None
+        if rest.startswith("```"):
+            _, newline, tail = rest.partition("\n")
             if not newline and not final:
                 return False
-            self._pending = rest
+            self._pending = tail
             self._in_fence = True
             return True
         # One or two backticks at a line start may still grow into a
         # fence marker with more input.
-        if pending in ("`", "``") and not final:
+        if rest in ("`", "``") and not final:
             return False
-        if pending[0] == "#":
-            return self._heading(output, final)
-        self._at_line_start = False
-        return True
+        return None
 
-    def _heading(self, output, final):
-        line, newline, rest = self._pending.partition("\n")
+    def _try_heading(self, output, rest, final):
+        if not rest.startswith("#"):
+            return None
+        line, newline, tail = rest.partition("\n")
         if not newline and not final and len(line) <= INLINE_LIMIT:
             return False
         marks, space, text = line.partition(" ")
         is_heading = (
-            0 < len(marks) <= 6
+            len(marks) <= 6
             and not marks.strip("#")
             and bool(space)
             and bool(text.strip())
         )
         if not is_heading:
-            self._at_line_start = False
-            return True
-        self._pending = rest
+            return None
+        self._pending = tail
         output.append(_styled(f"{text}{newline}", HEADING_STYLE))
         self._at_line_start = bool(newline)
         return True
+
+    def _try_rule(self, output, rest, final):
+        marker = rest[0]
+        if marker not in "-*_":
+            return None
+        line, newline, tail = rest.partition("\n")
+        compact = line.replace(" ", "").replace("\t", "")
+        if len(compact) < 3:
+            # Too few markers to be a rule yet, but more may arrive.
+            if not newline and not final and set(compact) == {marker}:
+                return False
+            return None
+        if set(compact) != {marker}:
+            return None
+        if not newline and not final:
+            return False
+        self._pending = tail
+        rule = BULLET * max(3, self._width)
+        output.append(_styled(f"{rule}{newline}", RULE_STYLE))
+        self._at_line_start = bool(newline)
+        return True
+
+    def _try_task(self, output, indent, rest, base_style, final):
+        if rest[0] not in "-*+":
+            return None
+        for size, expected in ((2, " "), (3, "[")):
+            if len(rest) < size:
+                return None if final else False
+            if rest[size - 1] != expected:
+                return None
+        if len(rest) < 6:
+            return None if final else False
+        if "\n" in rest[:6]:
+            return None
+        if rest[3] not in " xX" or rest[4] != "]" or rest[5] not in " \n":
+            return None
+        checked = rest[3] in "xX"
+        box = CHECKED_BOX if checked else UNCHECKED_BOX
+        self._emit_plain(output, indent, base_style)
+        output.append(_styled(box, DONE_STYLE if checked else base_style))
+        self._consume_marker(output, rest, 5, base_style)
+        return True
+
+    def _try_bullet(self, output, indent, rest, base_style, final):
+        if rest[0] not in "-*+":
+            return None
+        if len(rest) < 2:
+            return None if final else False
+        if rest[1] not in " \n":
+            return None
+        self._emit_plain(output, indent, base_style)
+        output.append(_styled(BULLET, MARKER_STYLE))
+        self._consume_marker(output, rest, 1, base_style)
+        return True
+
+    def _try_ordered(self, output, indent, rest, base_style, final):
+        if not rest[0].isdigit():
+            return None
+        digits = len(rest) - len(rest.lstrip("0123456789"))
+        if digits == len(rest):
+            return None if final else False
+        if rest[digits] not in ".)":
+            return None
+        if len(rest) < digits + 2:
+            return None if final else False
+        if rest[digits + 1] not in " \n":
+            return None
+        self._emit_plain(output, indent, base_style)
+        output.append(_styled(f"{rest[:digits]}.", MARKER_STYLE))
+        self._consume_marker(output, rest, digits + 1, base_style)
+        return True
+
+    def _try_quote(self, output, indent, rest, base_style, final):
+        if rest[0] != ">":
+            return None
+        # The separating space decides how much of the marker to drop.
+        if len(rest) < 2 and not final:
+            return False
+        self._emit_plain(output, indent, base_style)
+        output.append(_styled(QUOTE_BAR, QUOTE_STYLE))
+        self._line_style = QUOTE_STYLE
+        self._pending = rest[2:] if rest[1:2] == " " else rest[1:]
+        self._at_line_start = False
+        return True
+
+    def _consume_marker(self, output, rest, size, base_style):
+        """Drop a line marker, keeping one separating space if present."""
+        if rest[size] == " ":
+            self._emit_plain(output, " ", base_style)
+            size += 1
+        self._pending = rest[size:]
+        self._at_line_start = False
 
     def _inline(self, output, base_style, final):
         pending = self._pending
@@ -326,6 +452,7 @@ class MarkdownStyler:
             self._emit_plain(output, pending[: newline + 1], base_style)
             self._pending = pending[newline + 1 :]
             self._at_line_start = True
+            self._line_style = None
             return True
         if special > 0:
             self._emit_plain(output, pending[:special], base_style)
@@ -333,7 +460,48 @@ class MarkdownStyler:
             return True
         if pending[0] == "`":
             return self._code_span(output, base_style, final)
+        if pending[0] == "[":
+            return self._link(output, base_style, final)
+        if pending[0] == "~":
+            return self._strike(output, base_style, final)
         return self._emphasis(output, base_style, final)
+
+    def _link(self, output, base_style, final):
+        pending = self._pending
+        newline = pending.find("\n")
+        limit = len(pending) if newline < 0 else newline
+        label_end = pending.find("]")
+        if not 0 < label_end < limit:
+            return self._literal(output, "[", base_style, final)
+        if len(pending) < label_end + 2:
+            return self._literal(output, "[", base_style, final)
+        if pending[label_end + 1] != "(":
+            return self._literal(output, "[", base_style, final)
+        target_end = pending.find(")", label_end + 2)
+        if not 0 < target_end < limit:
+            return self._literal(output, "[", base_style, final)
+        output.append(_styled(pending[1:label_end], LINK_STYLE))
+        self._pending = pending[target_end + 1 :]
+        return True
+
+    def _strike(self, output, base_style, final):
+        pending = self._pending
+        # A lone tilde may still grow into a strikethrough marker.
+        if pending == "~" and not final:
+            return False
+        if not pending.startswith("~~"):
+            return self._literal(output, "~", base_style, final)
+        struck = _strikethrough(base_style)
+        return self._paired(output, "~~", struck, base_style, final)
+
+    def _literal(self, output, marker, base_style, final):
+        """Emit an unmatched marker as text once it cannot open a span."""
+        pending = self._pending
+        if "\n" not in pending and not final and len(pending) <= INLINE_LIMIT:
+            return False
+        self._emit_plain(output, marker, base_style)
+        self._pending = pending[len(marker) :]
+        return True
 
     def _code_span(self, output, base_style, final):
         pending = self._pending
@@ -386,15 +554,18 @@ class MarkdownStyler:
         return True
 
     def _emit_plain(self, output, text, base_style):
-        output.append(_styled(text, base_style))
+        if text:
+            output.append(_styled(text, base_style))
+
+
+def _leading_blanks(text):
+    """The spaces and tabs opening a line, never crossing a newline."""
+    return text[: len(text) - len(text.lstrip(" \t"))]
 
 
 def _next_special(text, boundary):
-    indexes = [
-        index
-        for index in (text.find("`"), text.find("*"))
-        if 0 <= index < boundary
-    ]
+    markers = (text.find("`"), text.find("*"), text.find("~"), text.find("["))
+    indexes = [index for index in markers if 0 <= index < boundary]
     return min(indexes) if indexes else None
 
 
@@ -410,6 +581,17 @@ def _bold(base_style):
 
 def _italic(base_style):
     return "3" if base_style is None else f"3;{base_style}"
+
+
+def _strikethrough(base_style):
+    return "9" if base_style is None else f"9;{base_style}"
+
+
+def _terminal_width():
+    try:
+        return os.get_terminal_size().columns
+    except OSError:
+        return 80
 
 
 def _can_replace_output():

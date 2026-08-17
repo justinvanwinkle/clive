@@ -53,16 +53,25 @@ panels.
   input and shell output. Clive adds no label or typing animation.
 - Response text is Markdown. The stream, `conversation.jsonl`, and
   `prefix.log` keep the raw text; only terminal display formats it. In color
-  mode Clive styles ATX headings, `**bold**`, `*italic*`, backtick inline
-  code, and triple-backtick fenced code blocks as text arrives. Heading
-  marker prefixes and fence marker lines are not displayed.
+  mode Clive styles these constructs as text arrives: ATX headings, bullet
+  lists, ordered lists, task lists, blockquotes, horizontal rules, `**bold**`,
+  `*italic*`, `~~strikethrough~~`, `[label](url)` links, backtick inline code,
+  and triple-backtick fenced code blocks.
+- Marker characters are replaced rather than displayed. Heading prefixes and
+  fence marker lines are dropped. Every bullet marker renders as one styled
+  `-`, an ordered marker as its number, and a task marker as `[x]` or `[ ]`
+  with completion shown in the success color. A blockquote renders a styled
+  bar and colors the rest of its line, a horizontal rule fills the terminal
+  width, and a link shows its label styled like a `<ref>`, discarding the
+  target. Leading indentation is preserved so nested lists stay aligned.
 - Markdown styling applies to `<response>` text, including text inside
   `<span>`, and never to `<table>`, `<diff>`, `<ref>`, or `<clive>` content.
-  Emphasis and inline code resolve within one line and a fence within one
-  block; no construct spans an element boundary. An unpaired marker, an
-  emphasis pair enclosing leading or trailing
-  whitespace, and any construct still open past an internal length limit
-  render literally, as does all other Markdown syntax.
+  Line constructs resolve within one line and a fence within one block; no
+  construct spans an element boundary. Chunk boundaries in the stream can
+  delay display but never change what is displayed. An unpaired marker, an
+  emphasis pair enclosing leading or trailing whitespace, and any construct
+  still open past an internal length limit render literally, as does all
+  other Markdown syntax.
 - Model responses and Clive runtime messages are legal XML fragments. In color
   mode, Clive incrementally parses the fragments and renders their text and
   presentation elements. In no-color mode, it displays the original XML

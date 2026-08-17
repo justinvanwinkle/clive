@@ -53,6 +53,7 @@ Status: IMPLEMENTED
   `<ref>` elements, literal-whitespace layout, XML escaping, and reserved
   `<clive>` runtime messages.
 - The default prompt lists the Markdown constructs Clive renders in response
-  text (headings, bold, italic, inline code, fenced code blocks), states that
-  other Markdown syntax renders literally, and directs the model to `<table>`
-  for tables and `<ref>` for links.
+  text (headings, bullet, ordered and task lists, blockquotes, horizontal
+  rules, bold, italic, strikethrough, links, inline code, and fenced code
+  blocks), states that other Markdown syntax renders literally, directs the
+  model to `<table>` for tables, and notes that a link shows only its label.

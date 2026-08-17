@@ -10,6 +10,9 @@ exclude-newer-span = "P3D"
 name = "clive"
 version = "0.1.0"
 source = { editable = "." }
+dependencies = [
+    { name = "pygments" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -20,6 +23,7 @@ dev = [
 ]
 
 [package.metadata]
+requires-dist = [{ name = "pygments", specifier = ">=2.20.0" }]
 
 [package.metadata.requires-dev]
 dev = [
