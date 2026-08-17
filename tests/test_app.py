@@ -24,19 +24,25 @@ class TerminalOutput(io.StringIO):
         return True
 
 
+def config_view(config):
+    with config as conf:
+        return conf
+
+
 def test_config_is_composed_from_explicit_sections(tmp_path):
     config = load_config(None, workspace=tmp_path)
+    conf = config_view(config)
 
     assert isinstance(config, Config)
-    assert config.provider == "codex"
-    assert config.tools["enabled"]
-    assert config.undo["max_bytes"] == 10 * 1024 * 1024
-    assert config.typescript["bun_version"] == "1.3.14"
-    assert config.typescript["install_timeout_seconds"] == 120
-    assert config.rust["analyzer_version"] == "2026-08-17.4"
-    assert config.rust["install_timeout_seconds"] == 120
-    assert config.go["gopls_version"] == "0.23.0"
-    assert config.go["install_timeout_seconds"] == 300
+    assert conf.provider == "codex"
+    assert conf.tools.enabled
+    assert conf.undo.max_bytes == 10 * 1024 * 1024
+    assert conf.typescript.bun_version == "1.3.14"
+    assert conf.typescript.install_timeout_seconds == 120
+    assert conf.rust.analyzer_version == "2026-08-17.4"
+    assert conf.rust.install_timeout_seconds == 120
+    assert conf.go.gopls_version == "0.23.0"
+    assert conf.go.install_timeout_seconds == 300
 
 
 def test_config_context_pins_a_dot_notation_view(tmp_path):
@@ -86,7 +92,7 @@ def test_missing_config_uses_runtime_or_temporary_directory(
     expected = Path(os.environ.get("XDG_RUNTIME_DIR", tempfile.gettempdir()))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
 
-    assert load_config(None).session_root == expected
+    assert config_view(load_config(None)).session_root == expected
 
 
 def test_default_config_loads_from_xdg_config_home(tmp_path, monkeypatch):
@@ -95,7 +101,7 @@ def test_default_config_loads_from_xdg_config_home(tmp_path, monkeypatch):
     path.write_text('[codex]\nmodel = "xdg-model"\n')
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
 
-    assert load_config(None).codex["model"] == "xdg-model"
+    assert config_view(load_config(None)).codex.model == "xdg-model"
 
 
 def test_default_config_falls_back_to_dot_config(tmp_path, monkeypatch):
@@ -105,7 +111,7 @@ def test_default_config_falls_back_to_dot_config(tmp_path, monkeypatch):
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
 
-    assert load_config(None).codex["model"] == "home-model"
+    assert config_view(load_config(None)).codex.model == "home-model"
 
 
 @pytest.mark.parametrize("session_root", ["../sessions", "~/clive-sessions"])
@@ -117,13 +123,14 @@ def test_config_resolves_relative_and_home_session_roots(
     path.write_text(f'session_root = "{session_root}"\n')
 
     config = load_config(path)
+    conf = config_view(config)
 
     expected = (
         tmp_path / "sessions"
         if session_root.startswith("..")
         else Path.home() / "clive-sessions"
     )
-    assert config.session_root == expected
+    assert conf.session_root == expected
 
 
 def test_user_config_recursively_overrides_defaults(tmp_path):
@@ -135,11 +142,12 @@ def test_user_config_recursively_overrides_defaults(tmp_path):
     )
 
     config = load_config(path)
+    conf = config_view(config)
 
-    assert config.codex["model"] == "test-model"
-    assert config.codex["oauth"]["callback_port"] == 9876
-    assert config.codex["oauth"]["issuer"] == "https://auth.openai.com"
-    assert not config.display["color"]
+    assert conf.codex.model == "test-model"
+    assert conf.codex.oauth.callback_port == 9876
+    assert conf.codex.oauth.issuer == "https://auth.openai.com"
+    assert not conf.display.color
 
 
 def test_relative_system_prompt_and_startup_sources_are_tracked(tmp_path):
@@ -149,22 +157,23 @@ def test_relative_system_prompt_and_startup_sources_are_tracked(tmp_path):
     path.write_text('system_prompt_file = "prompt.md"\n')
 
     config = load_config(path, workspace=tmp_path)
+    conf = config_view(config)
 
-    assert config.system_prompt.endswith("Use the smallest change.\n")
-    assert [Path(item["path"]).name for item in config.startup_files] == [
+    assert conf.system_prompt.endswith("Use the smallest change.\n")
+    assert [Path(item["path"]).name for item in conf.startup_files] == [
         "default.toml",
         "clive.toml",
         "prompt.md",
         "AGENTS.md",
     ]
-    assert [item["instructions"] for item in config.startup_files] == [
+    assert [item["instructions"] for item in conf.startup_files] == [
         False,
         False,
         True,
         True,
     ]
     instructions = [
-        item for item in config.startup_files if item["instructions"]
+        item for item in conf.startup_files if item["instructions"]
     ]
     assert [item["digest"] for item in instructions] == [
         content_digest(b"Custom prompt.\n"),
@@ -178,10 +187,10 @@ def test_instruction_digest_changes_with_the_file(tmp_path):
     prompt_path.write_text("First prompt.\n")
     path = tmp_path / "clive.toml"
     path.write_text('system_prompt_file = "prompt.md"\n')
-    before = load_config(path, workspace=tmp_path).startup_files[-1]
+    before = config_view(load_config(path, workspace=tmp_path)).startup_files[-1]
 
     prompt_path.write_text("Second prompt.\n")
-    after = load_config(path, workspace=tmp_path).startup_files[-1]
+    after = config_view(load_config(path, workspace=tmp_path)).startup_files[-1]
 
     assert before["path"] == after["path"]
     assert before["digest"] != after["digest"]
@@ -192,9 +201,10 @@ def test_claude_instructions_are_fallback_only(tmp_path):
     (tmp_path / "CLAUDE.md").write_text("must not load\n")
 
     config = load_config(None, workspace=tmp_path)
+    conf = config_view(config)
 
-    assert "loaded from `AGENTS.md`" in config.system_prompt
-    assert "must not load" not in config.system_prompt
+    assert "loaded from `AGENTS.md`" in conf.system_prompt
+    assert "must not load" not in conf.system_prompt
 
 
 def test_session_directory_has_unambiguous_identifier(tmp_path):
@@ -326,16 +336,30 @@ def test_user_config_selects_anthropic_provider(tmp_path):
         '[anthropic]\nmodel = "claude-opus"\nmax_tokens = 32000\n'
     )
     config = load_config(path)
-    assert config.provider == "anthropic"
-    assert config.anthropic["model"] == "claude-opus"
-    assert config.anthropic["max_tokens"] == 32_000
+    conf = config_view(config)
+    assert conf.provider == "anthropic"
+    assert conf.anthropic.model == "claude-opus"
+    assert conf.anthropic.max_tokens == 32_000
 
 
 def test_absolute_session_root_remains_absolute(tmp_path):
     session_root = tmp_path / "sessions"
     path = tmp_path / "clive.toml"
     path.write_text(f'session_root = "{session_root}"\n')
-    assert load_config(path).session_root == session_root
+    assert config_view(load_config(path)).session_root == session_root
+
+
+def test_config_reloads_by_swapping_complete_views(tmp_path):
+    path = tmp_path / "clive.toml"
+    path.write_text("[tools]\nmax_rounds = 10\n")
+    config = load_config(path, workspace=tmp_path)
+
+    with config as before:
+        assert before.tools.max_rounds == 10
+        path.write_text("[tools]\nmax_rounds = 30\n")
+        with config as after:
+            assert after.tools.max_rounds == 30
+        assert before.tools.max_rounds == 10
 
 
 def test_a_build_with_the_gil_enabled_is_refused(monkeypatch):

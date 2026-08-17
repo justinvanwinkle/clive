@@ -45,55 +45,34 @@ _RESTART_SESSION_ENV = "_CLIVE_RESTART_SESSION"
 
 
 class Config:
-    def __init__(
-        self,
-        session_root,
-        system_prompt,
-        display,
-        tools,
-        undo,
-        python,
-        typescript,
-        rust,
-        go,
-        provider,
-        codex,
-        anthropic,
-        startup_files,
-    ):
-        self.session_root = session_root
-        self.system_prompt = system_prompt
-        self.display = display
-        self.tools = tools
-        self.undo = undo
-        self.python = python
-        self.typescript = typescript
-        self.rust = rust
-        self.go = go
-        self.provider = provider
-        self.codex = codex
-        self.anthropic = anthropic
-        self.startup_files = tuple(startup_files)
+    """Owns the current complete configuration dictionary."""
+
+    def __init__(self, config_path, workspace, optional):
+        self._config_path = config_path
+        self._workspace = workspace
+        self._optional = optional
+        self._settings = None
+        self._signatures = None
+        self._reload_if_modified()
 
     def __enter__(self):
-        return ConfigView({
-            "session_root": self.session_root,
-            "system_prompt": self.system_prompt,
-            "display": self.display,
-            "tools": self.tools,
-            "undo": self.undo,
-            "python": self.python,
-            "typescript": self.typescript,
-            "rust": self.rust,
-            "go": self.go,
-            "provider": self.provider,
-            "codex": self.codex,
-            "anthropic": self.anthropic,
-            "startup_files": self.startup_files,
-        })
+        self._reload_if_modified()
+        settings = self._settings
+        assert settings is not None
+        return ConfigView(settings)
 
     def __exit__(self, error_type, error, traceback):
         return False
+
+    def _reload_if_modified(self):
+        signatures = _config_signatures(self._config_path)
+        if self._settings is not None and signatures == self._signatures:
+            return
+        settings = _load_config_settings(
+            self._config_path, self._workspace, self._optional
+        )
+        self._settings = settings
+        self._signatures = signatures
 
 
 class ConfigView:
@@ -114,6 +93,9 @@ class ConfigView:
         if isinstance(value, dict):
             return ConfigView(value)
         return value
+
+    def __getitem__(self, name):
+        return getattr(self, name)
 
 
 def require_free_threading():
@@ -148,8 +130,13 @@ def main():
             parser.error("tail requires a file")
         with suppress(KeyboardInterrupt):
             tail_meta_log(arguments.file.expanduser())
-        return
-    config = load_config(arguments.config)
+        return None
+    config_owner = load_config(arguments.config)
+    with config_owner as config:
+        return _run_configured(arguments, config, restarted, restarted_session)
+
+
+def _run_configured(arguments, config, restarted, restarted_session):
     session_directory, conversation, switch_notice = _restore_session(
         config, restarted_session
     )
@@ -285,19 +272,24 @@ def _compose_tools(config, model_client, session_directory, terminal_screen):
 
 
 def load_config(config_path, *, workspace=None):
+    optional = config_path is None
+    if config_path is None:
+        config_path = _default_config_path()
+    config_path = config_path.expanduser().resolve()
+    workspace = Path.cwd() if workspace is None else Path(workspace)
+    return Config(config_path, workspace, optional)
+
+
+def _load_config_settings(config_path, workspace, optional):
     package_files = files("clive")
     packaged_config_path = package_files.joinpath("default.toml")
     startup_files = [{"path": str(packaged_config_path), "instructions": False}]
     with packaged_config_path.open("rb") as default_file:
         document = tomllib.load(default_file)
     overrides = {}
-    if config_path is None:
-        candidate = _default_config_path()
-        if candidate.is_file():
-            config_path = candidate
     resolved_config_path = None
-    if config_path is not None:
-        resolved_config_path = config_path.expanduser().resolve()
+    if config_path.is_file():
+        resolved_config_path = config_path
         startup_files.append({
             "path": str(resolved_config_path),
             "instructions": False,
@@ -305,8 +297,10 @@ def load_config(config_path, *, workspace=None):
         with resolved_config_path.open("rb") as config_file:
             overrides = tomllib.load(config_file)
         document = _merge_config(document, overrides)
+    elif not optional:
+        raise FileNotFoundError(config_path)
     prompt_file = document["system_prompt_file"]
-    if config_path is None or "system_prompt_file" not in overrides:
+    if resolved_config_path is None or "system_prompt_file" not in overrides:
         prompt_path = package_files.joinpath(prompt_file)
     else:
         prompt_path = Path(prompt_file).expanduser()
@@ -320,7 +314,6 @@ def load_config(config_path, *, workspace=None):
         "instructions": True,
         "digest": content_digest(prompt_path.read_bytes()),
     })
-    workspace = Path.cwd() if workspace is None else workspace
     system_prompt, instruction_path = _add_repository_instructions(
         system_prompt, workspace
     )
@@ -337,20 +330,27 @@ def load_config(config_path, *, workspace=None):
     session_root = _configured_session_root(
         document["session_root"], resolved_config_path
     )
-    return Config(
-        session_root,
-        system_prompt,
-        document["display"],
-        document["tools"],
-        document["undo"],
-        document["python"],
-        document["typescript"],
-        document["rust"],
-        document["go"],
-        provider,
-        document["codex"],
-        document["anthropic"],
-        startup_files,
+    document["session_root"] = session_root
+    document["system_prompt"] = system_prompt
+    document["startup_files"] = tuple(startup_files)
+    return document
+
+
+def _config_signatures(config_path):
+    packaged = Path(str(files("clive").joinpath("default.toml")))
+    return (_file_signature(packaged), _file_signature(config_path))
+
+
+def _file_signature(path):
+    try:
+        status = path.stat()
+    except FileNotFoundError:
+        return None
+    return (
+        status.st_dev,
+        status.st_ino,
+        status.st_size,
+        status.st_mtime_ns,
     )
 
 
