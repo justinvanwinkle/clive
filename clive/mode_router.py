@@ -24,10 +24,20 @@ class ModeRouter:
 
     def notify_changes(self, event):
         diagnostics = {}
+        errors = []
         for mode in self._modes:
-            mode_diagnostics = mode.notify_changes(event)
+            try:
+                mode_diagnostics = mode.notify_changes(event)
+            except ModeError as error:
+                errors.append(error)
+                continue
             if mode_diagnostics:
                 diagnostics.update(mode_diagnostics)
+        if len(errors) == 1:
+            raise errors[0]
+        if errors:
+            message = "; ".join(str(error) for error in errors)
+            raise ModeError(message)
         return diagnostics
 
     def diagnostics(self, path):

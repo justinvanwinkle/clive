@@ -135,6 +135,7 @@ def test_tool_round_runs_and_feeds_result_back(session_runner, tmp_path):
     server = BuiltinToolServer(
         tmp_path,
         UndoManager(tmp_path / "undo"),
+        tmp_path,
         shell_timeout_seconds=DEFAULT_SHELL_TIMEOUT_SECONDS,
     )
 
@@ -405,6 +406,7 @@ def test_tool_call_arguments_are_recorded_in_the_prefix_log(
     server = BuiltinToolServer(
         tmp_path,
         UndoManager(tmp_path / "undo"),
+        tmp_path,
         shell_timeout_seconds=DEFAULT_SHELL_TIMEOUT_SECONDS,
     )
 

@@ -30,6 +30,7 @@ import os
 import re
 import sys
 import time
+from pathlib import Path
 from xml.parsers import expat
 from xml.sax.saxutils import escape
 from xml.sax.saxutils import quoteattr
@@ -45,6 +46,7 @@ from clive.session.history import ALREADY_STREAMED
 from clive.session.history import append_prefix
 from clive.terminal.diff import render_unified_diff
 from clive.terminal.table import StreamingTable
+from clive.tools.shell import truncation_marker
 
 GREEN = "38;2;120;200;140"
 LIGHT_GREY = "38;2;160;160;160"
@@ -95,8 +97,9 @@ SEVERITY_NAMES = {1: "error", 2: "warning", 3: "info", 4: "hint"}
 
 
 class _XmlTerminalFilter:
-    def __init__(self, color):
+    def __init__(self, color, base_directory=None):
         self._color = color
+        self._base_directory = base_directory
         self._styles = [None]
         self._elements = []
         self._markdown = MarkdownStyler(_terminal_width())
@@ -174,6 +177,10 @@ class _XmlTerminalFilter:
             style_code = CALL_STYLE
             self._call = []
             self._call_name = attributes.get("name", "")
+        elif name == "command_output":
+            self._write_raw(
+                command_output_text(self._base_directory, attributes)
+            )
         elif name == "clive":
             style_code = YELLOW
         elif name == "span":
@@ -844,8 +851,8 @@ def _can_replace_output():
     return callable(getattr(sys.stdout, "replace_output", None))
 
 
-def display_xml(fragment, color):
-    with _XmlTerminalFilter(color) as terminal_filter:
+def display_xml(fragment, color, base_directory=None):
+    with _XmlTerminalFilter(color, base_directory) as terminal_filter:
         terminal_filter.feed(fragment)
 
 
@@ -1070,9 +1077,9 @@ def usage_meta_message(usage):
     )
 
 
-def render_meta_fragments(fragments):
+def render_meta_fragments(fragments, base_directory=None):
     for fragment in fragments:
-        display_xml(fragment, color=True)
+        display_xml(fragment, color=True, base_directory=base_directory)
 
 
 def render_jsonl_records(records):
@@ -1090,8 +1097,34 @@ def render_jsonl_records(records):
 
 
 def tail_meta_log(meta_path):
+    if meta_path.suffix == ".jsonl":
+        _tail_jsonl(meta_path)
+        return
+    _tail_transcript(meta_path)
+
+
+def _tail_transcript(meta_path):
+    """Replay a transcript, following it as it grows.
+
+    The whole file feeds one parser rather than one parser per line: a
+    fragment may span lines, and splitting on newlines cuts elements in
+    half and renders the halves as raw text. Command output lives beside
+    the transcript naming it, so names resolve from there.
+    """
+    with _XmlTerminalFilter(
+        color=True, base_directory=meta_path.parent
+    ) as terminal_filter:
+        with meta_path.open(encoding="utf-8") as meta_log:
+            while True:
+                chunk = meta_log.read()
+                if not chunk:
+                    time.sleep(0.1)
+                    continue
+                terminal_filter.feed(chunk)
+
+
+def _tail_jsonl(meta_path):
     pending = ""
-    is_jsonl = meta_path.suffix == ".jsonl"
     with meta_path.open(encoding="utf-8") as meta_log:
         while True:
             chunk = meta_log.read()
@@ -1100,11 +1133,8 @@ def tail_meta_log(meta_path):
                 continue
             pending += chunk
             while "\n" in pending:
-                fragment, pending = pending.split("\n", maxsplit=1)
-                if is_jsonl:
-                    render_jsonl_records((fragment,))
-                else:
-                    render_meta_fragments((f"{fragment}\n",))
+                record, pending = pending.split("\n", maxsplit=1)
+                render_jsonl_records((record,))
 
 
 def _truecolor(value):
@@ -1121,13 +1151,68 @@ def _truecolor(value):
     return f"38;2;{red};{green};{blue}"
 
 
-def command_output_message(output_path):
+def command_output_message(output_path, truncated):
     path = str(output_path)
+    note = "Full command output" if truncated else "Command output"
     return (
-        "<clive>Command output written to "
+        f"<clive>{note} written to "
         f'<ref type="file" path={quoteattr(path)}>{escape(path)}</ref>'
         "</clive>"
     )
+
+
+def command_output_reference(output_path, displayed_bytes):
+    """Point the transcript at the file holding a command's output.
+
+    Terminal output is bytes, not text: it carries color, cursor motion
+    and progress rewrites that no XML fragment can hold. Referring to
+    the file keeps every one of those bytes and lets a replay reproduce
+    the screen exactly, at the cost of the transcript no longer standing
+    alone without its session directory.
+    """
+    name = Path(output_path).name
+    return f'<command_output path={quoteattr(name)} bytes="{displayed_bytes}"/>'
+
+
+def command_output_text(base_directory, attributes):
+    """The bytes a command showed, read back for a replay."""
+    path = attributes.get("path")
+    resolved = _confined_path(base_directory, path)
+    if resolved is None or not resolved.is_file():
+        return f"[command output unavailable: {path}]\n"
+    data = resolved.read_bytes()
+    limit = _displayed_bytes(attributes, len(data))
+    text = data[:limit].decode("utf-8", errors="replace")
+    if len(data) > limit:
+        return f"{text}{truncation_marker(limit)}\n"
+    return text
+
+
+def _confined_path(base_directory, path):
+    """Resolve a logged path, refusing to leave the session directory.
+
+    A transcript can arrive from someone else, so a path it names is
+    untrusted input rather than a location Clive chose.
+    """
+    if base_directory is None or not isinstance(path, str) or not path:
+        return None
+    candidate = Path(path)
+    if candidate.is_absolute():
+        return None
+    base = Path(base_directory).resolve()
+    resolved = (base / candidate).resolve()
+    if not resolved.is_relative_to(base):
+        return None
+    return resolved
+
+
+def _displayed_bytes(attributes, available):
+    value = attributes.get("bytes")
+    try:
+        limit = int(value)
+    except TypeError, ValueError:
+        return available
+    return available if limit < 0 else limit
 
 
 def content_digest(data):

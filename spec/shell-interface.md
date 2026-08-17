@@ -91,8 +91,8 @@ panels.
   width, and a link shows its label styled like a `<ref>`, discarding the
   target. Leading indentation is preserved so nested lists stay aligned.
 - Markdown styling applies to `<response>` and `<reasoning>` text, including
-  text inside `<span>`, and never to `<call>`, `<table>`, `<diff>`, `<ref>`, or
-  `<clive>` content.
+  text inside `<span>`, and never to `<call>`, `<command_output>`, `<table>`,
+  `<diff>`, `<ref>`, or `<clive>` content.
   Line constructs resolve within one line and a fence within one block; no
   construct spans an element boundary. Chunk boundaries in the stream can
   delay display but never change what is displayed. An unpaired marker, an
@@ -140,13 +140,31 @@ panels.
 - Each session directory contains bounded undo data under `undo/`. The global
   byte budget defaults to 10 MiB and is configured by `[undo].max_bytes`.
 - `!COMMAND` runs `COMMAND` through `zsh`. Its standard output and
-  standard error are merged in emitted order, displayed in the terminal, and
-  appended to `shell.log` in the session directory.
-- Each `!COMMAND` also receives a random output ID and writes the same merged
-  output to `{output-id}_output.log` in the session directory.
+  standard error are merged in emitted order, displayed in the terminal as they
+  arrive, and appended to `shell.log` in the session directory.
+- A command a user typed and a command the model asked for record their output
+  the same way. Each receives a random output ID and writes its whole merged
+  output to `{output-id}_output.log` in the session directory. Each then bounds
+  what enters the terminal, the transcript, and any model request to
+  `[tools].max_shell_output_bytes` (default 200000), marking the cut point
+  visibly. Bounding never loses output, because the file holds all of it.
 - After the command exits, Clive emits an XML `<clive>` message containing a
-  file `<ref>`, naming the output file. It appends the fragment to `prefix.log`
-  and a corresponding developer message to `conversation.jsonl`.
+  file `<ref>` naming the output file, whether or not the output was bounded,
+  so the whole output is always reachable. It appends the fragment to
+  `prefix.log` and a corresponding developer message to `conversation.jsonl`.
+- The transcript records the output itself as a `<command_output>` element
+  naming that file and the number of bytes that were displayed. Terminal output
+  is bytes rather than text: it carries color, cursor motion, and progress
+  rewrites that no XML fragment can hold. Referring to the file preserves every
+  byte, so a replay reproduces the screen exactly.
+- `<command_output>` names a path relative to the directory holding the
+  transcript, and a replay resolves it there. An absolute path, or one that
+  escapes that directory, is refused and reported in place of the output: a
+  transcript can arrive from somebody else, so the paths in it are untrusted
+  input rather than locations Clive chose.
+- A command a user typed is not bounded in time. The user is present, watching
+  it, and owns the interrupt, so only a command the model asked for is subject
+  to `[tools].shell_timeout_seconds`.
 - Clive never redraws committed transcript output. It may erase and redraw the
   active editor and queued input rows while output streams above them.
 - Interactive input uses curses terminal capabilities in an inline text-entry
@@ -263,6 +281,19 @@ different content:
   a person to read and for `clive tail` to render.
 - `meta.jsonl` holds response-usage metadata, is written only under `-vv`, and
   is never sent to a provider.
+
+### Replay
+
+- Replaying `prefix.log` reproduces what the session displayed. Prompt editing
+  is excluded, since the editor owns the prompt area and its keystrokes are not
+  session content, as are the timings of a display that repaints.
+- A replay therefore needs the session directory, not the transcript alone.
+  `<command_output>` names a file beside the transcript rather than embedding
+  megabytes of terminal bytes in it, so a transcript copied away from its
+  directory loses command output.
+- Terminal width is a replay input, not a property of the transcript. Content
+  whose rendering depends on width, such as a table or a horizontal rule, is
+  reproduced at the width of the terminal replaying it.
 
 ### Completeness
 

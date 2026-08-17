@@ -8,6 +8,7 @@ import pytest
 
 from clive.session.rendering import _highlight_batch
 from clive.session.rendering import _XmlTerminalFilter
+from clive.session.rendering import command_output_reference
 from clive.session.rendering import display_xml
 from clive.session.rendering import MarkdownStyler
 from clive.session.rendering import print_header
@@ -469,6 +470,67 @@ def test_diagnostic_without_a_range_reports_its_path_alone():
     fragment = tool_call_message("fs", output)
 
     assert "/w/probe.py error: Name `missing_name`" in fragment
+
+
+COLORED_OUTPUT = "\x1b[31mred\x1b[0m\nplain\n"
+
+
+def test_command_output_replays_the_bytes_the_command_wrote(tmp_path, capsys):
+    """Colors and cursor motion survive because the file holds bytes."""
+    (tmp_path / "AAAAAAAA_output.log").write_text(COLORED_OUTPUT)
+    fragment = command_output_reference(
+        tmp_path / "AAAAAAAA_output.log", len(COLORED_OUTPUT.encode())
+    )
+
+    display_xml(fragment, color=True, base_directory=tmp_path)
+
+    assert capsys.readouterr().out == COLORED_OUTPUT
+
+
+def test_command_output_replays_only_the_bytes_that_were_shown(
+    tmp_path, capsys
+):
+    (tmp_path / "AAAAAAAA_output.log").write_text("123456789012345")
+    fragment = command_output_reference(tmp_path / "AAAAAAAA_output.log", 10)
+
+    display_xml(fragment, color=True, base_directory=tmp_path)
+
+    output = capsys.readouterr().out
+    assert output == "1234567890\n[output truncated at 10 bytes]\n"
+
+
+@pytest.mark.parametrize(
+    "path", ["/etc/passwd", "../outside.log", "sub/../../outside.log"]
+)
+def test_command_output_refuses_paths_outside_the_session(
+    tmp_path, capsys, path
+):
+    """A transcript can come from elsewhere, so its paths are untrusted."""
+    (tmp_path.parent / "outside.log").write_text("secret\n")
+    session = tmp_path / "session"
+    session.mkdir()
+
+    display_xml(
+        f'<command_output path="{path}" bytes="99"/>',
+        color=True,
+        base_directory=session,
+    )
+
+    output = capsys.readouterr().out
+    assert "secret" not in output
+    assert "command output unavailable" in output
+
+
+def test_command_output_reports_a_missing_file_without_failing(
+    tmp_path, capsys
+):
+    display_xml(
+        '<command_output path="gone.log" bytes="5"/>',
+        color=True,
+        base_directory=tmp_path,
+    )
+
+    assert "command output unavailable: gone.log" in capsys.readouterr().out
 
 
 def test_malformed_xml_degrades_to_raw_output():

@@ -19,6 +19,7 @@ from clive.session.history import append_prefix_fragment
 from clive.session.history import message_item
 from clive.session.history import write_jsonl
 from clive.session.rendering import command_output_message
+from clive.session.rendering import command_output_reference
 from clive.session.rendering import display_xml
 from clive.session.rendering import GREEN
 from clive.session.rendering import output_item_fragment
@@ -35,6 +36,7 @@ from clive.terminal.input import InputStopped
 from clive.terminal.input import raw_terminal_input
 from clive.terminal.input import read_input
 from clive.terminal.input import TerminalRenderer
+from clive.tools.shell import DEFAULT_MAX_SHELL_OUTPUT_BYTES
 from clive.tools.shell import run_shell_command
 
 HELP = (
@@ -54,6 +56,11 @@ class RestartRequested(Exception):
     pass
 
 
+def _display_raw(text):
+    """Show command output exactly as the command wrote it."""
+    print(text, end="", flush=True)
+
+
 def run_session(
     shell_log,
     prefix_log,
@@ -69,6 +76,7 @@ def run_session(
     release="0.1.0",
     tool_client=None,
     max_tool_rounds=20,
+    max_shell_output_bytes=DEFAULT_MAX_SHELL_OUTPUT_BYTES,
     initial_conversation=(),
     startup_files=(),
 ):
@@ -89,6 +97,7 @@ def run_session(
         release=release,
         tool_client=tool_client,
         max_tool_rounds=max_tool_rounds,
+        max_shell_output_bytes=max_shell_output_bytes,
         initial_conversation=initial_conversation,
         startup_files=startup_files,
     )
@@ -224,6 +233,7 @@ def _run_session_loop(
     release="0.1.0",
     tool_client=None,
     max_tool_rounds=20,
+    max_shell_output_bytes=DEFAULT_MAX_SHELL_OUTPUT_BYTES,
     read_line=None,
     record_history=True,
     initial_conversation=(),
@@ -267,10 +277,19 @@ def _run_session_loop(
         if _handle_command(command, model_client.auth, color):
             continue
         if command.startswith("!"):
-            _, output_path = run_shell_command(
-                command[1:].lstrip(), shell_log, session_directory
+            _, output_path, displayed, truncated = run_shell_command(
+                command[1:].lstrip(),
+                shell_log,
+                session_directory,
+                max_output_bytes=max_shell_output_bytes,
+                emit=_display_raw,
             )
-            clive_message = command_output_message(output_path)
+            # The output was displayed as it arrived; the transcript
+            # names the file so a replay shows those same bytes.
+            append_prefix_fragment(
+                prefix_log, command_output_reference(output_path, displayed)
+            )
+            clive_message = command_output_message(output_path, truncated)
             item = message_item("developer", clive_message)
             append_interaction(
                 conversation_log, conversation, prefix_log, item, clive_message

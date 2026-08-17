@@ -79,6 +79,7 @@ class BuiltinToolServer:
         self,
         root,
         undo_manager: UndoManager,
+        output_directory,
         *,
         shell_timeout_seconds,
         max_shell_output_bytes=DEFAULT_MAX_SHELL_OUTPUT_BYTES,
@@ -87,6 +88,7 @@ class BuiltinToolServer:
         base_text = BaseTextMode(root, undo_manager)
         self._shell = ShellExecutor(
             root,
+            output_directory,
             timeout_seconds=shell_timeout_seconds,
             max_output_bytes=max_shell_output_bytes,
         )

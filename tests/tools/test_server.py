@@ -12,10 +12,12 @@ from clive.tools.server import ToolClient
 from clive.tools.shell import DEFAULT_SHELL_TIMEOUT_SECONDS
 
 
-def make_server(root, undo_manager, **options):
+def make_server(root, undo_manager, output_directory=None, **options):
     """The shell timeout is stated once; no test depends on it."""
     options.setdefault("shell_timeout_seconds", DEFAULT_SHELL_TIMEOUT_SECONDS)
-    return BuiltinToolServer(root, undo_manager, **options)
+    if output_directory is None:
+        output_directory = root
+    return BuiltinToolServer(root, undo_manager, output_directory, **options)
 
 
 def make_python_mode(root, command):

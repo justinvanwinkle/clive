@@ -22,15 +22,19 @@ directly. Configurable mode discovery and external mode servers are `PLANNED`.
 ## Current Generic File Tool
 
 - The base text mode implements batched reads, V4A patches, content-ledger
-  behavior, and undo. The mode router coordinates it with the Python mode. The
-  tool server exposes those operations through MCP and dispatches shell
-  commands to the bounded shell executor.
+  behavior, and undo. The mode router coordinates it with the Python and
+  TypeScript modes. The tool server exposes those operations through MCP and
+  dispatches shell commands to the bounded shell executor.
 - Shell commands are bounded. A command that exceeds
   `[tools].shell_timeout_seconds` (default 120) is killed and reports a
   `timeout` status with the output produced so far. Output longer than
   `[tools].max_shell_output_bytes` (default 200000) is truncated with a
   visible marker and the result reports `truncated`. Both bounds favor
   keeping the session responsive over output completeness.
+- Every shell result tees its whole output to `{output-id}_output.log` in the
+  session directory and reports that path as `output_path`, including when the
+  command timed out. Truncation therefore bounds what the model reads without
+  discarding anything: the model can read the file when it needs the rest.
 - Each operation has a key that is unique across the whole session and
   receives an individual result. Keys recorded in persisted undo history
   stay reserved after a restart resumes the session.
@@ -48,43 +52,84 @@ directly. Configurable mode discovery and external mode servers are `PLANNED`.
   writes a new destination before removing the source.
 - Malformed tool argument envelopes return tool errors instead of terminating
   the session.
-- The file tool accepts an explicit diagnostics operation. Python diagnostics
-  are served by the built-in Python mode; unsupported file types are reported,
-  and diagnostics for a missing file report `missing`.
+- The file tool accepts an explicit diagnostics operation. Python, TypeScript,
+  and JavaScript diagnostics are served by built-in modes; unsupported file
+  types are reported, and diagnostics for a missing file report `missing`.
 - A mode failure degrades instead of ending the session: when a mode cannot
   serve diagnostics after a mutation (for example its language server cannot
   start), the file changes stand and each mutating result carries a
   `diagnostics_error` explaining why diagnostics are unavailable.
 
-## Python Mode
+## Shared Language-Server Behavior
 
-- The built-in Python mode starts the configured `ty server` command lazily and
-  communicates with it using LSP over standard input and output.
-- Changes to `.py` and `.pyi` files produce `didOpen`, versioned full-document
-  `didChange`, and `didClose` notifications as appropriate.
-- After a Python patch or undo, Clive requests fresh pull diagnostics and
+- Built-in language modes start their configured server commands lazily and
+  communicate using LSP over standard input and output.
+- Supported file changes produce `didOpen`, versioned full-document
+  `didChange`, and `didClose` notifications as appropriate. Each mode maps a
+  filename extension to the language ID sent with `didOpen`.
+- After a supported patch or undo, Clive requests fresh diagnostics and
   includes normalized diagnostics in the structured tool result sent to the
-  model. Diagnostics can also be requested explicitly for a Python file.
+  model. Diagnostics can also be requested explicitly.
 - Diagnostic paths use the shortest safe contextual form. A path inside the
   workspace is relative to the workspace root. Any other path inside the
   user's home directory starts with `~/`. Outside the home directory, a path
   in the workspace parent's subtree may use exactly one `../`; paths farther
   away remain absolute. Clive never emits a `../` path that traverses from the
   home directory into its parent.
-- Clive answers requests the language server makes of it. It holds no
+- Clive answers requests a language server makes of it. It holds no
   language-server settings, so a `workspace/configuration` request is answered
   with one null entry per requested item, leaving the server on its own
   defaults. The entry count must match the request: ty treats a shorter array
   as fatal and exits.
-- Language-server requests are bounded by `[python].request_timeout_seconds`
-  (default 60). A server that exceeds the bound is killed and the failure is
-  reported through the mode-failure degradation above.
+- Language-server requests are bounded by the mode's configured
+  `request_timeout_seconds` (default 60). A server that exceeds the bound is
+  killed and the failure is reported through the mode-failure degradation
+  above.
 - A language server that crashes or stops responding does not end the
   session: the failure surfaces as a degraded result, Clive discards the dead
-  server's document state, and the next Python operation starts a fresh
+  server's document state, and the next supported operation starts a fresh
   server that re-opens files with `didOpen`.
 - Clive shuts down the language server when the session closes. The shutdown
   handshake is bounded to 5 seconds; a server that ignores it is terminated.
+- A mixed-language mutation notifies every matching mode even if one mode
+  fails. The completed file changes stand and the result reports that
+  diagnostics were unavailable.
+
+## Python Mode
+
+- The Python mode supports `.py` and `.pyi`, both with language ID `python`.
+- It runs `[python].command` (default `ty server`) and requests pull
+  diagnostics, using pushed diagnostics when the pull response has none.
+
+## TypeScript Mode
+
+- The TypeScript mode manages its own Bun runtime and npm packages under
+  `$XDG_CACHE_HOME/clive/typescript`. If `XDG_CACHE_HOME` is unset, empty, or
+  relative, it uses `~/.cache/clive/typescript`. It does not require Node, npm,
+  or a globally installed language server and never changes the workspace's
+  package files or `node_modules`.
+- `[typescript].bun_version` selects the pinned Bun release (default 1.3.14).
+  Clive downloads the matching Linux or macOS x64/ARM64 release on first use,
+  verifies its release SHA-256 digest, and atomically publishes the executable
+  into the cache. Unsupported versions and platforms fail explicitly.
+- Clive installs pinned `typescript-language-server` 5.3.0 and TypeScript 5.9.3
+  packages with lifecycle scripts disabled and a frozen Bun lockfile. A
+  cross-process file lock serializes setup; completed environments are reused.
+  Download, lock, and install waits share the bound configured by
+  `[typescript].install_timeout_seconds` (default 120).
+- When the workspace contains
+  `node_modules/typescript/lib/tsserver.js`, Clive supplies that absolute path
+  through both the server's initialization options and configuration, making
+  the workspace's TypeScript version authoritative. Otherwise it supplies the
+  managed TypeScript 5.9.3 installation.
+- It supports `.ts`, `.mts`, and `.cts` with language ID `typescript`; `.tsx`
+  with `typescriptreact`; `.js`, `.mjs`, and `.cjs` with `javascript`; and
+  `.jsx` with `javascriptreact`.
+- The TypeScript language server publishes diagnostics asynchronously. Clive
+  clears the previous result after each open or change and waits up to
+  `[typescript].request_timeout_seconds` for a fresh publication. It does not
+  send the pull-diagnostics request that `typescript-language-server` does not
+  implement.
 
 ## Mode MCP Servers (`PLANNED`)
 

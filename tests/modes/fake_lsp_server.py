@@ -79,7 +79,10 @@ def handle(stdout, message, mode, sentinel, configuration_items):
                 "params": {"items": [{"section": "ty"}] * configuration_items},
             },
         )
-    elif method == "textDocument/didOpen" and mode == "push":
+    elif (
+        method in {"textDocument/didOpen", "textDocument/didChange"}
+        and mode == "push"
+    ):
         uri = message["params"]["textDocument"]["uri"]
         send(
             stdout,

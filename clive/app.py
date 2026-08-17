@@ -3,7 +3,7 @@ import secrets
 import sys
 import tempfile
 import tomllib
-from contextlib import nullcontext
+from contextlib import ExitStack
 from contextlib import suppress
 from importlib.metadata import version
 from importlib.resources import files
@@ -16,6 +16,7 @@ from clive.constants import ID_LENGTH
 from clive.constants import SUPPORTED_PROVIDERS
 from clive.editing.undo import UndoManager
 from clive.modes.python import PythonMode
+from clive.modes.typescript import TypeScriptMode
 from clive.providers.anthropic import Anthropic
 from clive.providers.anthropic import AnthropicAuth
 from clive.providers.anthropic import ClaudeSubscriptionAuth
@@ -49,6 +50,7 @@ class Config:
         tools,
         undo,
         python,
+        typescript,
         provider,
         codex,
         anthropic,
@@ -60,6 +62,7 @@ class Config:
         self.tools = tools
         self.undo = undo
         self.python = python
+        self.typescript = typescript
         self.provider = provider
         self.codex = codex
         self.anthropic = anthropic
@@ -106,9 +109,7 @@ def main():
     model_client = _create_model_client(
         config, session_directory.name.removesuffix("_session")
     )
-    tool_client, python_mode = _compose_tools(
-        config, model_client, session_directory
-    )
+    tool_client, modes = _compose_tools(config, model_client, session_directory)
     color = (
         config.display["color"]
         and os.environ.get("NO_COLOR") is None
@@ -125,7 +126,7 @@ def main():
     try:
         with (
             model_client,
-            python_mode if python_mode is not None else nullcontext(),
+            ExitStack() as mode_stack,
             (session_directory / "shell.log").open(
                 "a", encoding="utf-8"
             ) as shell_log,
@@ -137,6 +138,8 @@ def main():
                 "a", encoding="utf-8"
             ) as conversation_log,
         ):
+            for mode in modes:
+                mode_stack.enter_context(mode)
             run_session(
                 shell_log,
                 prefix_log,
@@ -151,6 +154,7 @@ def main():
                 release=version("clive"),
                 tool_client=tool_client,
                 max_tool_rounds=config.tools["max_rounds"],
+                max_shell_output_bytes=config.tools["max_shell_output_bytes"],
                 initial_conversation=conversation,
                 startup_files=config.startup_files,
             )
@@ -178,13 +182,14 @@ def _restore_session(config, restarted_session):
 
 def _compose_tools(config, model_client, session_directory):
     if not config.tools["enabled"] or not model_client.supports_tools:
-        return None, None
+        return None, ()
     undo_manager = UndoManager(
         session_directory / "undo", max_bytes=config.undo["max_bytes"]
     )
     tool_server = BuiltinToolServer(
         Path.cwd(),
         undo_manager,
+        session_directory,
         shell_timeout_seconds=config.tools["shell_timeout_seconds"],
         max_shell_output_bytes=config.tools["max_shell_output_bytes"],
     )
@@ -193,8 +198,16 @@ def _compose_tools(config, model_client, session_directory):
         config.python["command"],
         request_timeout_seconds=config.python["request_timeout_seconds"],
     )
+    typescript_mode = TypeScriptMode(
+        Path.cwd(),
+        None,
+        bun_version=config.typescript["bun_version"],
+        install_timeout_seconds=config.typescript["install_timeout_seconds"],
+        request_timeout_seconds=config.typescript["request_timeout_seconds"],
+    )
     tool_server.subscribe(python_mode)
-    return ToolClient(tool_server), python_mode
+    tool_server.subscribe(typescript_mode)
+    return ToolClient(tool_server), (python_mode, typescript_mode)
 
 
 def load_config(config_path, *, workspace=None):
@@ -257,6 +270,7 @@ def load_config(config_path, *, workspace=None):
         document["tools"],
         document["undo"],
         document["python"],
+        document["typescript"],
         provider,
         document["codex"],
         document["anthropic"],

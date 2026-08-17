@@ -14,6 +14,7 @@ from clive.app import create_session_directory
 from clive.app import load_config
 from clive.app import main
 from clive.app import require_free_threading
+from clive.session import rendering
 from clive.session.rendering import content_digest
 
 
@@ -29,6 +30,8 @@ def test_config_is_composed_from_explicit_sections(tmp_path):
     assert config.provider == "codex"
     assert config.tools["enabled"]
     assert config.undo["max_bytes"] == 10 * 1024 * 1024
+    assert config.typescript["bun_version"] == "1.3.14"
+    assert config.typescript["install_timeout_seconds"] == 120
 
 
 def test_missing_config_uses_runtime_or_temporary_directory(
@@ -219,6 +222,46 @@ def test_main_colorizes_terminal_output(tmp_path, monkeypatch):
         main()
 
     assert "\x1b[1;38;2;86;182;194mCLIVE\x1b[0m" in output.getvalue()
+
+
+def test_tail_replays_a_fragment_that_spans_lines_once(
+    tmp_path, monkeypatch, capsys
+):
+    """Splitting a transcript on newlines cuts elements in half."""
+    transcript = tmp_path / "prefix.log"
+    transcript.write_text("<clive>first\nsecond</clive>\n")
+
+    def stop_tailing(_seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(rendering.time, "sleep", stop_tailing)
+    monkeypatch.setattr(sys, "argv", ["clive", "tail", str(transcript)])
+
+    main()
+
+    output = re.sub(r"\x1b\[[0-9;]*m", "", capsys.readouterr().out)
+    assert output.count("second") == 1
+    assert "</clive>" not in output
+
+
+def test_tail_replays_command_output_beside_the_transcript(
+    tmp_path, monkeypatch, capsys
+):
+    transcript = tmp_path / "prefix.log"
+    (tmp_path / "AAAAAAAA_output.log").write_text("\x1b[31mred\x1b[0m\n")
+    transcript.write_text(
+        '<command_output path="AAAAAAAA_output.log" bytes="12"/>\n'
+    )
+
+    def stop_tailing(_seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(rendering.time, "sleep", stop_tailing)
+    monkeypatch.setattr(sys, "argv", ["clive", "tail", str(transcript)])
+
+    main()
+
+    assert "\x1b[31mred\x1b[0m\n" in capsys.readouterr().out
 
 
 def test_tail_uses_explicit_filename(tmp_path, monkeypatch):
