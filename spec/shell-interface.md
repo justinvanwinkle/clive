@@ -219,10 +219,18 @@ panels.
   cancels the current input line.
 - While a request is in flight, Ctrl-C and Escape instead abandon it, and the
   input buffer is left untouched. Clive stops displaying the response, reports
-  `interrupted`, closes the connection, and returns to the prompt. A turn is
-  abandoned between streamed pieces of the response, so one further piece can
-  still appear, and a request that has stalled without sending anything is only
-  abandoned once it sends again or fails.
+  `interrupted`, and returns to the prompt.
+- Abandoning takes effect immediately rather than waiting for the model. Clive
+  shuts down the request's connection, so the server stops producing the rest
+  of the response. This holds at every stage: a request that has been sent but
+  has produced no reply at all, one whose reply has begun but whose first token
+  has not arrived, and one already streaming are all abandoned at once. A
+  request abandoned before it was sent is never sent at all. Only the moment
+  spent opening the connection itself cannot be abandoned early.
+- A line counts as in flight from the moment it is submitted, so abandoning
+  immediately after submitting is honored rather than treated as an idle
+  prompt. One further piece of an already-streaming response can still appear,
+  because the keypress can land while that piece is being received.
 - An abandoned turn keeps the conversation consistent: the request and any
   completed tool results stay recorded, and the abandoned response is not.
   Abandoning during a tool round ends the turn instead of sending the next

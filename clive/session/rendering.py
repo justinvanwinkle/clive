@@ -810,9 +810,9 @@ class StreamInterrupted(Exception):
     """The user abandoned a response while it was still streaming."""
 
 
-def stream_response(response, prefix_log, color, interrupt=None):
+def stream_response(response, prefix_log, color, cancel=None):
     def abandoned():
-        return interrupt is not None and interrupt.is_set()
+        return cancel is not None and cancel.is_cancelled
 
     wrote_text = False
     with _XmlTerminalFilter(color) as terminal_filter:

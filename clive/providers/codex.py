@@ -20,7 +20,7 @@ class Codex:
     def __exit__(self, error_type, error, traceback):
         pass
 
-    def stream_response(self, input_items, tools=None):
+    def stream_response(self, input_items, tools=None, cancel=None):
         credentials = self.auth.valid_credentials()
         client = ResponsesClient(
             self._config["endpoint"],
@@ -40,4 +40,5 @@ class Codex:
             prompt_cache_key=self._session_id,
             reasoning_effort=self._config["reasoning_effort"],
             tools=tools,
+            cancel=cancel,
         )

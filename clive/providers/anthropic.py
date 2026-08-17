@@ -88,7 +88,7 @@ class Anthropic:
         if self._gateway is not None:
             self._gateway.close()
 
-    def stream_response(self, input_items, tools=None):
+    def stream_response(self, input_items, tools=None, cancel=None):
         if tools:
             message = "the anthropic provider does not support tools"
             raise ValueError(message)
@@ -110,6 +110,7 @@ class Anthropic:
             messages=_messages(input_items),
             system_prompt=self._system_prompt,
             max_tokens=self._config["max_tokens"],
+            cancel=cancel,
         )
 
 
@@ -118,7 +119,9 @@ class MessagesClient:
         self._endpoint = endpoint
         self._headers = dict(headers)
 
-    def stream_text(self, *, model, messages, system_prompt, max_tokens):
+    def stream_text(
+        self, *, model, messages, system_prompt, max_tokens, cancel=None
+    ):
         payload = {
             "model": model,
             "system": [
@@ -137,6 +140,7 @@ class MessagesClient:
             payload=payload,
             headers=self._headers,
             request_encoding="identity",
+            cancel=cancel,
         ) as response:
             message_id = None
             text_parts = []

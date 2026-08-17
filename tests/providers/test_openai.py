@@ -1,5 +1,6 @@
 import json
 import threading
+import time
 from compression import zstd
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
@@ -7,6 +8,9 @@ from http.server import ThreadingHTTPServer
 import pytest
 
 from clive.providers.codex import Codex
+from clive.providers.http import Cancellation
+from clive.providers.http import RequestCancelled
+from clive.providers.openai import ResponsesClient
 
 
 class Credentials:
@@ -195,3 +199,138 @@ def test_codex_declares_tool_support():
     )
 
     assert client.supports_tools is True
+
+
+@pytest.fixture
+def stalling_server():
+    """A model that thinks for a long time before its first token."""
+    started = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            started.set()
+            time.sleep(30)
+
+        def log_message(self, format, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/responses", started
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def test_cancelling_abandons_a_request_waiting_for_its_first_token(
+    stalling_server,
+):
+    endpoint, started = stalling_server
+    cancel = Cancellation()
+    stream = ResponsesClient(endpoint, {}).stream_text(
+        model="model",
+        input_items=[],
+        instructions="",
+        prompt_cache_key="key",
+        reasoning_effort="low",
+        cancel=cancel,
+    )
+
+    def cancel_once_waiting():
+        started.wait(5)
+        cancel.cancel()
+
+    threading.Thread(target=cancel_once_waiting, daemon=True).start()
+    start = time.perf_counter()
+    with pytest.raises(RequestCancelled):
+        for _ in stream:
+            pass
+
+    # Far below the server's 30s stall: the read did not wait it out.
+    assert time.perf_counter() - start < 10
+
+
+def test_cancelling_before_the_request_never_sends_it(responses_server):
+    endpoint, received = responses_server
+    cancel = Cancellation()
+    cancel.cancel()
+    stream = ResponsesClient(endpoint, {}).stream_text(
+        model="model",
+        input_items=[],
+        instructions="",
+        prompt_cache_key="key",
+        reasoning_effort="low",
+        cancel=cancel,
+    )
+
+    with pytest.raises(RequestCancelled):
+        for _ in stream:
+            pass
+
+    assert received == {}
+
+
+@pytest.fixture
+def slow_header_server():
+    """A server that accepts the request but withholds its headers."""
+    accepted = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            accepted.set()
+            time.sleep(30)
+
+        def log_message(self, format, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/responses", accepted
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def test_cancelling_abandons_a_request_still_awaiting_headers(
+    slow_header_server,
+):
+    endpoint, accepted = slow_header_server
+    cancel = Cancellation()
+    stream = ResponsesClient(endpoint, {}).stream_text(
+        model="model",
+        input_items=[],
+        instructions="",
+        prompt_cache_key="key",
+        reasoning_effort="low",
+        cancel=cancel,
+    )
+
+    def cancel_once_accepted():
+        accepted.wait(5)
+        cancel.cancel()
+
+    threading.Thread(target=cancel_once_accepted, daemon=True).start()
+    start = time.perf_counter()
+    with pytest.raises(RequestCancelled):
+        for _ in stream:
+            pass
+
+    # No reply had been sent at all, so this can only pass if the socket
+    # was reachable before the response existed.
+    assert time.perf_counter() - start < 10

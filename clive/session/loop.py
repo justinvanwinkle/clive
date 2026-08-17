@@ -8,7 +8,9 @@ from xml.sax.saxutils import escape
 
 from clive.auth import AuthenticationUnavailable
 from clive.auth import NotAuthenticated
+from clive.providers.http import Cancellation
 from clive.providers.http import HttpError
+from clive.providers.http import RequestCancelled
 from clive.session.history import add_history
 from clive.session.history import append_conversation_item
 from clive.session.history import append_prefix_fragment
@@ -107,25 +109,32 @@ def _run_interactive_session(
     stop = threading.Event()
     ready = threading.Event()
     busy = threading.Event()
-    interrupt = threading.Event()
+    cancel = Cancellation()
     failures = []
     end_input = object()
     restart_input = object()
 
     def abandon_request():
-        """Report whether a request was in flight to abandon."""
+        """Report whether there was work in flight to abandon."""
         if not busy.is_set():
             return False
-        interrupt.set()
+        cancel.cancel()
         return True
 
     def queued_input(_prompt_text):
+        # Reaching here is what idle means: the worker has finished the
+        # previous line and cannot act on an interrupt until it has
+        # another. Clearing both here, rather than when a turn starts,
+        # keeps an interrupt raised the instant a line was submitted.
+        busy.clear()
+        cancel.reset()
         ready.set()
         value = input_lines.get()
         if value is end_input:
             raise EOFError
         if value is restart_input:
             raise RestartRequested
+        busy.set()
         renderer.commit_submission()
         return value
 
@@ -143,8 +152,7 @@ def _run_interactive_session(
                 **options,
                 read_line=queued_input,
                 record_history=False,
-                busy=busy,
-                interrupt=interrupt,
+                cancel=cancel,
             )
         except BaseException as error:
             failures.append(error)
@@ -183,6 +191,10 @@ def _run_interactive_session(
                     break
                 if line:
                     add_history(line)
+                # Marked busy here, not in the worker: the gap before the
+                # worker starts is exactly when an impatient interrupt
+                # arrives, and it must not be read as an idle prompt.
+                busy.set()
                 input_lines.put(line)
             worker.join()
             renderer.flush()
@@ -216,8 +228,7 @@ def _run_session_loop(
     record_history=True,
     initial_conversation=(),
     startup_files=(),
-    busy=None,
-    interrupt=None,
+    cancel=None,
 ):
     conversation = list(initial_conversation)
     if not quiet:
@@ -271,10 +282,6 @@ def _run_session_loop(
             return
         if output_lines or not command:
             continue
-        if interrupt is not None:
-            interrupt.clear()
-        if busy is not None:
-            busy.set()
         try:
             _run_turn(
                 line,
@@ -287,17 +294,14 @@ def _run_session_loop(
                 color=color,
                 verbosity=verbosity,
                 max_tool_rounds=max_tool_rounds,
-                interrupt=interrupt,
+                cancel=cancel,
             )
-        except StreamInterrupted:
+        except StreamInterrupted, RequestCancelled:
             print(style("interrupted", YELLOW, color))
         except NotAuthenticated as error:
             print(style(str(error), YELLOW, color))
         except (HttpError, HTTPException, OSError) as error:
             print(style(f"request failed: {error}", YELLOW, color))
-        finally:
-            if busy is not None:
-                busy.clear()
 
 
 def _handle_command(command, auth, color):
@@ -335,19 +339,19 @@ def _run_turn(
     color,
     verbosity,
     max_tool_rounds,
-    interrupt=None,
+    cancel=None,
 ):
     user_message = f"<user>{escape(line)}</user>"
     user_item = message_item("user", user_message)
     response = _request_response(
-        model_client, tool_client, [*conversation, user_item]
+        model_client, tool_client, [*conversation, user_item], cancel
     )
     append_conversation_item(conversation_log, conversation, user_item)
     append_prefix_fragment(prefix_log, user_message)
     rounds = 0
     while True:
         completed_response = stream_response(
-            response, prefix_log, color, interrupt
+            response, prefix_log, color, cancel
         )
         for output_item in completed_response["output"]:
             replay_item = dict(output_item)
@@ -387,18 +391,20 @@ def _run_turn(
             )
         if over_budget:
             return
-        if interrupt is not None and interrupt.is_set():
+        if cancel is not None and cancel.is_cancelled:
             # Tool results are already recorded, so the turn ends with a
             # consistent conversation rather than an unanswered request.
             raise StreamInterrupted
-        response = _request_response(model_client, tool_client, conversation)
+        response = _request_response(
+            model_client, tool_client, conversation, cancel
+        )
 
 
-def _request_response(model_client, tool_client, input_items):
+def _request_response(model_client, tool_client, input_items, cancel):
     if tool_client is None:
-        return model_client.stream_response(input_items)
+        return model_client.stream_response(input_items, cancel=cancel)
     return model_client.stream_response(
-        input_items, tools=tool_client.responses_tools()
+        input_items, tools=tool_client.responses_tools(), cancel=cancel
     )
 
 

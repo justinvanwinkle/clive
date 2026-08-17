@@ -11,6 +11,12 @@ import tty
 import unicodedata
 from contextlib import contextmanager
 
+from clive.constants import BACKSPACE
+from clive.constants import CTRL_C
+from clive.constants import CTRL_D
+from clive.constants import DELETE_BACKWARD
+from clive.constants import EOF_KEY
+from clive.constants import ESCAPE_KEY
 from clive.session.history import history_values
 
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -538,7 +544,7 @@ class TerminalEditor:
                 self._insert("\n", render=False)
                 return None
             return self._submit()
-        if key == "\x03":
+        if key == CTRL_C:
             if self._abandon_request():
                 return None
             self._characters.clear()
@@ -547,18 +553,18 @@ class TerminalEditor:
             self._draft = ""
             self._render()
             return None
-        if key == "ESCAPE":
+        if key == ESCAPE_KEY:
             if self._abandon_request():
                 return None
             self._cancel()
             raise KeyboardInterrupt
-        if key in {"\x04", "EOF"}:
+        if key in {CTRL_D, EOF_KEY}:
             if not self._characters:
                 self._cancel()
                 raise EOFError
             self._delete_at_cursor()
             return None
-        if key in {"\x08", "\x7f"}:
+        if key in {BACKSPACE, DELETE_BACKWARD}:
             self._delete_before_cursor()
             return None
         if key == "DELETE":

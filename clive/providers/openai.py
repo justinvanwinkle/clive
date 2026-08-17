@@ -16,6 +16,7 @@ class ResponsesClient:
         prompt_cache_key,
         reasoning_effort,
         tools=None,
+        cancel=None,
     ):
         payload = {
             "model": model,
@@ -30,7 +31,10 @@ class ResponsesClient:
         if tools:
             payload["tools"] = tools
         with open_json_stream(
-            self._endpoint, payload=payload, headers=self._headers
+            self._endpoint,
+            payload=payload,
+            headers=self._headers,
+            cancel=cancel,
         ) as response:
             output_items = []
             for event in iter_server_sent_events(response):

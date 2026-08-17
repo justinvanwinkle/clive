@@ -1,8 +1,16 @@
 import json
+import socket
+import threading
 from compression import zstd
 from contextlib import contextmanager
+from contextlib import suppress
+from http.client import HTTPConnection
+from http.client import HTTPSConnection
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
+from urllib.request import build_opener
+from urllib.request import HTTPHandler
+from urllib.request import HTTPSHandler
 from urllib.request import Request
 from urllib.request import urlopen
 
@@ -12,6 +20,121 @@ class HttpError(RuntimeError):
         super().__init__(f"HTTP {status}: {body}")
         self.status = status
         self.body = body
+
+
+class RequestCancelled(Exception):
+    """A request was abandoned by the caller rather than by the server."""
+
+
+class Cancellation:
+    """Lets another thread abandon a request that is blocked on a read.
+
+    A reader waiting for a slow first token is inside a blocking socket
+    read, so it cannot notice a flag. Closing the response from the
+    cancelling thread makes that read fail immediately instead.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._socket = None
+        self._response = None
+        self._cancelled = False
+
+    @property
+    def is_cancelled(self):
+        with self._lock:
+            return self._cancelled
+
+    def cancel(self):
+        with self._lock:
+            self._cancelled = True
+            peer = self._socket
+            response = self._response
+        _shutdown(peer)
+        _close(response)
+
+    def attach_socket(self, peer):
+        """Take the socket as soon as it exists, before any reply.
+
+        Most of the wait is spent before response headers arrive, so a
+        token that only learns the socket afterwards cannot abandon the
+        request during exactly the wait the user is reacting to.
+        """
+        with self._lock:
+            self._socket = peer
+            cancelled = self._cancelled
+        if cancelled:
+            _shutdown(peer)
+
+    def attach(self, response):
+        with self._lock:
+            self._response = response
+            cancelled = self._cancelled
+        if cancelled:
+            _close(response)
+
+    def detach(self):
+        with self._lock:
+            self._socket = None
+            self._response = None
+
+    def reset(self):
+        """Ready the token for the next request, once none is running."""
+        with self._lock:
+            self._socket = None
+            self._response = None
+            self._cancelled = False
+
+
+def _shutdown(peer):
+    """Wake any thread blocked reading this socket.
+
+    Closing the response alone leaves a reader parked inside recv, so
+    the socket is broken open instead. This races that reader by design;
+    it has already been told to stop, so a failure here changes nothing.
+    """
+    if peer is None:
+        return
+    with suppress(OSError, ValueError):
+        peer.shutdown(socket.SHUT_RDWR)
+
+
+def _close(response):
+    if response is None:
+        return
+    with suppress(OSError, ValueError):
+        response.close()
+
+
+def _cancellable_opener(cancel):
+    """An opener that hands cancel the socket the moment it connects.
+
+    Built on urllib's own handlers so proxy and redirect handling stay
+    exactly as they were; only the connection class changes.
+    """
+
+    def connecting(base):
+        class Connection(base):
+            def connect(self):
+                super().connect()
+                cancel.attach_socket(self.sock)
+
+        return Connection
+
+    class PlainHandler(HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(connecting(HTTPConnection), req)
+
+    class SecureHandler(HTTPSHandler):
+        def https_open(self, req):
+            # Reuse the handler's own verified TLS context rather than
+            # letting the connection build a fresh one.
+            context = getattr(self, "_context", None)
+            return self.do_open(
+                connecting(HTTPSConnection), req, context=context
+            )
+
+    return build_opener(PlainHandler, SecureHandler)
 
 
 def get_json(url, *, headers=None, timeout=30):
@@ -57,7 +180,7 @@ def request_json(url, *, body, headers, timeout=30):
 
 @contextmanager
 def open_json_stream(
-    url, *, payload, headers, request_encoding="zstd", timeout=300
+    url, *, payload, headers, request_encoding="zstd", timeout=300, cancel=None
 ):
     json_body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     if request_encoding == "zstd":
@@ -77,18 +200,46 @@ def open_json_stream(
     request = Request(  # noqa: S310 -- URL validated above.
         url, data=body, headers=request_headers, method="POST"
     )
+    if cancel is not None and cancel.is_cancelled:
+        raise RequestCancelled
+    opener = None if cancel is None else _cancellable_opener(cancel)
     try:
-        response = urlopen(  # noqa: S310 -- URL validated above.
-            request, timeout=timeout
-        )
+        if opener is None:
+            response = urlopen(  # noqa: S310 -- URL validated above.
+                request, timeout=timeout
+            )
+        else:
+            response = opener.open(request, timeout=timeout)
     except HTTPError as error:
         error_body = _read_error_body(error)
         raise HttpError(error.code, error_body) from error
+    except Exception as error:
+        # Abandoning during the connection or the wait for headers tears
+        # this open the same way it tears open a read.
+        if cancel is not None and cancel.is_cancelled:
+            raise RequestCancelled from error
+        raise
+    if cancel is not None:
+        cancel.attach(response)
     try:
         with _decoded_response(response) as decoded_response:
             yield decoded_response
+    except Exception as error:
+        # Tearing the socket out from under a blocked reader can surface
+        # as almost anything, so once cancelled every failure here is
+        # the cancellation landing rather than a fault worth reporting.
+        if cancel is not None and cancel.is_cancelled:
+            raise RequestCancelled from error
+        raise
     finally:
-        response.close()
+        if cancel is not None:
+            cancel.detach()
+        with suppress(OSError, ValueError):
+            response.close()
+    # Shutting the socket down can also end the body cleanly rather than
+    # raising, which would otherwise read as a truncated response.
+    if cancel is not None and cancel.is_cancelled:
+        raise RequestCancelled
 
 
 @contextmanager

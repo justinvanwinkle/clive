@@ -14,6 +14,8 @@ from contextlib import suppress
 import pyte
 import pytest
 
+from clive.constants import INTERRUPT_KEY_BYTES
+
 ENTRY_BACKGROUND = b"\x1b[48;2;24;24;24m"
 ERASE_TO_LINE_END = b"\x1b[K"
 ENTRY_BACKGROUND_COLOR = "181818"
@@ -658,7 +660,39 @@ def test_character_stream_preserves_multiline_editor_after_every_delta():
         terminal.close()
 
 
-@pytest.mark.parametrize("key", [b"\x03", b"\x1b"])
+@pytest.mark.parametrize("key", INTERRUPT_KEY_BYTES)
+def test_abandoning_right_after_submitting_is_not_missed(key):
+    """The gap before the worker starts still counts as a request."""
+    read_descriptor, write_descriptor = os.pipe()
+    terminal = PtyProcess(
+        _character_stream_session_program(read_descriptor),
+        rows=6,
+        columns=30,
+        pass_fds=(read_descriptor,),
+    )
+    os.close(read_descriptor)
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(b"go\r" + key)
+        # Nothing has streamed yet, so waking the stream once is enough
+        # for it to see the interrupt before showing anything.
+        for _ in range(4):
+            if "interrupted" in terminal.visible_lines():
+                break
+            with suppress(OSError):
+                os.write(write_descriptor, b"1")
+            terminal.settle()
+
+        shown = [line for line in terminal.visible_lines() if line]
+        assert "interrupted" in shown
+        assert not any(line.startswith("AB") for line in shown)
+    finally:
+        with suppress(OSError):
+            os.close(write_descriptor)
+        terminal.close()
+
+
+@pytest.mark.parametrize("key", INTERRUPT_KEY_BYTES)
 def test_abandoning_a_response_stops_it_and_keeps_the_draft(key):
     read_descriptor, write_descriptor = os.pipe()
     terminal = PtyProcess(
@@ -1323,7 +1357,7 @@ class Model:
     def __init__(self):
         self.inputs = []
 
-    def stream_response(self, input_items):
+    def stream_response(self, input_items, cancel=None):
         self.inputs.append(input_items)
         number = len(self.inputs)
 
@@ -1387,7 +1421,7 @@ class Auth:
 class Model:
     auth = Auth()
 
-    def stream_response(self, input_items):
+    def stream_response(self, input_items, cancel=None):
         raise AssertionError("shell command must not call the model")
 
 
@@ -1426,7 +1460,7 @@ class Auth:
 class Model:
     auth = Auth()
 
-    def stream_response(self, input_items):
+    def stream_response(self, input_items, cancel=None):
         text = '<response><span color="#123456">COLOR</span></response>'
 
         def stream():
@@ -1480,7 +1514,7 @@ class Auth:
 class Model:
     auth = Auth()
 
-    def stream_response(self, input_items):
+    def stream_response(self, input_items, cancel=None):
         raise AssertionError("restart must not call the model")
 
 
@@ -1525,7 +1559,7 @@ class Auth:
 class Model:
     auth = Auth()
 
-    def stream_response(self, input_items):
+    def stream_response(self, input_items, cancel=None):
         def stream():
             text = "<response><table>\\n"
             yield text
@@ -1586,7 +1620,7 @@ class Auth:
 class Model:
     auth = Auth()
 
-    def stream_response(self, input_items):
+    def stream_response(self, input_items, cancel=None):
         def stream():
             yield "<response>"
             for character in "ABCDEFGHIJ":
@@ -1646,7 +1680,7 @@ class Model:
     def __init__(self):
         self.turn = 0
 
-    def stream_response(self, input_items):
+    def stream_response(self, input_items, cancel=None):
         self.turn += 1
         turn = self.turn
         response_text = "ABC" if turn == 1 else "DE"
@@ -1736,7 +1770,7 @@ class Auth:
 class Model:
     auth = Auth()
 
-    def stream_response(self, input_items):
+    def stream_response(self, input_items, cancel=None):
         def stream():
             os.write({started_descriptor}, b"1")
             os.read({release_descriptor}, 1)
