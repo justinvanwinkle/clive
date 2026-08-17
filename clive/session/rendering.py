@@ -10,12 +10,18 @@ line and a fence within one block, so a chunk boundary can only delay
 output, never change what is displayed.
 
 A fenced block naming a known language is syntax highlighted line by line
-as it streams. Highlighting a line means re-reading the block before it,
-so longer blocks gather several lines per pass to keep the cost per line
-flat. Because a line is colored before the block is complete, a construct
-closing later can recolor earlier lines; the closing fence compares what
-streaming showed against the finished block and asks for a repaint only
-when they render differently.
+as it streams, by re-reading the block so far. Longer blocks gather
+several lines per pass, keeping the cost per line flat.
+
+A construct left open, such as an unterminated block comment, has no
+settled color until the line that closes it arrives, and lexers disagree
+on how to say so. Some report an error, and those lines are held back
+rather than shown in a color that would change. Others resolve the open
+construct confidently but wrongly, so re-reading recolors lines already
+displayed; those are repainted as soon as a later line settles them,
+rather than at the end of the block. Rendering therefore emits ordered
+operations, appending text and repainting earlier text, and callers must
+apply them in order.
 """
 
 import json
@@ -30,6 +36,7 @@ from xml.sax.saxutils import quoteattr
 from pygments import highlight
 from pygments.formatters.terminal256 import TerminalTrueColorFormatter
 from pygments.lexers import get_lexer_by_name
+from pygments.token import Error
 from pygments.util import ClassNotFound
 
 from clive.session.history import append_prefix
@@ -199,29 +206,32 @@ class _XmlTerminalFilter:
                 self._abandon_table()
             return
         if self._markdown_active():
-            styled = self._markdown.feed(text, self._styles[-1])
-            if styled:
-                self._write_raw(styled)
-                self._wrote_colored_text = True
-            self._apply_highlight()
+            self._perform(self._markdown.feed(text, self._styles[-1]))
             return
         self._write_styled(text)
 
-    def _apply_highlight(self):
-        """Repaint a finished code block over the flat text just streamed."""
-        highlighted = self._markdown.take_highlight()
-        if highlighted is None:
-            return
-        source, rendered = highlighted
+    def _perform(self, operations):
+        for operation in operations:
+            if operation[0] == "text":
+                self._write_raw(operation[1])
+                self._wrote_colored_text = True
+            else:
+                self._repaint(*operation[1:])
+
+    def _repaint(self, previous, whole, fresh):
+        """Rewrite a code block whose colors a later line changed."""
         replacement = getattr(sys.stdout, "replace_output", None)
-        if not callable(replacement):
-            return
         # Repainting rewrites in place from the cursor, so a block that
-        # has already scrolled off the top cannot be reached.
-        if not _fits_on_screen(source):
+        # has already scrolled off the top cannot be reached. Appending
+        # what is new keeps the text, losing only the correction.
+        if not callable(replacement) or not _fits_on_screen(previous):
+            if fresh:
+                self._write_raw(fresh)
+                self._wrote_colored_text = True
             return
-        replacement(source, rendered)
-        self._last_character = source[-1]
+        replacement(previous, whole)
+        self._wrote_colored_text = True
+        self._last_character = "\n"
 
     def _markdown_active(self):
         return "response" in self._elements and self._elements[-1] in (
@@ -230,11 +240,7 @@ class _XmlTerminalFilter:
         )
 
     def _flush_markdown(self):
-        styled = self._markdown.flush(self._styles[-1])
-        if styled:
-            self._write_raw(styled)
-            self._wrote_colored_text = True
-        self._apply_highlight()
+        self._perform(self._markdown.flush(self._styles[-1]))
 
     def _write_styled(self, text):
         style_code = self._styles[-1]
@@ -290,17 +296,21 @@ class MarkdownStyler:
         self._fence_lexer = None
         self._fence_lines = []
         self._fence_shown = 0
+        self._fence_lexed = 0
         self._fence_output = []
-        # A closed fenced block whose final highlighting disagrees with what
-        # streaming already showed, as (plain, highlighted).
-        self._highlight = None
-        self._highlight_index = None
+        self._ops = []
         # A blockquote colors the rest of its line, overriding the style
         # the surrounding element asked for.
         self._line_style = None
 
     def feed(self, text, base_style):
-        """Style what is resolvable, keeping ambiguous tails pending."""
+        """Style what is resolvable, keeping ambiguous tails pending.
+
+        Returns ordered operations: ("text", styled) to append, and
+        ("repaint", previous, whole, fresh) to rewrite a code block whose
+        colors changed, falling back to appending fresh if the terminal
+        cannot rewrite. Order matters, so callers must apply them in turn.
+        """
         self._pending += text
         return self._drain(base_style, final=False)
 
@@ -308,17 +318,9 @@ class MarkdownStyler:
         """Resolve pending text as if the input ended here."""
         return self._drain(base_style, final=True)
 
-    def take_highlight(self):
-        """Claim the repaint a just-closed fenced block earned, if any."""
-        highlight_pair = self._highlight
-        self._highlight = None
-        return highlight_pair
-
     def _drain(self, base_style, final):
         output = []
-        # Only a block closed during this pass can be cancelled by text
-        # emitted after it; one closed earlier is already the caller's.
-        self._highlight_index = None
+        self._ops = []
         progressing = True
         while self._pending and progressing:
             if self._in_fence:
@@ -328,14 +330,14 @@ class MarkdownStyler:
             else:
                 style_code = self._line_style or base_style
                 progressing = self._inline(output, style_code, final)
-        if self._highlight_index is not None and self._highlight_index != len(
-            output
-        ):
-            # Text followed the block, so it is no longer the trailing
-            # output and repainting it would overwrite that text.
-            self._highlight = None
-        self._highlight_index = None
-        return "".join(output)
+        self._close_text(output)
+        return self._ops
+
+    def _close_text(self, output):
+        """Seal the text written so far so a repaint can follow it."""
+        if output:
+            self._ops.append(("text", "".join(output)))
+            del output[:]
 
     def _fence_line(self, output, final):
         line, newline, rest = self._pending.partition("\n")
@@ -352,44 +354,57 @@ class MarkdownStyler:
         if self._fence_lexer is None:
             output.append(_styled(text, CODE_STYLE))
             return True
-        waiting = len(self._fence_lines) - self._fence_shown
-        if waiting >= _highlight_batch(len(self._fence_lines)):
-            self._show_highlighted(output)
+        unlexed = len(self._fence_lines) - self._fence_lexed
+        if unlexed >= _highlight_batch(len(self._fence_lines)):
+            self._show_highlighted(output, closing=False)
         return True
 
-    def _show_highlighted(self, output):
-        """Emit the lines highlighted since the last pass over the block."""
-        highlighted = highlight_code(
-            "".join(self._fence_lines), self._fence_lexer
-        )
-        lines = highlighted.split("\n")
-        fresh = lines[self._fence_shown : len(self._fence_lines)]
-        text = "".join(f"{line}\n" for line in fresh)
-        self._fence_shown = len(self._fence_lines)
+    def _show_highlighted(self, output, *, closing):
+        """Show every line the block so far colors the same way for good.
+
+        Some lexers report an open construct as an error, which holds its
+        lines back until it closes. Others resolve it confidently the
+        wrong way, so re-reading the block can also recolor lines already
+        on screen; those are repainted as soon as the block says so.
+        """
+        source = "".join(self._fence_lines)
+        self._fence_lexed = len(self._fence_lines)
+        lines = highlight_code(source, self._fence_lexer).split("\n")
+        if closing:
+            # Nothing more is coming, so an unclosed construct is the
+            # truth about this block rather than a guess about it.
+            settled = len(self._fence_lines)
+        else:
+            settled = _settled_lines(source, self._fence_lexer)
+        # Token boundaries commonly shift without changing any color, and
+        # repainting those would flicker for no visible gain.
+        on_screen = "".join(self._fence_output)
+        reread = _joined(lines[: self._fence_shown])
+        if not _renders_same(on_screen, reread):
+            whole = _joined(lines[:settled])
+            fresh = _joined(lines[self._fence_shown : settled])
+            plain = "".join(self._fence_lines[: self._fence_shown])
+            self._close_text(output)
+            self._ops.append(("repaint", plain, whole, fresh))
+            self._fence_output = [whole]
+            self._fence_shown = settled
+            return
+        if settled <= self._fence_shown:
+            return
+        text = _joined(lines[self._fence_shown : settled])
+        self._fence_shown = settled
         self._fence_output.append(text)
         output.append(text)
 
     def _close_fence(self, output):
         self._in_fence = False
-        lexer = self._fence_lexer
-        source = "".join(self._fence_lines)
-        if lexer is not None and self._fence_shown < len(self._fence_lines):
-            self._show_highlighted(output)
-        shown = "".join(self._fence_output)
+        if self._fence_lexer is not None and self._fence_lines:
+            self._show_highlighted(output, closing=True)
         self._fence_lexer = None
         self._fence_lines = []
         self._fence_shown = 0
+        self._fence_lexed = 0
         self._fence_output = []
-        if lexer is None or not source:
-            return
-        # Lines were highlighted before the block was complete, so a
-        # construct that only closed later can need a correcting repaint.
-        # Token boundaries commonly shift without changing any color, and
-        # repainting those would flicker for no visible gain.
-        final = highlight_code(source, lexer)
-        if not _renders_same(shown, final):
-            self._highlight = (source, final)
-            self._highlight_index = len(output)
 
     def _line_start(self, output, base_style, final):
         indent = _leading_blanks(self._pending)
@@ -430,6 +445,7 @@ class MarkdownStyler:
             self._fence_lexer = _fence_lexer(info)
             self._fence_lines = []
             self._fence_shown = 0
+            self._fence_lexed = 0
             self._fence_output = []
             return True
         # One or two backticks at a line start may still grow into a
@@ -694,6 +710,24 @@ def _highlight_batch(line_count):
 def highlight_code(source, lexer):
     formatter = TerminalTrueColorFormatter(style=CODE_THEME)
     return highlight(source, lexer, formatter)
+
+
+def _joined(lines):
+    return "".join(f"{line}\n" for line in lines)
+
+
+def _settled_lines(source, lexer):
+    """How many leading lines no later text can recolor.
+
+    A construct left open by the text so far, such as an unterminated
+    block comment, lexes as an error until the line that closes it
+    arrives. Lines from that point on are a guess, so they are held back
+    rather than shown in a color a later line would change.
+    """
+    for offset, token, _ in lexer.get_tokens_unprocessed(source):
+        if token in Error:
+            return source.count("\n", 0, offset)
+    return source.count("\n")
 
 
 def _renders_same(first, second):

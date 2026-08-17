@@ -27,17 +27,30 @@ def strip_ansi(text):
     return re.sub(r"\x1b\[[0-9;]*m", "", text)
 
 
+def text_of(operations):
+    """The styled text operations append, ignoring any repaint."""
+    return "".join(
+        operation[1] for operation in operations if operation[0] == "text"
+    )
+
+
+def repaints_in(operations):
+    return [operation for operation in operations if operation[0] == "repaint"]
+
+
 def render(chunks, style=GREY, width=80):
     styler = MarkdownStyler(width)
-    output = "".join(styler.feed(chunk, style) for chunk in chunks)
-    return output + styler.flush(style)
+    operations = []
+    for chunk in chunks:
+        operations.extend(styler.feed(chunk, style))
+    operations.extend(styler.flush(style))
+    return text_of(operations)
 
 
 def test_plain_text_streams_immediately():
     styler = MarkdownStyler()
-    assert strip_ansi(styler.feed("partial sentence", GREY)) == (
-        "partial sentence"
-    )
+    streamed = text_of(styler.feed("partial sentence", GREY))
+    assert strip_ansi(streamed) == "partial sentence"
 
 
 def test_bold_split_across_chunks():
@@ -191,28 +204,63 @@ def test_unclosed_marker_resolves_literally_at_newline():
 
 def test_marker_left_open_past_limit_streams_literally():
     styler = MarkdownStyler()
-    head = styler.feed("**" + "x" * 300, GREY)
-    assert "x" * 300 in strip_ansi(head + styler.flush(GREY))
+    head = text_of(styler.feed("**" + "x" * 300, GREY))
+    tail = text_of(styler.flush(GREY))
+    assert "x" * 300 in strip_ansi(head + tail)
 
 
 KEYWORD = "\x1b[38;2;198;120;221m"
-# A block comment that only colors correctly once its closing line lands.
-RECOLORING = "```javascript\n/* a\nb */\nx = 1;\n```\n"
+COMMENT = "\x1b[38;2;127;132;142m"
+# Java lexes an unterminated /* confidently as division, so its opening
+# line is shown in the wrong color until the closing line corrects it.
+RECOLORING = "```java\n/* a\nb */\nint x;\n```\n"
+# JavaScript reports the same unterminated comment as an error instead,
+# so its lines are held back rather than shown in a color that changes.
+HELD_BACK = "```javascript\n/* a\nb */\nx = 1;\n```\n"
 
 
 def test_each_code_line_is_highlighted_as_soon_as_it_arrives():
     styler = MarkdownStyler(80)
 
-    first = styler.feed("```python\ndef f(x):\n", GREY)
+    first = text_of(styler.feed("```python\ndef f(x):\n", GREY))
 
     assert strip_ansi(first) == "def f(x):\n"
     assert f"{KEYWORD}def" in first
 
-    second = styler.feed("    return x * 2\n```\n", GREY)
+    operations = styler.feed("    return x * 2\n```\n", GREY)
 
-    assert strip_ansi(second) == "    return x * 2\n"
-    assert f"{KEYWORD}return" in second
-    assert styler.take_highlight() is None
+    assert strip_ansi(text_of(operations)) == "    return x * 2\n"
+    assert f"{KEYWORD}return" in text_of(operations)
+    assert repaints_in(operations) == []
+
+
+def test_lines_are_held_back_while_the_lexer_reports_an_open_construct():
+    styler = MarkdownStyler(80)
+
+    opened = styler.feed("```javascript\n/* a\n", GREY)
+
+    assert text_of(opened) == ""
+
+    closed = styler.feed("b */\nx = 1;\n```\n", GREY)
+
+    assert strip_ansi(text_of(closed)) == "/* a\nb */\nx = 1;\n"
+    assert f"{COMMENT}/* a" in text_of(closed)
+    assert repaints_in(closed) == []
+
+
+def test_recolored_lines_are_repainted_before_the_block_closes():
+    styler = MarkdownStyler(80)
+
+    assert repaints_in(styler.feed("```java\n/* a\n", GREY)) == []
+
+    repaints = repaints_in(styler.feed("b */\n", GREY))
+
+    assert len(repaints) == 1
+    _, previous, whole, fresh = repaints[0]
+    assert previous == "/* a\n"
+    assert strip_ansi(whole) == "/* a\nb */\n"
+    assert strip_ansi(fresh) == "b */\n"
+    assert f"{COMMENT}/* a" in whole
 
 
 @pytest.mark.parametrize(
@@ -221,29 +269,26 @@ def test_each_code_line_is_highlighted_as_soon_as_it_arrives():
         "```\nplain text\n```\n",
         "```notalanguage\nx = 1\n```\n",
         "```python\nx = 1\n",
+        "```python\ndef f():\n    return 1\n```\n",
     ],
 )
-def test_no_repaint_without_a_closed_block_in_a_known_language(document):
+def test_stable_languages_never_ask_for_a_repaint(document):
     styler = MarkdownStyler(80)
-    styler.feed(document, GREY)
-    styler.flush(GREY)
+    operations = [*styler.feed(document, GREY), *styler.flush(GREY)]
 
-    assert styler.take_highlight() is None
+    assert repaints_in(operations) == []
 
 
-def test_repaint_is_dropped_when_text_follows_the_block():
+def test_a_repaint_is_ordered_before_the_text_that_follows_it():
     styler = MarkdownStyler(80)
-    styler.feed(f"{RECOLORING}after\n", GREY)
 
-    assert styler.take_highlight() is None
+    operations = styler.feed(f"{RECOLORING}after\n", GREY)
 
-
-def test_repaint_survives_a_later_pass_that_emits_nothing():
-    styler = MarkdownStyler(80)
-    styler.feed(RECOLORING, GREY)
-    styler.flush(GREY)
-
-    assert styler.take_highlight() is not None
+    kinds = [operation[0] for operation in operations]
+    assert kinds.count("repaint") == 1
+    assert kinds.index("repaint") < len(kinds) - 1
+    assert kinds[-1] == "text"
+    assert strip_ansi(operations[-1][1]).endswith("after\n")
 
 
 def test_long_block_stays_fully_highlighted_despite_batched_relexing():
@@ -291,21 +336,24 @@ def test_streamed_colors_that_already_match_are_not_repainted(monkeypatch):
 def test_colors_a_later_line_changes_are_repainted(monkeypatch):
     document = f"<response>{RECOLORING}</response>"
 
-    replacements, _ = _capture_replacements(document, monkeypatch, lines=24)
+    replacements, shown = _capture_replacements(document, monkeypatch, lines=24)
 
     assert len(replacements) == 1
     previous, current = replacements[0]
-    assert previous == "/* a\nb */\nx = 1;\n"
-    assert strip_ansi(current) == previous
+    assert previous == "/* a\n"
+    assert strip_ansi(current) == "/* a\nb */\n"
+    assert strip_ansi(shown).endswith("int x;\n")
 
 
 def test_block_taller_than_the_screen_is_not_repainted(monkeypatch):
-    document = f"<response>{RECOLORING}</response>"
+    filler = "".join(f"line {n}\n" for n in range(20))
+    document = f"<response>```java\n/* a\n{filler}b */\n```\n</response>"
 
-    replacements, shown = _capture_replacements(document, monkeypatch, lines=3)
+    replacements, shown = _capture_replacements(document, monkeypatch, lines=6)
 
     assert replacements == []
-    assert strip_ansi(shown).endswith("/* a\nb */\nx = 1;\n")
+    # The correction is lost, but every line is still shown exactly once.
+    assert strip_ansi(shown).endswith(f"/* a\n{filler}b */\n")
 
 
 def test_unclosed_fence_styles_rest_as_code():

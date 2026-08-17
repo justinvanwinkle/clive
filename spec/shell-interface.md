@@ -67,12 +67,17 @@ panels.
   long blocks displaying a bounded number of lines behind. A block whose fence
   names no language, or names one Clive does not know, streams in the flat code
   color instead.
-- Because a line is colored before its block is complete, a construct that
-  closes on a later line can change the color of earlier lines. When the closing
-  fence shows the finished block renders differently from what streaming
-  displayed, Clive repaints the block in place. It skips that repaint when the
-  colors already agree, when the terminal cannot replace output, and when the
-  block is taller than the screen and has scrolled beyond reach.
+- A construct left open, such as an unterminated block comment, has no settled
+  color until the line closing it arrives. Where the language reports the open
+  construct as an error, Clive holds those lines back and shows them only once
+  the construct closes, so it never displays a color it is about to change.
+- Where the language instead resolves an open construct confidently but wrongly,
+  re-reading the block changes the color of lines already displayed. Clive
+  repaints those lines as soon as a later line settles them, rather than waiting
+  for the closing fence. It skips the repaint when the colors already agree,
+  when the terminal cannot replace output, and when the displayed lines are
+  taller than the screen and have scrolled beyond reach; skipping loses only the
+  correction, never the text.
 - Marker characters are replaced rather than displayed. Heading prefixes and
   fence marker lines are dropped. Every bullet marker renders as one styled
   `-`, an ordered marker as its number, and a task marker as `[x]` or `[ ]`
