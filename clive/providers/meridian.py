@@ -6,6 +6,9 @@ from urllib.parse import urlsplit
 from clive.providers.http import get_json
 from clive.providers.http import HttpError
 
+# Polled in a loop against a local process, so each probe stays short.
+HEALTH_TIMEOUT_SECONDS = 1
+
 
 class MeridianEndpoint:
     def __init__(self, endpoint, command, startup_timeout_seconds):
@@ -70,7 +73,7 @@ class MeridianEndpoint:
         parsed = urlsplit(self._endpoint)
         health_url = f"{parsed.scheme}://{parsed.netloc}/health"
         try:
-            health = get_json(health_url, timeout=1)
+            health = get_json(health_url, timeout=HEALTH_TIMEOUT_SECONDS)
         except HttpError, OSError, ValueError:
             return False
         return health.get("status") in {"healthy", "degraded"}

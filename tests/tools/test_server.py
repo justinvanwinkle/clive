@@ -5,9 +5,24 @@ from pathlib import Path
 import pytest
 
 from clive.editing.undo import UndoManager
+from clive.modes.python import DEFAULT_REQUEST_TIMEOUT_SECONDS
 from clive.modes.python import PythonMode
 from clive.tools.server import BuiltinToolServer
 from clive.tools.server import ToolClient
+from clive.tools.shell import DEFAULT_SHELL_TIMEOUT_SECONDS
+
+
+def make_server(root, undo_manager, **options):
+    """The shell timeout is stated once; no test depends on it."""
+    options.setdefault("shell_timeout_seconds", DEFAULT_SHELL_TIMEOUT_SECONDS)
+    return BuiltinToolServer(root, undo_manager, **options)
+
+
+def make_python_mode(root, command):
+    return PythonMode(
+        root, command, request_timeout_seconds=DEFAULT_REQUEST_TIMEOUT_SECONDS
+    )
+
 
 FAKE_LSP_SERVER = Path(__file__).parents[1] / "modes" / "fake_lsp_server.py"
 
@@ -15,7 +30,7 @@ FAKE_LSP_SERVER = Path(__file__).parents[1] / "modes" / "fake_lsp_server.py"
 @pytest.fixture
 def workspace(tmp_path):
     undo_manager = UndoManager(tmp_path / "session" / "undo")
-    server = BuiltinToolServer(tmp_path, undo_manager)
+    server = make_server(tmp_path, undo_manager)
     return tmp_path, server, ToolClient(server)
 
 
@@ -148,7 +163,7 @@ def test_shell_changes_are_visible_to_later_batch_operations(workspace):
 
 
 def test_shell_command_times_out_with_partial_output(tmp_path):
-    server = BuiltinToolServer(
+    server = make_server(
         tmp_path,
         UndoManager(tmp_path / "session" / "undo"),
         shell_timeout_seconds=0.2,
@@ -166,7 +181,7 @@ def test_shell_command_times_out_with_partial_output(tmp_path):
 
 
 def test_shell_output_is_truncated_with_a_visible_marker(tmp_path):
-    server = BuiltinToolServer(
+    server = make_server(
         tmp_path,
         UndoManager(tmp_path / "session" / "undo"),
         max_shell_output_bytes=100,
@@ -442,14 +457,14 @@ def test_undo_history_survives_server_restart(tmp_path):
     path = tmp_path / "file.py"
     path.write_text("before\n")
     first_manager = UndoManager(undo_directory)
-    first_client = ToolClient(BuiltinToolServer(tmp_path, first_manager))
+    first_client = ToolClient(make_server(tmp_path, first_manager))
     document = patch_document(
         "*** Update File: file.py", "@@", "-before", "+after"
     )
     run_ops(first_client, {"key": "p1", "op": "patch", "document": document})
 
     second_manager = UndoManager(undo_directory)
-    second_client = ToolClient(BuiltinToolServer(tmp_path, second_manager))
+    second_client = ToolClient(make_server(tmp_path, second_manager))
     result = run_ops(second_client, {"key": "u1", "op": "undo", "of": "p1"})
 
     assert result[0]["status"] == "reverted"
@@ -459,7 +474,7 @@ def test_undo_history_survives_server_restart(tmp_path):
 
 def test_patch_reports_when_undo_history_was_evicted(tmp_path):
     undo_manager = UndoManager(tmp_path / "session" / "undo", max_bytes=150)
-    server = BuiltinToolServer(tmp_path, undo_manager)
+    server = make_server(tmp_path, undo_manager)
     client = ToolClient(server)
     (tmp_path / "file.py").write_text("a\n")
     first = patch_document("*** Update File: file.py", "@@", "-a", "+bb")
@@ -479,10 +494,8 @@ def test_patch_reports_when_undo_history_was_evicted(tmp_path):
 
 
 def test_diagnostics_for_missing_file_reports_missing(tmp_path):
-    server = BuiltinToolServer(
-        tmp_path, UndoManager(tmp_path / "session" / "undo")
-    )
-    server.subscribe(PythonMode(tmp_path, ["clive-no-such-binary"]))
+    server = make_server(tmp_path, UndoManager(tmp_path / "session" / "undo"))
+    server.subscribe(make_python_mode(tmp_path, ["clive-no-such-binary"]))
     client = ToolClient(server)
 
     result = run_ops(
@@ -493,10 +506,8 @@ def test_diagnostics_for_missing_file_reports_missing(tmp_path):
 
 
 def test_diagnostics_with_unstartable_server_is_an_error_result(tmp_path):
-    server = BuiltinToolServer(
-        tmp_path, UndoManager(tmp_path / "session" / "undo")
-    )
-    server.subscribe(PythonMode(tmp_path, ["clive-no-such-binary"]))
+    server = make_server(tmp_path, UndoManager(tmp_path / "session" / "undo"))
+    server.subscribe(make_python_mode(tmp_path, ["clive-no-such-binary"]))
     client = ToolClient(server)
     (tmp_path / "file.py").write_text("x = 1\n")
 
@@ -509,10 +520,8 @@ def test_diagnostics_with_unstartable_server_is_an_error_result(tmp_path):
 
 
 def test_python_patch_applies_when_language_server_cannot_start(tmp_path):
-    server = BuiltinToolServer(
-        tmp_path, UndoManager(tmp_path / "session" / "undo")
-    )
-    server.subscribe(PythonMode(tmp_path, ["clive-no-such-binary"]))
+    server = make_server(tmp_path, UndoManager(tmp_path / "session" / "undo"))
+    server.subscribe(make_python_mode(tmp_path, ["clive-no-such-binary"]))
     client = ToolClient(server)
     document = patch_document("*** Add File: made.py", "+x = 1")
 
@@ -571,16 +580,14 @@ def test_patch_journals_successful_sections_after_os_error(workspace):
 
 
 def test_python_patch_survives_a_language_server_crash(tmp_path):
-    server = BuiltinToolServer(
-        tmp_path, UndoManager(tmp_path / "session" / "undo")
-    )
+    server = make_server(tmp_path, UndoManager(tmp_path / "session" / "undo"))
     command = [
         sys.executable,
         str(FAKE_LSP_SERVER),
         str(tmp_path / "journal.jsonl"),
         "crash",
     ]
-    server.subscribe(PythonMode(tmp_path, command))
+    server.subscribe(make_python_mode(tmp_path, command))
     client = ToolClient(server)
     document = patch_document("*** Add File: made.py", "+x = 1")
 
@@ -596,12 +603,12 @@ def test_key_reuse_across_server_restart_is_reported_not_raised(tmp_path):
     (tmp_path / "file.py").write_text("a\n")
     document = patch_document("*** Update File: file.py", "@@", "-a", "+b")
     first_client = ToolClient(
-        BuiltinToolServer(tmp_path, UndoManager(undo_directory))
+        make_server(tmp_path, UndoManager(undo_directory))
     )
     run_ops(first_client, {"key": "p1", "op": "patch", "document": document})
 
     second_client = ToolClient(
-        BuiltinToolServer(tmp_path, UndoManager(undo_directory))
+        make_server(tmp_path, UndoManager(undo_directory))
     )
     reuse = patch_document("*** Update File: file.py", "@@", "-b", "+c")
     result = run_ops(

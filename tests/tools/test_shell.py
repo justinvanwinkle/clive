@@ -1,13 +1,14 @@
 import re
 
+from clive.tools.shell import DEFAULT_SHELL_TIMEOUT_SECONDS
 from clive.tools.shell import run_shell_command
 from clive.tools.shell import ShellExecutor
 
 
 def test_shell_executor_uses_zsh_and_workspace(tmp_path):
-    result = ShellExecutor(tmp_path).execute(
-        "shell", "print -r -- $ZSH_VERSION; pwd; exit 7"
-    )
+    result = ShellExecutor(
+        tmp_path, timeout_seconds=DEFAULT_SHELL_TIMEOUT_SECONDS
+    ).execute("shell", "print -r -- $ZSH_VERSION; pwd; exit 7")
 
     lines = result["output"].splitlines()
     assert result["status"] == "failed"
@@ -26,7 +27,11 @@ def test_shell_executor_times_out_with_partial_output(tmp_path):
 
 
 def test_shell_executor_truncates_output(tmp_path):
-    executor = ShellExecutor(tmp_path, max_output_bytes=10)
+    executor = ShellExecutor(
+        tmp_path,
+        timeout_seconds=DEFAULT_SHELL_TIMEOUT_SECONDS,
+        max_output_bytes=10,
+    )
 
     result = executor.execute("shell", "printf 123456789012345")
 

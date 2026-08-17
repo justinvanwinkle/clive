@@ -137,7 +137,7 @@ def _cancellable_opener(cancel):
     return build_opener(PlainHandler, SecureHandler)
 
 
-def get_json(url, *, headers=None, timeout=30):
+def get_json(url, *, timeout, headers=None):
     _validate_http_url(url)
     request = Request(  # noqa: S310 -- URL validated above.
         url, headers=headers or {}, method="GET"
@@ -156,7 +156,7 @@ def get_json(url, *, headers=None, timeout=30):
     return value
 
 
-def request_json(url, *, body, headers, timeout=30):
+def request_json(url, *, body, headers, timeout):
     _validate_http_url(url)
     request_headers = {"Accept-Encoding": "zstd", **headers}
     request = Request(  # noqa: S310 -- URL validated above.
@@ -180,7 +180,7 @@ def request_json(url, *, body, headers, timeout=30):
 
 @contextmanager
 def open_json_stream(
-    url, *, payload, headers, request_encoding="zstd", timeout=300, cancel=None
+    url, *, payload, headers, timeout, cancel, request_encoding="zstd"
 ):
     json_body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     if request_encoding == "zstd":

@@ -15,6 +15,10 @@ from urllib.parse import urlsplit
 from clive.auth import NotAuthenticated
 from clive.providers.http import request_json
 
+# An OAuth exchange is a short interactive round trip; a stalled one
+# should surface as a login failure rather than a hang.
+TOKEN_TIMEOUT_SECONDS = 30
+
 
 class Credentials(SimpleNamespace):
     def __init__(self, access_token, refresh_token, account_id, expires_at):
@@ -224,6 +228,7 @@ class CodexAuth:
             f"{self._config['issuer']}/oauth/token",
             body=urlencode(fields).encode("ascii"),
             headers={"Content-Type": "application/x-www-form-urlencoded"},
+            timeout=TOKEN_TIMEOUT_SECONDS,
         )
 
 

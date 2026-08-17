@@ -12,7 +12,7 @@ class ShellExecutor:
         self,
         root,
         *,
-        timeout_seconds=DEFAULT_SHELL_TIMEOUT_SECONDS,
+        timeout_seconds,
         max_output_bytes=DEFAULT_MAX_SHELL_OUTPUT_BYTES,
     ):
         self._root = root

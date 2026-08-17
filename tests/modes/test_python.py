@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from clive.modes.python import DEFAULT_REQUEST_TIMEOUT_SECONDS
 from clive.modes.python import LspError
 from clive.modes.python import PythonMode
 
@@ -21,6 +22,9 @@ def make_mode(tmp_path):
     def make(mode, **kwargs):
         journal_path = tmp_path / "journal.jsonl"
         command = [sys.executable, str(FAKE_SERVER), str(journal_path), mode]
+        kwargs.setdefault(
+            "request_timeout_seconds", DEFAULT_REQUEST_TIMEOUT_SECONDS
+        )
         return PythonMode(tmp_path, command, **kwargs), journal_path
 
     return make

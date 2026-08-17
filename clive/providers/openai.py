@@ -1,6 +1,10 @@
 from clive.providers.http import iter_server_sent_events
 from clive.providers.http import open_json_stream
 
+# Bounds a whole streamed answer, including a long reasoning pause
+# before the first token.
+STREAM_TIMEOUT_SECONDS = 300
+
 
 class ResponsesClient:
     def __init__(self, endpoint, headers):
@@ -34,6 +38,7 @@ class ResponsesClient:
             self._endpoint,
             payload=payload,
             headers=self._headers,
+            timeout=STREAM_TIMEOUT_SECONDS,
             cancel=cancel,
         ) as response:
             output_items = []

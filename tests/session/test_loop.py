@@ -15,6 +15,7 @@ from clive.session.loop import RestartRequested
 from clive.session.loop import run_session
 from clive.tools.server import BuiltinToolServer
 from clive.tools.server import ToolClient
+from clive.tools.shell import DEFAULT_SHELL_TIMEOUT_SECONDS
 
 
 class FakeAuth:
@@ -29,7 +30,7 @@ class FakeModel:
         self.inputs = []
         self._usage = usage
 
-    def stream_response(self, input_items, cancel=None):
+    def stream_response(self, input_items, tools=None, cancel=None):
         self.inputs.append(json.loads(json.dumps(input_items)))
         deltas = next(self._responses)
 
@@ -125,7 +126,11 @@ def session_runner(monkeypatch, tmp_path):
 
 def test_tool_round_runs_and_feeds_result_back(session_runner, tmp_path):
     model = ToolModel()
-    server = BuiltinToolServer(tmp_path, UndoManager(tmp_path / "undo"))
+    server = BuiltinToolServer(
+        tmp_path,
+        UndoManager(tmp_path / "undo"),
+        shell_timeout_seconds=DEFAULT_SHELL_TIMEOUT_SECONDS,
+    )
 
     output, conversation, prefix = session_runner(
         "make it\nexit\n", model, tool_client=ToolClient(server), color=True
@@ -139,7 +144,7 @@ def test_tool_round_runs_and_feeds_result_back(session_runner, tmp_path):
 
 def test_stream_failure_returns_to_prompt(session_runner):
     class Flaky(FakeModel):
-        def stream_response(self, input_items, cancel=None):
+        def stream_response(self, input_items, tools=None, cancel=None):
             if self.inputs:
                 return super().stream_response(input_items)
             self.inputs.append(input_items)
@@ -160,7 +165,7 @@ def test_stream_failure_returns_to_prompt(session_runner):
 
 def test_authentication_failure_returns_to_prompt(session_runner):
     class SignedOut(FakeModel):
-        def stream_response(self, input_items, cancel=None):
+        def stream_response(self, input_items, tools=None, cancel=None):
             message = "sign in"
             raise NotAuthenticated(message)
 

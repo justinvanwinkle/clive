@@ -9,7 +9,6 @@ from clive.mode_router import ModeError
 from clive.mode_router import ModeRouter
 from clive.modes.base_text import BaseTextMode
 from clive.tools.shell import DEFAULT_MAX_SHELL_OUTPUT_BYTES
-from clive.tools.shell import DEFAULT_SHELL_TIMEOUT_SECONDS
 from clive.tools.shell import ShellExecutor
 
 PROTOCOL_VERSION = "2025-06-18"
@@ -81,7 +80,7 @@ class BuiltinToolServer:
         root,
         undo_manager: UndoManager,
         *,
-        shell_timeout_seconds=DEFAULT_SHELL_TIMEOUT_SECONDS,
+        shell_timeout_seconds,
         max_shell_output_bytes=DEFAULT_MAX_SHELL_OUTPUT_BYTES,
     ):
         root = Path(root)

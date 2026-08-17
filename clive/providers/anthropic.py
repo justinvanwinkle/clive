@@ -7,6 +7,10 @@ from clive.auth import NotAuthenticated
 from clive.providers.http import iter_server_sent_events
 from clive.providers.http import open_json_stream
 
+# Bounds a whole streamed answer, including a long reasoning pause
+# before the first token.
+STREAM_TIMEOUT_SECONDS = 300
+
 
 class AnthropicAuth:
     def __init__(self, api_key):
@@ -140,6 +144,7 @@ class MessagesClient:
             payload=payload,
             headers=self._headers,
             request_encoding="identity",
+            timeout=STREAM_TIMEOUT_SECONDS,
             cancel=cancel,
         ) as response:
             message_id = None

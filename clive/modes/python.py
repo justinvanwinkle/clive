@@ -21,13 +21,7 @@ class LspError(ModeError):
 
 
 class TyLanguageServer:
-    def __init__(
-        self,
-        root,
-        command,
-        *,
-        request_timeout_seconds=DEFAULT_REQUEST_TIMEOUT_SECONDS,
-    ):
+    def __init__(self, root, command, *, request_timeout_seconds):
         self._root = Path(root).resolve()
         self._command = command
         self._request_timeout_seconds = request_timeout_seconds
@@ -266,13 +260,7 @@ class TyLanguageServer:
 
 
 class PythonMode:
-    def __init__(
-        self,
-        root,
-        command,
-        *,
-        request_timeout_seconds=DEFAULT_REQUEST_TIMEOUT_SECONDS,
-    ):
+    def __init__(self, root, command, *, request_timeout_seconds):
         self._server = TyLanguageServer(
             root, command, request_timeout_seconds=request_timeout_seconds
         )
