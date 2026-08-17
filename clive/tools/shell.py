@@ -2,9 +2,11 @@ import secrets
 import subprocess
 from pathlib import Path
 
+from clive.constants import ID_ALPHABET
+from clive.constants import ID_LENGTH
+
 DEFAULT_SHELL_TIMEOUT_SECONDS = 120
 DEFAULT_MAX_SHELL_OUTPUT_BYTES = 200_000
-_ID_ALPHABET = "ABCDEFGHJKMNPRSTUVWXYZ"
 
 
 class ShellExecutor:
@@ -72,7 +74,9 @@ class ShellExecutor:
 
 def run_shell_command(command, shell_log, session_directory):
     while True:
-        output_id = "".join(secrets.choice(_ID_ALPHABET) for _ in range(8))
+        output_id = "".join(
+            secrets.choice(ID_ALPHABET) for _ in range(ID_LENGTH)
+        )
         output_path = session_directory / f"{output_id}_output.log"
         try:
             output_log = output_path.open("x", encoding="utf-8")

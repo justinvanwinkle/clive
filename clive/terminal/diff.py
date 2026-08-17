@@ -2,10 +2,11 @@
 
 import re
 
+from clive.constants import CYAN
+from clive.constants import UNIFIED_DIFF_NULL_PATH
 from clive.terminal.table import wrap_display
 
 ADDED = "38;2;152;195;121;48;2;29;49;35"
-CYAN = "38;2;86;182;194"
 LIGHT_GREY = "38;2;180;180;180"
 MUTED = "38;2;120;120;120"
 REMOVED = "38;2;224;108;117;48;2;55;31;35"
@@ -111,7 +112,7 @@ def _render_file(file, *, max_width, color):
         f"{_style(title[1], CYAN, color)}  "
         f"{_style(counts, MUTED, color)}"
     )
-    if file["new_path"] == "/dev/null":
+    if file["new_path"] == UNIFIED_DIFF_NULL_PATH:
         return header
     numbered = [row for row in file["rows"] if "old_line" in row]
     largest_line = max(
@@ -136,9 +137,9 @@ def _render_file(file, *, max_width, color):
 def _file_title(file):
     old_path = file["old_path"]
     new_path = file["new_path"]
-    if old_path == "/dev/null":
+    if old_path == UNIFIED_DIFF_NULL_PATH:
         return "Created ", new_path
-    if new_path == "/dev/null":
+    if new_path == UNIFIED_DIFF_NULL_PATH:
         return "Deleted ", old_path
     if old_path != new_path:
         return "Moved ", f"{old_path} -> {new_path}"

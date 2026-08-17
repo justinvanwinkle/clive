@@ -9,6 +9,11 @@ from importlib.metadata import version
 from importlib.resources import files
 from pathlib import Path
 
+from clive.constants import ANTHROPIC_PROVIDER
+from clive.constants import CONVERSATION_LOG_FILENAME
+from clive.constants import ID_ALPHABET
+from clive.constants import ID_LENGTH
+from clive.constants import SUPPORTED_PROVIDERS
 from clive.editing.undo import UndoManager
 from clive.modes.python import PythonMode
 from clive.providers.anthropic import Anthropic
@@ -30,7 +35,6 @@ from clive.session.rendering import YELLOW
 from clive.tools.server import BuiltinToolServer
 from clive.tools.server import ToolClient
 
-ID_ALPHABET = "ABCDEFGHJKMNPRSTUVWXYZ"
 _RESTARTED_ENV = "_CLIVE_RESTARTED"
 _RESTART_SESSION_ENV = "_CLIVE_RESTART_SESSION"
 
@@ -131,7 +135,7 @@ def main():
             (session_directory / "meta.jsonl").open(
                 "a", encoding="utf-8"
             ) as meta_log,
-            (session_directory / "conversation.jsonl").open(
+            (session_directory / CONVERSATION_LOG_FILENAME).open(
                 "a", encoding="utf-8"
             ) as conversation_log,
         ):
@@ -164,7 +168,7 @@ def _restore_session(config, restarted_session):
     previous_provider = restore_restart_history(session_directory)
     if previous_provider in (None, config.provider):
         conversation = load_conversation(
-            session_directory / "conversation.jsonl"
+            session_directory / CONVERSATION_LOG_FILENAME
         )
         return session_directory, conversation, None
     retire_conversation(session_directory, previous_provider)
@@ -238,7 +242,7 @@ def load_config(config_path, *, workspace=None):
             "instructions": True,
         })
     provider = document["provider"]
-    if provider not in {"anthropic", "codex"}:
+    if provider not in SUPPORTED_PROVIDERS:
         message = f"unsupported provider {provider!r}"
         raise ValueError(message)
     session_root = _configured_session_root(
@@ -289,7 +293,7 @@ def _add_repository_instructions(system_prompt, workspace):
 
 
 def _create_model_client(config, session_id):
-    if config.provider == "anthropic":
+    if config.provider == ANTHROPIC_PROVIDER:
         authentication = config.anthropic["authentication"]
         if authentication == "api_key":
             auth = AnthropicAuth(os.environ.get("ANTHROPIC_API_KEY"))
@@ -347,7 +351,7 @@ def _restart_process(session_directory=None, provider=None):
 
 
 def _random_id():
-    return "".join(secrets.choice(ID_ALPHABET) for _ in range(8))
+    return "".join(secrets.choice(ID_ALPHABET) for _ in range(ID_LENGTH))
 
 
 def _default_session_root():

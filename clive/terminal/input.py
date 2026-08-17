@@ -16,6 +16,7 @@ from clive.constants import CTRL_C
 from clive.constants import CTRL_D
 from clive.constants import DELETE_BACKWARD
 from clive.constants import EOF_KEY
+from clive.constants import ESCAPE
 from clive.constants import ESCAPE_KEY
 from clive.session.history import history_values
 
@@ -503,8 +504,8 @@ class TerminalEditor:
                     break
         character = os.read(descriptor, 1)
         if not character:
-            return "EOF"
-        if character != b"\x1b":
+            return EOF_KEY
+        if character != ESCAPE.encode():
             return _decode_character(descriptor, character)
         sequence = _read_escape_sequence(descriptor)
         return {
@@ -683,13 +684,13 @@ def _decode_character(descriptor, first_byte):
 
 def _decode_csi_u_key(sequence):
     if not sequence.startswith(b"[") or not sequence.endswith(b"u"):
-        return "ESCAPE"
+        return ESCAPE_KEY
     fields = sequence[1:-1].split(b";")
     try:
         codepoint = int(fields[0].split(b":", maxsplit=1)[0])
         modifiers = int(fields[1].split(b":", maxsplit=1)[0]) - 1
     except IndexError, ValueError:
-        return "ESCAPE"
+        return ESCAPE_KEY
     if codepoint == 13 and modifiers & 1:
         return "SHIFT_RETURN"
     if modifiers & 4 and 64 <= codepoint <= 127:
@@ -697,7 +698,7 @@ def _decode_csi_u_key(sequence):
     try:
         return chr(codepoint)
     except ValueError:
-        return "ESCAPE"
+        return ESCAPE_KEY
 
 
 def _screen_position(text, columns, prompt_columns):

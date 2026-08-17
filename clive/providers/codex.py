@@ -1,5 +1,6 @@
 from importlib.metadata import version
 
+from clive.constants import CODEX_PROVIDER
 from clive.providers.openai import ResponsesClient
 
 
@@ -8,7 +9,7 @@ class Codex:
 
     def __init__(self, auth, config, system_prompt, session_id):
         self.auth = auth
-        self.provider = "codex"
+        self.provider = CODEX_PROVIDER
         self.model = config["model"]
         self._config = config
         self._system_prompt = system_prompt

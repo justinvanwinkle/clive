@@ -4,6 +4,7 @@ from importlib.metadata import version
 
 from clive.auth import AuthenticationUnavailable
 from clive.auth import NotAuthenticated
+from clive.constants import ANTHROPIC_PROVIDER
 from clive.providers.http import iter_server_sent_events
 from clive.providers.http import open_json_stream
 
@@ -78,7 +79,7 @@ class Anthropic:
         self, auth, config, system_prompt, *, session_id=None, gateway=None
     ):
         self.auth = auth
-        self.provider = "anthropic"
+        self.provider = ANTHROPIC_PROVIDER
         self.model = config["model"]
         self._config = config
         self._system_prompt = system_prompt

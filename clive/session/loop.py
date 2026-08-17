@@ -8,6 +8,7 @@ from xml.sax.saxutils import escape
 
 from clive.auth import AuthenticationUnavailable
 from clive.auth import NotAuthenticated
+from clive.constants import CYAN
 from clive.providers.http import Cancellation
 from clive.providers.http import HttpError
 from clive.providers.http import RequestCancelled
@@ -423,7 +424,7 @@ def execute_line(line):
 
 def _login(auth, color):
     def visit(url):
-        print(f"Open {style(url, '38;2;86;182;194', color)}")
+        print(f"Open {style(url, CYAN, color)}")
         webbrowser.open(url)
 
     auth.login(visit)

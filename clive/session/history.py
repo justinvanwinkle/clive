@@ -1,6 +1,8 @@
 import json
 import os
 
+from clive.constants import CONVERSATION_LOG_FILENAME
+
 _INPUT_HISTORY = []
 _RESTART_HISTORY_FILE = ".restart-history.json"
 
@@ -47,7 +49,7 @@ def load_conversation(conversation_path):
 
 
 def retire_conversation(session_directory, previous_provider):
-    conversation_path = session_directory / "conversation.jsonl"
+    conversation_path = session_directory / CONVERSATION_LOG_FILENAME
     if not conversation_path.is_file():
         return
     retired = session_directory / f"conversation.{previous_provider}.jsonl"

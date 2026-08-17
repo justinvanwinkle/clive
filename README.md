@@ -57,3 +57,9 @@ unimplemented, unmarked specifications may be merged.
 - Never load configuration or derive configuration values at module import
   time. `main()` loads configuration once and passes it to the objects that use
   it.
+- Every operation that can wait takes its timeout as a required argument. Do
+  not give a timeout a default: the right limit depends on what the caller is
+  waiting for, and a default silently makes that choice for callers who never
+  stated one. A caller may pass a named constant, but it must pass something.
+  Deferring to a timeout the object was already configured with is not a
+  default and is allowed.

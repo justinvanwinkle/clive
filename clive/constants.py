@@ -1,9 +1,16 @@
-"""Control characters the terminal editor and its tests both name.
+"""Values shared across Clive subsystems."""
 
-Keys reach the editor either as one of these raw characters or as a
-decoded name such as "ESCAPE" for the escape key and "EOF" for a closed
-input, so both spellings are named here.
-"""
+ANTHROPIC_PROVIDER = "anthropic"
+CODEX_PROVIDER = "codex"
+SUPPORTED_PROVIDERS = frozenset((ANTHROPIC_PROVIDER, CODEX_PROVIDER))
+
+CONVERSATION_LOG_FILENAME = "conversation.jsonl"
+ID_ALPHABET = "ABCDEFGHJKMNPRSTUVWXYZ"
+ID_LENGTH = 8
+LOOPBACK_HOSTS = frozenset(("127.0.0.1", "::1", "localhost"))
+UNIFIED_DIFF_NULL_PATH = "/dev/null"
+
+CYAN = "38;2;86;182;194"
 
 CTRL_C = "\x03"
 CTRL_D = "\x04"

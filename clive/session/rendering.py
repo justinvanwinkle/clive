@@ -39,11 +39,11 @@ from pygments.lexers import get_lexer_by_name
 from pygments.token import Error
 from pygments.util import ClassNotFound
 
+from clive.constants import CYAN
 from clive.session.history import append_prefix
 from clive.terminal.diff import render_unified_diff
 from clive.terminal.table import StreamingTable
 
-CYAN = "38;2;86;182;194"
 GREEN = "38;2;120;200;140"
 LIGHT_GREY = "38;2;160;160;160"
 YELLOW = "38;2;220;180;80"

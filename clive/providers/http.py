@@ -14,6 +14,8 @@ from urllib.request import HTTPSHandler
 from urllib.request import Request
 from urllib.request import urlopen
 
+from clive.constants import LOOPBACK_HOSTS
+
 
 class HttpError(RuntimeError):
     def __init__(self, status, body):
@@ -296,11 +298,9 @@ def _parse_event(data_lines):
 
 def _validate_http_url(url):
     parsed = urlsplit(url)
-    is_local_test_url = parsed.scheme == "http" and parsed.hostname in {
-        "127.0.0.1",
-        "::1",
-        "localhost",
-    }
+    is_local_test_url = (
+        parsed.scheme == "http" and parsed.hostname in LOOPBACK_HOSTS
+    )
     if parsed.scheme == "https" or is_local_test_url:
         return
     message = "HTTP URL must use HTTPS or loopback HTTP"

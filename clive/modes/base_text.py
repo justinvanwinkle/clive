@@ -1,6 +1,7 @@
 import difflib
 from pathlib import Path
 
+from clive.constants import UNIFIED_DIFF_NULL_PATH
 from clive.editing.patch import apply_update
 from clive.editing.patch import parse_document
 from clive.editing.patch import PatchError
@@ -132,7 +133,7 @@ class BaseTextMode:
                 kind="created",
             )
             diff = _unified_diff(
-                None, section["content"], "/dev/null", path_value
+                None, section["content"], UNIFIED_DIFF_NULL_PATH, path_value
             )
             return {**result, "status": "applied", "diff": diff}
         before = self._read_text(path)
@@ -147,7 +148,9 @@ class BaseTextMode:
             records.append((path, before, None))
             self._served.pop(str(path), None)
             changes.append({"path": str(path), "kind": "deleted"})
-            diff = _unified_diff(before, None, path_value, "/dev/null")
+            diff = _unified_diff(
+                before, None, path_value, UNIFIED_DIFF_NULL_PATH
+            )
             return {**result, "status": "applied", "diff": diff}
         try:
             after = apply_update(before, section["hunks"])
@@ -209,8 +212,16 @@ class BaseTextMode:
                 self._served[change["path"]] = self._read_text(path)
             changes.append({"path": change["path"], "kind": change["kind"]})
             path_value = self._display_path(path)
-            fromfile = "/dev/null" if change["before"] is None else path_value
-            tofile = "/dev/null" if change["after"] is None else path_value
+            fromfile = (
+                UNIFIED_DIFF_NULL_PATH
+                if change["before"] is None
+                else path_value
+            )
+            tofile = (
+                UNIFIED_DIFF_NULL_PATH
+                if change["after"] is None
+                else path_value
+            )
             diff = _unified_diff(
                 change["before"], change["after"], fromfile, tofile
             )

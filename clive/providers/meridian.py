@@ -3,6 +3,7 @@ import subprocess
 import time
 from urllib.parse import urlsplit
 
+from clive.constants import LOOPBACK_HOSTS
 from clive.providers.http import get_json
 from clive.providers.http import HttpError
 
@@ -47,7 +48,7 @@ class MeridianEndpoint:
 
     def _start(self):
         parsed = urlsplit(self._endpoint)
-        if parsed.hostname not in {"127.0.0.1", "::1", "localhost"}:
+        if parsed.hostname not in LOOPBACK_HOSTS:
             message = "Clive starts Meridian only on a loopback endpoint"
             raise ValueError(message)
         if parsed.port is None:
