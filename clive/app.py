@@ -75,6 +75,46 @@ class Config:
         self.anthropic = anthropic
         self.startup_files = tuple(startup_files)
 
+    def __enter__(self):
+        return ConfigView({
+            "session_root": self.session_root,
+            "system_prompt": self.system_prompt,
+            "display": self.display,
+            "tools": self.tools,
+            "undo": self.undo,
+            "python": self.python,
+            "typescript": self.typescript,
+            "rust": self.rust,
+            "go": self.go,
+            "provider": self.provider,
+            "codex": self.codex,
+            "anthropic": self.anthropic,
+            "startup_files": self.startup_files,
+        })
+
+    def __exit__(self, error_type, error, traceback):
+        return False
+
+
+class ConfigView:
+    """A non-updating view of one complete configuration dictionary."""
+
+    __slots__ = ("_settings",)
+
+    def __init__(self, settings):
+        self._settings = settings
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        try:
+            value = self._settings[name]
+        except KeyError as error:
+            raise AttributeError(name) from error
+        if isinstance(value, dict):
+            return ConfigView(value)
+        return value
+
 
 def require_free_threading():
     """Refuse a build with the GIL, which Clive's concurrency assumes off."""
@@ -371,15 +411,44 @@ def _create_model_client(config, session_id):
     return Codex(auth, config.codex, config.system_prompt, session_id)
 
 
-def _merge_config(defaults, overrides):
+def _merge_config(defaults, overrides, path=()):
     merged = dict(defaults)
     for key, value in overrides.items():
-        default = merged.get(key)
+        if key not in defaults:
+            location = ".".join((*path, key))
+            message = f"unknown configuration key: {location}"
+            raise ValueError(message)
+        default = defaults[key]
         if isinstance(default, dict) and isinstance(value, dict):
-            merged[key] = _merge_config(default, value)
+            merged[key] = _merge_config(default, value, (*path, key))
         else:
+            _require_config_type(default, value, (*path, key))
             merged[key] = value
     return merged
+
+
+def _require_config_type(default, value, path):
+    location = ".".join(path)
+    if type(value) is not type(default):
+        message = (
+            f"{location} must be {type(default).__name__}, "
+            f"got {type(value).__name__}"
+        )
+        raise TypeError(message)
+    if not isinstance(default, list) or not default:
+        return
+    expected_types = {type(item) for item in default}
+    for item in value:
+        if type(item) in expected_types:
+            continue
+        expected = ", ".join(
+            sorted(item_type.__name__ for item_type in expected_types)
+        )
+        message = (
+            f"{location} elements must be {expected}, "
+            f"got {type(item).__name__}"
+        )
+        raise TypeError(message)
 
 
 def create_session_directory(session_root):
@@ -420,4 +489,10 @@ def _default_config_path():
     return Path.home() / ".config" / "clive" / "clive.toml"
 
 
-__all__ = ["Config", "create_session_directory", "load_config", "main"]
+__all__ = [
+    "Config",
+    "ConfigView",
+    "create_session_directory",
+    "load_config",
+    "main",
+]

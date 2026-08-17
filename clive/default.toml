@@ -6,6 +6,21 @@ provider = "codex"
 color = true
 waiting_indicator = true
 
+[display.colors]
+cyan = "#56B6C2"
+
+[display.waiting]
+baseline_rgb = [0, 0, 0]
+revival_seconds = 90
+quiet_seconds = 0.5
+frame_seconds = 0.016666666666666666
+packet_width = 0.055555555555555556
+crossings_per_column = 0.1
+negligible_mode = 0.0001
+contrast = 1.4
+channel_exponents = [2.3, 0.95, 0.45]
+visible_channel = 8
+
 [tools]
 enabled = true
 max_rounds = 20
@@ -33,6 +48,8 @@ request_timeout_seconds = 60
 gopls_version = "0.23.0"
 install_timeout_seconds = 300
 request_timeout_seconds = 60
+build_progress_seconds = 5
+termination_timeout_seconds = 5
 
 [codex]
 endpoint = "https://chatgpt.com/backend-api/codex/responses"

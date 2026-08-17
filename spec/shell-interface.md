@@ -130,6 +130,9 @@ panels.
   uses `~/.config/clive/clive.toml`. A missing user file is allowed.
 - `--config PATH` loads `PATH` instead of the default user configuration. A user
   file can override any default key without repeating sibling keys.
+- The packaged defaults define the complete configuration schema. A user file
+  containing an unknown key or changing a value's TOML type is rejected. Array
+  element types must also match the packaged default.
 - The configuration key `session_root` sets the directory under which Clive
   stores session output. A relative path is relative to the configuration file,
   a path beginning with `~/` is relative to the user's home directory, and an

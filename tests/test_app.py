@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from clive.app import Config
+from clive.app import ConfigView
 from clive.app import create_session_directory
 from clive.app import load_config
 from clive.app import main
@@ -36,6 +37,47 @@ def test_config_is_composed_from_explicit_sections(tmp_path):
     assert config.rust["install_timeout_seconds"] == 120
     assert config.go["gopls_version"] == "0.23.0"
     assert config.go["install_timeout_seconds"] == 300
+
+
+def test_config_context_pins_a_dot_notation_view(tmp_path):
+    config = load_config(None, workspace=tmp_path)
+
+    with config as conf:
+        assert isinstance(conf, ConfigView)
+        assert conf.tools.enabled
+        assert conf.display.waiting.revival_seconds == 90
+        with pytest.raises(AttributeError):
+            _ = conf.tools.unknown
+
+
+def test_child_config_rejects_unknown_keys(tmp_path):
+    path = tmp_path / "clive.toml"
+    path.write_text("[tools]\nshell_timout_seconds = 10\n")
+
+    with pytest.raises(ValueError, match=r"tools\.shell_timout_seconds"):
+        load_config(path, workspace=tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ('[tools]\nenabled = "yes"\n', "tools.enabled must be bool"),
+        (
+            "[display.waiting]\nquiet_seconds = 1\n",
+            "display.waiting.quiet_seconds must be float, got int",
+        ),
+        (
+            '[display.waiting]\nbaseline_rgb = ["0"]\n',
+            "display.waiting.baseline_rgb elements must be int",
+        ),
+    ],
+)
+def test_child_config_rejects_type_changes(tmp_path, text, message):
+    path = tmp_path / "clive.toml"
+    path.write_text(text)
+
+    with pytest.raises(TypeError, match=message):
+        load_config(path, workspace=tmp_path)
 
 
 def test_missing_config_uses_runtime_or_temporary_directory(
