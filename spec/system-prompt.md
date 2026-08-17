@@ -56,4 +56,6 @@ Status: IMPLEMENTED
   text (headings, bullet, ordered and task lists, blockquotes, horizontal
   rules, bold, italic, strikethrough, links, inline code, and fenced code
   blocks), states that other Markdown syntax renders literally, directs the
-  model to `<table>` for tables, and notes that a link shows only its label.
+  model to `<table>` for tables, notes that a link shows only its label, and
+  requires every opening fence to name its language so the block is syntax
+  highlighted.

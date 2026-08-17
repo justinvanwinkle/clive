@@ -61,9 +61,21 @@ class Config:
         self.startup_files = tuple(startup_files)
 
 
+def require_free_threading():
+    """Refuse a build with the GIL, which Clive's concurrency assumes off."""
+    if sys._is_gil_enabled():
+        message = (
+            "Clive requires a free-threaded Python 3.14 build; this "
+            "interpreter has the GIL enabled. Install one with "
+            "'uv python install 3.14t'."
+        )
+        raise SystemExit(message)
+
+
 def main():
     import argparse
 
+    require_free_threading()
     restarted = os.environ.pop(_RESTARTED_ENV, None) == "1"
     restarted_session = os.environ.pop(_RESTART_SESSION_ENV, None)
     parser = argparse.ArgumentParser()

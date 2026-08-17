@@ -4,6 +4,14 @@ Clive is a shell-like terminal interface for interacting with large language
 models. It targets Linux, macOS, and Windows Subsystem for Linux. Native Windows
 is not supported.
 
+## Interpreter
+
+Clive requires a free-threaded CPython 3.14 build and refuses to start on a
+build with the GIL enabled. `.python-version` pins the interpreter, so `uv sync`
+and `uv run` select it automatically. Because there is no GIL, treat shared
+mutable state as genuinely concurrent: guard it with a lock or confine it to one
+thread behind a queue, and never rely on an operation being atomic.
+
 ## Configuration
 
 Clive loads user configuration from
@@ -38,7 +46,10 @@ unimplemented, unmarked specifications may be merged.
 - Do not use Python async functionality. Use threads and thread-safe queues when
   concurrency is required.
 - Core functionality uses the Python standard library. In particular, HTTP uses
-  `urllib`; do not add `requests` or another HTTP dependency.
+  `urllib`; do not add `requests` or another HTTP dependency. The sole runtime
+  dependency is `pygments`, for code syntax highlighting. Adding another needs
+  an explicit decision; prefer pure-Python packages with no dependencies of
+  their own.
 - When implementing behavior already supported by a third-party terminal LLM
   client, inspect the OpenCode source at `~/checkout/opencode` before designing
   it independently. Its working provider integrations are the reference for

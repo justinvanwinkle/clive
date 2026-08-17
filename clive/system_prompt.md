@@ -41,7 +41,9 @@ Clive renders this Markdown in response text: `#` headings, `-` bullet lists,
 rules, `**bold**`, `*italic*`, `~~strikethrough~~`, `[label](url)` links,
 backtick inline code, and triple-backtick fenced code blocks. Other Markdown
 syntax renders literally, so use `<table>` for tables. A link shows only its
-label, so write the label to stand alone.
+label, so write the label to stand alone. Name the language on every opening
+fence, as in ```python, because Clive syntax highlights a fenced block only
+when its fence names a language.
 
 Use only these presentation elements:
 

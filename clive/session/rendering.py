@@ -18,6 +18,11 @@ from xml.parsers import expat
 from xml.sax.saxutils import escape
 from xml.sax.saxutils import quoteattr
 
+from pygments import highlight
+from pygments.formatters.terminal256 import TerminalTrueColorFormatter
+from pygments.lexers import get_lexer_by_name
+from pygments.util import ClassNotFound
+
 from clive.session.history import append_prefix
 from clive.terminal.diff import render_unified_diff
 from clive.terminal.table import StreamingTable
@@ -40,6 +45,11 @@ BULLET = "-"
 CHECKED_BOX = "[x]"
 UNCHECKED_BOX = "[ ]"
 QUOTE_BAR = "| "
+
+# Chosen to match the palette above: its literal color is CODE_STYLE and
+# its operator color is CYAN, so highlighted code sits in the same family
+# as the rest of the terminal output.
+CODE_THEME = "one-dark"
 
 # Give up waiting for a closing marker past this many characters and
 # emit the text literally, so a stray marker cannot stall streaming.
@@ -179,8 +189,25 @@ class _XmlTerminalFilter:
             if styled:
                 self._write_raw(styled)
                 self._wrote_colored_text = True
+            self._apply_highlight()
             return
         self._write_styled(text)
+
+    def _apply_highlight(self):
+        """Repaint a finished code block over the flat text just streamed."""
+        highlighted = self._markdown.take_highlight()
+        if highlighted is None:
+            return
+        source, rendered, _ = highlighted
+        replacement = getattr(sys.stdout, "replace_output", None)
+        if not callable(replacement):
+            return
+        # Repainting rewrites in place from the cursor, so a block that
+        # has already scrolled off the top cannot be reached.
+        if not _fits_on_screen(source):
+            return
+        replacement(source, rendered)
+        self._last_character = source[-1]
 
     def _markdown_active(self):
         return "response" in self._elements and self._elements[-1] in (
@@ -193,6 +220,7 @@ class _XmlTerminalFilter:
         if styled:
             self._write_raw(styled)
             self._wrote_colored_text = True
+        self._apply_highlight()
 
     def _write_styled(self, text):
         style_code = self._styles[-1]
@@ -245,6 +273,11 @@ class MarkdownStyler:
         self._pending = ""
         self._at_line_start = True
         self._in_fence = False
+        self._fence_language = ""
+        self._fence_lines = []
+        # A closed fenced block whose highlighted form is ready to repaint
+        # over the flat text already streamed, as (plain, highlighted).
+        self._highlight = None
         # A blockquote colors the rest of its line, overriding the style
         # the surrounding element asked for.
         self._line_style = None
@@ -258,6 +291,12 @@ class MarkdownStyler:
         """Resolve pending text as if the input ended here."""
         return self._drain(base_style, final=True)
 
+    def take_highlight(self):
+        """Claim the repaint a just-closed fenced block earned, if any."""
+        highlight_pair = self._highlight
+        self._highlight = None
+        return highlight_pair
+
     def _drain(self, base_style, final):
         output = []
         progressing = True
@@ -269,6 +308,10 @@ class MarkdownStyler:
             else:
                 style_code = self._line_style or base_style
                 progressing = self._inline(output, style_code, final)
+        if self._highlight is not None and self._highlight[2] != len(output):
+            # Text followed the block, so it is no longer the trailing
+            # output and repainting it would overwrite that text.
+            self._highlight = None
         return "".join(output)
 
     def _fence_line(self, output, final):
@@ -277,12 +320,25 @@ class MarkdownStyler:
             return False
         self._pending = rest
         if line.rstrip() == "```":
-            self._in_fence = False
+            self._close_fence(output)
             return True
         text = f"{line}{newline}"
         if text:
+            self._fence_lines.append(text)
             output.append(_styled(text, CODE_STYLE))
         return True
+
+    def _close_fence(self, output):
+        self._in_fence = False
+        source = "".join(self._fence_lines)
+        language = self._fence_language
+        self._fence_lines = []
+        self._fence_language = ""
+        if not source or not language:
+            return
+        highlighted = highlight_code(source, language)
+        if highlighted is not None:
+            self._highlight = (source, highlighted, len(output))
 
     def _line_start(self, output, base_style, final):
         indent = _leading_blanks(self._pending)
@@ -315,11 +371,13 @@ class MarkdownStyler:
         if not rest.startswith("`"):
             return None
         if rest.startswith("```"):
-            _, newline, tail = rest.partition("\n")
+            info, newline, tail = rest.partition("\n")
             if not newline and not final:
                 return False
             self._pending = tail
             self._in_fence = True
+            self._fence_language = _fence_language(info)
+            self._fence_lines = []
             return True
         # One or two backticks at a line start may still grow into a
         # fence marker with more input.
@@ -558,6 +616,22 @@ class MarkdownStyler:
             output.append(_styled(text, base_style))
 
 
+def _fence_language(info):
+    """The language named by a fence line, or empty when it names none."""
+    words = info.lstrip("`").strip().split()
+    return words[0] if words else ""
+
+
+def highlight_code(source, language):
+    """ANSI-highlight source, or None when the language is unknown."""
+    try:
+        lexer = get_lexer_by_name(language)
+    except ClassNotFound:
+        return None
+    formatter = TerminalTrueColorFormatter(style=CODE_THEME)
+    return highlight(source, lexer, formatter)
+
+
 def _leading_blanks(text):
     """The spaces and tabs opening a line, never crossing a newline."""
     return text[: len(text) - len(text.lstrip(" \t"))]
@@ -592,6 +666,17 @@ def _terminal_width():
         return os.get_terminal_size().columns
     except OSError:
         return 80
+
+
+def _fits_on_screen(text):
+    try:
+        size = os.get_terminal_size()
+    except OSError:
+        return False
+    rows = sum(
+        max(1, -(-len(line) // size.columns)) for line in text.split("\n")
+    )
+    return rows < size.lines
 
 
 def _can_replace_output():

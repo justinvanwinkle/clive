@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import re
 from contextlib import redirect_stdout
 
@@ -190,6 +191,88 @@ def test_marker_left_open_past_limit_streams_literally():
     styler = MarkdownStyler()
     head = styler.feed("**" + "x" * 300, GREY)
     assert "x" * 300 in strip_ansi(head + styler.flush(GREY))
+
+
+def test_fenced_block_streams_flat_then_offers_a_highlight():
+    styler = MarkdownStyler(80)
+    streamed = styler.feed("```python\ndef f(x):\n", GREY)
+
+    assert styler.take_highlight() is None
+    assert strip_ansi(streamed) == "def f(x):\n"
+
+    streamed += styler.feed("    return x * 2\n```\n", GREY)
+    highlighted = styler.take_highlight()
+
+    assert strip_ansi(streamed) == "def f(x):\n    return x * 2\n"
+    assert highlighted is not None
+    source, rendered, _ = highlighted
+    assert source == "def f(x):\n    return x * 2\n"
+    assert strip_ansi(rendered) == source
+    assert "\x1b[38;2;198;120;221mdef" in rendered
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        "```\nplain text\n```\n",
+        "```notalanguage\nx = 1\n```\n",
+        "```python\nx = 1\n",
+    ],
+)
+def test_no_highlight_without_a_closed_block_in_a_known_language(document):
+    styler = MarkdownStyler(80)
+    styler.feed(document, GREY)
+    styler.flush(GREY)
+
+    assert styler.take_highlight() is None
+
+
+def test_highlight_is_dropped_when_text_follows_the_block():
+    styler = MarkdownStyler(80)
+    styler.feed("```python\nx = 1\n```\nafter\n", GREY)
+
+    assert styler.take_highlight() is None
+
+
+def test_finished_code_block_repaints_over_the_streamed_text(monkeypatch):
+    monkeypatch.setattr(
+        os, "get_terminal_size", lambda *_: os.terminal_size((80, 24))
+    )
+    replacements = []
+
+    class Replaceable(io.StringIO):
+        def replace_output(self, previous, current):
+            replacements.append((previous, current))
+
+    output = Replaceable()
+    with redirect_stdout(output), _XmlTerminalFilter(color=True) as rendering:
+        rendering.feed("<response>```python\nx = 1\n")
+        rendering.feed("```\n</response>")
+
+    assert len(replacements) == 1
+    previous, current = replacements[0]
+    assert previous == "x = 1\n"
+    assert strip_ansi(current) == "x = 1\n"
+    assert current != previous
+
+
+def test_code_block_taller_than_the_screen_is_not_repainted(monkeypatch):
+    monkeypatch.setattr(
+        os, "get_terminal_size", lambda *_: os.terminal_size((80, 4))
+    )
+    replacements = []
+
+    class Replaceable(io.StringIO):
+        def replace_output(self, previous, current):
+            replacements.append((previous, current))
+
+    body = "".join(f"x = {n}\n" for n in range(10))
+    output = Replaceable()
+    with redirect_stdout(output), _XmlTerminalFilter(color=True) as rendering:
+        rendering.feed(f"<response>```python\n{body}```\n</response>")
+
+    assert replacements == []
+    assert strip_ansi(output.getvalue()).count("x = ") == 10
 
 
 def test_unclosed_fence_styles_rest_as_code():

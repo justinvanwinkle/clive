@@ -13,6 +13,7 @@ from clive.app import Config
 from clive.app import create_session_directory
 from clive.app import load_config
 from clive.app import main
+from clive.app import require_free_threading
 
 
 class TerminalOutput(io.StringIO):
@@ -213,3 +214,17 @@ def test_absolute_session_root_remains_absolute(tmp_path):
     path = tmp_path / "clive.toml"
     path.write_text(f'session_root = "{session_root}"\n')
     assert load_config(path).session_root == session_root
+
+
+def test_a_build_with_the_gil_enabled_is_refused(monkeypatch):
+    monkeypatch.setattr(sys, "_is_gil_enabled", lambda: True)
+
+    with pytest.raises(SystemExit) as refusal:
+        require_free_threading()
+
+    assert "free-threaded" in str(refusal.value)
+
+
+def test_a_free_threaded_build_starts():
+    assert sys._is_gil_enabled() is False
+    assert require_free_threading() is None
