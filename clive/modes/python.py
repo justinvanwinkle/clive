@@ -192,11 +192,10 @@ class TyLanguageServer:
                 for item in params.get("diagnostics", [])
             ]
         if "id" in message:
-            result = [] if method == "workspace/configuration" else None
             self._send({
                 "jsonrpc": "2.0",
                 "id": message["id"],
-                "result": result,
+                "result": _server_request_result(message),
             })
 
     def _send(self, payload):
@@ -329,6 +328,20 @@ def _read_framed_message(stdout):
         return json.loads(body)
     except OSError, ValueError, UnicodeDecodeError:
         return None
+
+
+def _server_request_result(message):
+    """Answer a server-to-client request with the shape it requires.
+
+    A `workspace/configuration` result must hold one entry per requested
+    item. ty panics and exits on a shorter array, which costs the whole
+    server rather than one setting. Clive keeps no language-server
+    settings, so every entry is null and ty applies its own defaults.
+    """
+    if message.get("method") != "workspace/configuration":
+        return None
+    items = message.get("params", {}).get("items", [])
+    return [None] * len(items)
 
 
 def _is_python(path):

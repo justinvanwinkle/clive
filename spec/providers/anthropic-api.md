@@ -46,6 +46,10 @@ Status: IMPLEMENTED
   streams fail visibly.
 - The completed Anthropic message is normalized to Clive's provider-independent
   assistant conversation-item shape before it is logged or replayed.
+- Every normalized item written to `conversation.jsonl` produces a `prefix.log`
+  fragment, as the Session Records section of the shell interface specification
+  requires. Anthropic extended thinking is not enabled, so no reasoning item
+  arises here today; enabling it would record `<reasoning>` the same way.
 - Usage includes non-cached, cache-read, and cache-creation input tokens.
   Clive reports their sum as total input tokens, cache reads as cached tokens,
   and cache creation as cache-write tokens.

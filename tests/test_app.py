@@ -157,6 +157,15 @@ def test_main_quiet_suppresses_startup_output(tmp_path, monkeypatch, capsys):
     assert capsys.readouterr().out == ""
 
 
+def test_main_rejects_removed_verbose_flag(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["clive", "-v"])
+
+    with pytest.raises(SystemExit) as raised:
+        main()
+
+    assert raised.value.code == 2
+
+
 def test_main_reports_unsupported_provider_tools(tmp_path, monkeypatch, capsys):
     claude = tmp_path / "claude"
     claude.write_text("#!/bin/sh\nprintf '{\"loggedIn\":true}\n'\n")

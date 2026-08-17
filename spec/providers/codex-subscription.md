@@ -46,11 +46,13 @@ Status: IMPLEMENTED
   improve routing to matching GPT-5.6 prompt-cache entries.
 - Requests do not ask the server to store responses.
 - Requests send the system prompt in the top-level `instructions` field.
-- Requests ask the model to produce automatic reasoning summaries.
+- Requests ask the model to produce automatic reasoning summaries. Clive
+  displays and records summary deltas as they arrive, so the wait before the
+  first response token is visible rather than silent.
 - Clive prints response text deltas as they arrive and prints a newline when
   the response completes.
 - Clive reads token and prompt-cache usage from the final `response.completed`
-  event so verbose sessions can record it separately from conversation history.
+  event and records it separately from conversation history.
 - `conversation.jsonl` stores one complete Responses API item per line. Clive
   appends each user and Clive message, then every item from `response.output`.
   Clive omits each output item's top-level `id`, as required for stateless Codex
@@ -63,8 +65,10 @@ Status: IMPLEMENTED
   merged, split, normalized, or reordered, so prior user-message cache
   breakpoints remain structurally identical.
 - `prefix.log` separately records the human-readable XML stream without terminal
-  color escapes and places a newline after every complete user, response, or
-  Clive fragment.
+  color escapes and places a newline after every complete fragment. Every item
+  written to `conversation.jsonl` produces one, including the reasoning and
+  function-call items that carry no displayable response text. The Session
+  Records section of the shell interface specification states that contract.
 - If no credentials exist, ordinary input tells the user to run `login` and
   makes no API request.
 - HTTP failures and malformed event streams fail visibly; Clive does not

@@ -1378,7 +1378,14 @@ class Model:
                     "phase": "final",
                     "content": [{{"type": "output_text", "text": text}}],
                 }}],
-                "usage": None,
+                "usage": {{
+                    "input_tokens": 1,
+                    "output_tokens": 1,
+                    "input_tokens_details": {{
+                        "cached_tokens": 0,
+                        "cache_write_tokens": 0,
+                    }},
+                }},
             }}
 
         return stream()
@@ -1399,7 +1406,6 @@ with tempfile.TemporaryDirectory() as directory:
             "test",
             quiet=True,
             color=True,
-            verbosity=0,
         )
     print(f"REQUESTS={{len(model.inputs)}}")
 """
@@ -1439,7 +1445,6 @@ with tempfile.TemporaryDirectory() as directory:
             "test",
             quiet={quiet!r},
             color=True,
-            verbosity=0,
     )
 """
 
@@ -1472,7 +1477,14 @@ class Model:
                     "phase": "final",
                     "content": [{"type": "output_text", "text": text}],
                 }],
-                "usage": None,
+                "usage": {
+                    "input_tokens": 1,
+                    "output_tokens": 1,
+                    "input_tokens_details": {
+                        "cached_tokens": 0,
+                        "cache_write_tokens": 0,
+                    },
+                },
             }
 
         return stream()
@@ -1492,7 +1504,6 @@ with tempfile.TemporaryDirectory() as directory:
             "test",
             quiet=True,
             color=True,
-            verbosity=0,
         )
 """
 
@@ -1534,7 +1545,6 @@ with tempfile.TemporaryDirectory() as directory:
                     "test",
                     quiet=True,
                     color=True,
-                    verbosity=0,
                 )
             except RestartRequested:
                 continue
@@ -1579,7 +1589,14 @@ class Model:
                     "phase": "final",
                     "content": [{{"type": "output_text", "text": text}}],
                 }}],
-                "usage": None,
+                "usage": {{
+                    "input_tokens": 1,
+                    "output_tokens": 1,
+                    "input_tokens_details": {{
+                        "cached_tokens": 0,
+                        "cache_write_tokens": 0,
+                    }},
+                }},
             }}
         return stream()
 
@@ -1598,7 +1615,6 @@ with tempfile.TemporaryDirectory() as directory:
             "test",
             quiet=True,
             color=True,
-            verbosity=0,
         )
 """
 
@@ -1635,7 +1651,14 @@ class Model:
                     "phase": "final",
                     "content": [{{"type": "output_text", "text": text}}],
                 }}],
-                "usage": None,
+                "usage": {{
+                    "input_tokens": 1,
+                    "output_tokens": 1,
+                    "input_tokens_details": {{
+                        "cached_tokens": 0,
+                        "cache_write_tokens": 0,
+                    }},
+                }},
             }}
 
         return stream()
@@ -1655,7 +1678,6 @@ with tempfile.TemporaryDirectory() as directory:
             "test",
             quiet=True,
             color=True,
-            verbosity=0,
         )
 """
 
@@ -1700,7 +1722,14 @@ class Model:
                     "phase": "final",
                     "content": [{{"type": "output_text", "text": text}}],
                 }}],
-                "usage": None,
+                "usage": {{
+                    "input_tokens": 1,
+                    "output_tokens": 1,
+                    "input_tokens_details": {{
+                        "cached_tokens": 0,
+                        "cache_write_tokens": 0,
+                    }},
+                }},
             }}
 
         return stream()
@@ -1720,7 +1749,6 @@ with tempfile.TemporaryDirectory() as directory:
             "test",
             quiet=True,
             color=True,
-            verbosity=0,
         )
 """
 
@@ -1783,7 +1811,14 @@ class Model:
                     "phase": "final",
                     "content": [{{"type": "output_text", "text": text}}],
                 }}],
-                "usage": None,
+                "usage": {{
+                    "input_tokens": 1,
+                    "output_tokens": 1,
+                    "input_tokens_details": {{
+                        "cached_tokens": 0,
+                        "cache_write_tokens": 0,
+                    }},
+                }},
             }}
 
         return stream()
@@ -1803,7 +1838,6 @@ with tempfile.TemporaryDirectory() as directory:
             "test",
             quiet=True,
             color=True,
-            verbosity=0,
         )
 """
 

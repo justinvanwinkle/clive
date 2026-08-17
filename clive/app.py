@@ -89,9 +89,6 @@ def main():
     parser.add_argument(
         "-q", "--quiet", action="store_true", help="suppress startup state"
     )
-    parser.add_argument(
-        "-v", "--verbose", action="count", default=0, help="record metadata"
-    )
     parser.add_argument("command", nargs="?", choices=("tail",))
     parser.add_argument("file", nargs="?", type=Path)
     arguments = parser.parse_args()
@@ -150,7 +147,6 @@ def main():
                 model_client.model,
                 quiet=arguments.quiet or restarted,
                 color=color,
-                verbosity=arguments.verbose,
                 release=version("clive"),
                 tool_client=tool_client,
                 max_tool_rounds=config.tools["max_rounds"],

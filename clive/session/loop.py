@@ -64,7 +64,6 @@ def run_session(
     *,
     quiet,
     color,
-    verbosity,
     release="0.1.0",
     tool_client=None,
     max_tool_rounds=20,
@@ -85,7 +84,6 @@ def run_session(
         model,
         quiet=quiet,
         color=color,
-        verbosity=verbosity,
         release=release,
         tool_client=tool_client,
         max_tool_rounds=max_tool_rounds,
@@ -221,7 +219,6 @@ def _run_session_loop(
     *,
     quiet,
     color,
-    verbosity,
     release="0.1.0",
     tool_client=None,
     max_tool_rounds=20,
@@ -293,7 +290,6 @@ def _run_session_loop(
                 prefix_log,
                 meta_log,
                 color=color,
-                verbosity=verbosity,
                 max_tool_rounds=max_tool_rounds,
                 cancel=cancel,
             )
@@ -338,7 +334,6 @@ def _run_turn(
     meta_log,
     *,
     color,
-    verbosity,
     max_tool_rounds,
     cancel=None,
 ):
@@ -360,9 +355,8 @@ def _run_turn(
             append_conversation_item(
                 conversation_log, conversation, replay_item
             )
-        if verbosity >= 2:
-            meta_message = usage_meta_message(completed_response["usage"])
-            write_jsonl(meta_log, message_item("developer", meta_message))
+        meta_message = usage_meta_message(completed_response["usage"])
+        write_jsonl(meta_log, message_item("developer", meta_message))
         calls = [
             item
             for item in completed_response["output"]

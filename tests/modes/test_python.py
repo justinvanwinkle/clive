@@ -19,9 +19,15 @@ EXPECTED_RANGE = {
 
 @pytest.fixture
 def make_mode(tmp_path):
-    def make(mode, **kwargs):
+    def make(mode, configuration_items=1, **kwargs):
         journal_path = tmp_path / "journal.jsonl"
-        command = [sys.executable, str(FAKE_SERVER), str(journal_path), mode]
+        command = [
+            sys.executable,
+            str(FAKE_SERVER),
+            str(journal_path),
+            mode,
+            str(configuration_items),
+        ]
         kwargs.setdefault(
             "request_timeout_seconds", DEFAULT_REQUEST_TIMEOUT_SECONDS
         )
@@ -160,20 +166,27 @@ def test_move_closes_the_source_and_opens_the_destination(make_mode, tmp_path):
     assert new_path.resolve().as_uri() in opened_uris
 
 
-def test_client_answers_workspace_configuration_requests(make_mode, tmp_path):
+@pytest.mark.parametrize("requested", [1, 2, 3])
+def test_configuration_reply_carries_one_entry_per_requested_item(
+    make_mode, tmp_path, requested
+):
+    """A short reply makes ty panic and exit, losing all diagnostics."""
     file_path = tmp_path / "file.py"
     file_path.write_text("x = 1\n")
-    mode, journal_path = make_mode("pull")
+    mode, journal_path = make_mode("pull", configuration_items=requested)
 
     with mode:
-        mode.diagnostics(file_path)
+        diagnostics = mode.diagnostics(file_path)
 
+    assert diagnostics == [expected_diagnostic(file_path.resolve())]
     replies = [
         entry
         for entry in read_journal(journal_path)
         if entry.get("id") == 1000 and "method" not in entry
     ]
-    assert replies == [{"jsonrpc": "2.0", "id": 1000, "result": []}]
+    assert replies == [
+        {"jsonrpc": "2.0", "id": 1000, "result": [None] * requested}
+    ]
 
 
 def test_non_python_changes_never_start_the_server(make_mode, tmp_path):

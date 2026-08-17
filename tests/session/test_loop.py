@@ -17,6 +17,12 @@ from clive.tools.server import BuiltinToolServer
 from clive.tools.server import ToolClient
 from clive.tools.shell import DEFAULT_SHELL_TIMEOUT_SECONDS
 
+TEST_USAGE = {
+    "input_tokens": 1,
+    "output_tokens": 1,
+    "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+}
+
 
 class FakeAuth:
     is_authenticated = True
@@ -25,7 +31,7 @@ class FakeAuth:
 class FakeModel:
     auth = FakeAuth()
 
-    def __init__(self, *responses, usage=None):
+    def __init__(self, *responses, usage=TEST_USAGE):
         self._responses = iter(responses)
         self.inputs = []
         self._usage = usage
@@ -78,7 +84,7 @@ class ToolModel(FakeModel):
                     }),
                 }
             ],
-            "usage": None,
+            "usage": TEST_USAGE,
         }
 
     def _final(self):
@@ -92,7 +98,7 @@ class ToolModel(FakeModel):
                     "content": [{"type": "output_text", "text": text}],
                 }
             ],
-            "usage": None,
+            "usage": TEST_USAGE,
         }
 
 
@@ -115,7 +121,6 @@ def session_runner(monkeypatch, tmp_path):
                     "test-model",
                     quiet=True,
                     color=options.get("color", False),
-                    verbosity=options.get("verbosity", 0),
                     tool_client=options.get("tool_client"),
                 )
         prefix_bytes = (tmp_path / "prefix.log").read_bytes()
@@ -193,7 +198,6 @@ def test_restart_signal_has_no_output(monkeypatch, tmp_path):
             "model",
             quiet=True,
             color=False,
-            verbosity=0,
         )
 
     assert output.getvalue() == ""
@@ -222,7 +226,7 @@ def test_conversation_prefix_is_byte_exact(session_runner):
     assert first_item["content"][0]["text"] == "<user>caf\u00e9</user>"
 
 
-def test_verbose_usage_is_written_only_to_meta(monkeypatch, tmp_path):
+def test_usage_is_written_only_to_meta_by_default(monkeypatch, tmp_path):
     usage = {
         "input_tokens": 10,
         "output_tokens": 2,
@@ -243,7 +247,6 @@ def test_verbose_usage_is_written_only_to_meta(monkeypatch, tmp_path):
             "model",
             quiet=True,
             color=False,
-            verbosity=2,
         )
         assert b'meta="true"' not in prefix.read()
     meta_item = json.loads(meta.getvalue())
@@ -272,7 +275,6 @@ def test_restored_conversation_is_sent_with_next_prompt(monkeypatch, tmp_path):
             "model",
             quiet=True,
             color=False,
-            verbosity=0,
             initial_conversation=[previous],
         )
     assert model.inputs[0][0] == previous

@@ -65,6 +65,11 @@ directly. Configurable mode discovery and external mode servers are `PLANNED`.
 - After a Python patch or undo, Clive requests fresh pull diagnostics and
   includes normalized diagnostics in the structured tool result sent to the
   model. Diagnostics can also be requested explicitly for a Python file.
+- Clive answers requests the language server makes of it. It holds no
+  language-server settings, so a `workspace/configuration` request is answered
+  with one null entry per requested item, leaving the server on its own
+  defaults. The entry count must match the request: ty treats a shorter array
+  as fatal and exits.
 - Language-server requests are bounded by `[python].request_timeout_seconds`
   (default 60). A server that exceeds the bound is killed and the failure is
   reported through the mode-failure degradation above.

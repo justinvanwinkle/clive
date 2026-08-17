@@ -33,10 +33,11 @@ panels.
   source file that was read: packaged defaults, the user configuration when
   present, the selected system prompt, and the selected repository instruction
   file when present. System-prompt and repository-instruction entries are
-  labeled `included in model instructions`. The fragment displays after the
-  identity block unless startup output is quiet and is not added to provider
-  conversation history.
-- `-vv` records response-usage metadata as JSON message items containing XML in
+  labeled `included in model instructions`, and carry a digest of the bytes
+  sent. The fragment also lists the tool names offered to the model with a
+  digest of their schemas. It displays after the identity block unless startup
+  output is quiet and is not added to provider conversation history.
+- Clive records response-usage metadata as JSON message items containing XML in
   `meta.jsonl` inside the session directory. Metadata is never written to
   terminal output, `conversation.jsonl`, or `prefix.log`.
 - `clive tail FILE` translates FILE's existing raw XML fragments or JSONL
@@ -54,6 +55,10 @@ panels.
   columns.
 - Model response text is colored so it remains visually distinct from user
   input and shell output. Clive adds no label or typing animation.
+- Where a provider streams a summary of the model's reasoning, Clive displays
+  it as it arrives, in a secondary color dimmer than response text, so a long
+  pause before the first response token shows progress rather than nothing.
+  Providers that supply no summary display nothing extra.
 - Response text is Markdown. The stream, `conversation.jsonl`, and
   `prefix.log` keep the raw text; only terminal display formats it. In color
   mode Clive styles these constructs as text arrives: ATX headings, bullet
@@ -85,8 +90,9 @@ panels.
   bar and colors the rest of its line, a horizontal rule fills the terminal
   width, and a link shows its label styled like a `<ref>`, discarding the
   target. Leading indentation is preserved so nested lists stay aligned.
-- Markdown styling applies to `<response>` text, including text inside
-  `<span>`, and never to `<table>`, `<diff>`, `<ref>`, or `<clive>` content.
+- Markdown styling applies to `<response>` and `<reasoning>` text, including
+  text inside `<span>`, and never to `<call>`, `<table>`, `<diff>`, `<ref>`, or
+  `<clive>` content.
   Line constructs resolve within one line and a fence within one block; no
   construct spans an element boundary. Chunk boundaries in the stream can
   delay display but never change what is displayed. An unpaired marker, an
@@ -129,6 +135,8 @@ panels.
   with a newline after every complete interaction fragment. Presentation that
   depends on the terminal, including edit line-number gutters and colors, is
   produced when the fragment is displayed and is not stored in the log.
+- The Session Records section below states what each file must contain and how
+  the two relate.
 - Each session directory contains bounded undo data under `undo/`. The global
   byte budget defaults to 10 MiB and is configured by `[undo].max_bytes`.
 - `!COMMAND` runs `COMMAND` through `zsh`. Its standard output and
@@ -190,6 +198,9 @@ panels.
   colored changed rows. Deleted files display a count instead of their full
   contents. `conversation.jsonl` and later model requests retain the exact
   structured tool result.
+- A tool result fragment renders every part of the result the model received.
+  A diff never suppresses diagnostics, statuses, or failure reasons reported
+  beside it in the same result; those follow the diff in the same fragment.
 - Enter submits a non-empty line. Enter on an empty line only advances the
   terminal and does not call the model.
 - `help` displays the available commands.
@@ -236,3 +247,59 @@ panels.
   Abandoning during a tool round ends the turn instead of sending the next
   request.
 - Ctrl-D exits when the terminal reports end-of-file.
+
+## Session Records
+
+Clive keeps three records of a session. They serve different readers and hold
+different content:
+
+- `conversation.jsonl` is the wire history: the exact provider-shaped items
+  resent on every later request.
+- `prefix.log` is the semantic XML transcript of the same session, written for
+  a person to read and for `clive tail` to render.
+- `meta.jsonl` holds response-usage metadata, is written only under `-vv`, and
+  is never sent to a provider.
+
+### Completeness
+
+- Every item appended to `conversation.jsonl` has a corresponding fragment in
+  `prefix.log`, appended in the same order. Nothing reaches a provider without
+  appearing in the transcript.
+- Clive appends both records in one operation, so a conversation item cannot be
+  recorded without its fragment. Adding a new kind of conversation item
+  therefore requires deciding how it displays.
+- Containment runs one way only. `prefix.log` also holds fragments that are
+  never sent, such as the startup block, so a fragment does not imply an item.
+- Retiring a conversation on a provider change restarts `conversation.jsonl`
+  while `prefix.log` continues. Ordering holds over the items appended after
+  the retirement, not across it.
+
+### The fragment for each item
+
+- A user item records `<user>` holding the submitted text.
+- An assistant message item records `<response>` holding the raw streamed
+  text.
+- A reasoning item records `<reasoning>`. It holds the provider's summary text
+  when one is supplied. Opaque or encrypted reasoning payloads are never
+  written to `prefix.log`; the element is empty in that case, recording that an
+  item exists and is resent without reproducing bytes no reader can use.
+- A tool call item records `<call>` with a `name` attribute, holding the exact
+  arguments the model sent. The transcript states what the model asked for,
+  separately from what resulted, so a call that fails or is refused is still
+  visible.
+- A tool result item records the rendered result described above.
+- A developer item, such as the one following `!COMMAND`, records the same
+  `<clive>` fragment that is displayed.
+
+### Content sent that is not a conversation item
+
+- The system prompt, the repository instruction file, and the tool schemas are
+  sent with every request but are not conversation items.
+- The startup `<clive>` block identifies them by content rather than by name
+  alone: each instruction file entry carries a digest of the exact bytes sent,
+  and the block lists the tool names offered along with a digest of their
+  schemas. A digest is the first 12 hexadecimal characters of the SHA-256 of
+  those bytes.
+- This keeps a transcript accurate after an instruction file changes: the
+  digest identifies what was sent, where a path alone would name only where it
+  came from.

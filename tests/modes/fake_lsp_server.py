@@ -16,8 +16,9 @@ selects the diagnostics behavior:
 - "wedge_shutdown": behaves like "pull" but never answers shutdown.
 
 After answering initialize, the server sends a workspace/configuration
-request so tests can verify the client answers server-to-client
-requests.
+request for argv[3] items (default 1) so tests can verify the client
+answers server-to-client requests. Like ty, it treats a reply whose
+result is not one entry per requested item as fatal and exits.
 """
 
 import json
@@ -61,9 +62,13 @@ def reply(stdout, request_id, result):
     send(stdout, {"jsonrpc": "2.0", "id": request_id, "result": result})
 
 
-def handle(stdout, message, mode, sentinel):
+def handle(stdout, message, mode, sentinel, configuration_items):
     method = message.get("method")
-    if method == "initialize":
+    if method is None and message.get("id") == CONFIGURATION_REQUEST_ID:
+        result = message.get("result")
+        if not isinstance(result, list) or len(result) != configuration_items:
+            sys.exit(1)
+    elif method == "initialize":
         reply(stdout, message["id"], {"capabilities": {}})
         send(
             stdout,
@@ -71,7 +76,7 @@ def handle(stdout, message, mode, sentinel):
                 "jsonrpc": "2.0",
                 "id": CONFIGURATION_REQUEST_ID,
                 "method": "workspace/configuration",
-                "params": {"items": [{"section": "ty"}]},
+                "params": {"items": [{"section": "ty"}] * configuration_items},
             },
         )
     elif method == "textDocument/didOpen" and mode == "push":
@@ -105,6 +110,7 @@ def handle(stdout, message, mode, sentinel):
 def main():
     journal_path = sys.argv[1]
     mode = sys.argv[2]
+    configuration_items = int(sys.argv[3]) if len(sys.argv) > 3 else 1
     sentinel = Path(f"{journal_path}.crashed")
     stdin = sys.stdin.buffer
     stdout = sys.stdout.buffer
@@ -117,7 +123,7 @@ def main():
             journal.flush()
             if message.get("method") == "exit":
                 return
-            handle(stdout, message, mode, sentinel)
+            handle(stdout, message, mode, sentinel, configuration_items)
 
 
 if __name__ == "__main__":
