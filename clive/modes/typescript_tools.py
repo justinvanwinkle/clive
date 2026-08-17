@@ -1,7 +1,5 @@
 """Managed Bun and npm packages used by the TypeScript mode."""
 
-import fcntl
-import hashlib
 import json
 import os
 import platform
@@ -11,9 +9,13 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
-from urllib.request import urlopen
 
 from clive.modes.lsp import LspError
+from clive.modes.managed import acquire_lock
+from clive.modes.managed import architecture
+from clive.modes.managed import download_verified
+from clive.modes.managed import managed_cache_root
+from clive.modes.managed import remaining_seconds
 
 TYPESCRIPT_LANGUAGE_SERVER_VERSION = "5.3.0"
 TYPESCRIPT_VERSION = "5.9.3"
@@ -72,12 +74,12 @@ class TypeScriptToolEnvironment:
     def __init__(self, cache_root, bun_version, *, install_timeout_seconds):
         self._bun_version = bun_version
         platform_name = platform.system().lower() or "unknown"
-        architecture = _architecture(platform.machine()) or "unknown"
+        machine_architecture = architecture(platform.machine()) or "unknown"
         environment = (
             Path(cache_root)
             / "clive"
             / "typescript"
-            / f"bun-{bun_version}-{platform_name}-{architecture}"
+            / f"bun-{bun_version}-{platform_name}-{machine_architecture}"
         )
         self._bun_path = environment / "bun"
         self._tools_path = environment / (
@@ -114,7 +116,7 @@ class TypeScriptToolEnvironment:
         self._lock_path.parent.mkdir(parents=True, exist_ok=True)
         deadline = time.monotonic() + self._install_timeout_seconds
         with self._lock_path.open("a+b") as lock:
-            _acquire_lock(lock, deadline)
+            acquire_lock(lock, deadline, "TypeScript tooling")
             if self._is_ready():
                 return
             print("Installing managed TypeScript tooling...", flush=True)
@@ -125,10 +127,15 @@ class TypeScriptToolEnvironment:
                     f"bun-v{self._bun_version}/{asset}"
                 )
                 _install_bun(
-                    url, digest, self._bun_path, _remaining_seconds(deadline)
+                    url,
+                    digest,
+                    self._bun_path,
+                    remaining_seconds(deadline, "TypeScript tooling"),
                 )
             _install_typescript_tools(
-                self._bun_path, self._tools_path, _remaining_seconds(deadline)
+                self._bun_path,
+                self._tools_path,
+                remaining_seconds(deadline, "TypeScript tooling"),
             )
             print("Managed TypeScript tooling installed.", flush=True)
 
@@ -148,17 +155,14 @@ class TypeScriptToolEnvironment:
 
 
 def typescript_cache_root():
-    configured = os.environ.get("XDG_CACHE_HOME")
-    if configured and Path(configured).is_absolute():
-        return Path(configured)
-    return Path.home() / ".cache"
+    return managed_cache_root()
 
 
 def _bun_asset(version):
     system = platform.system().lower()
     machine = platform.machine().lower()
-    architecture = _architecture(machine)
-    key = (version, system, architecture)
+    machine_architecture = architecture(machine)
+    key = (version, system, machine_architecture)
     digest = _BUN_DIGESTS.get(key)
     if digest is None:
         message = (
@@ -166,55 +170,15 @@ def _bun_asset(version):
             f"{machine or 'unknown'}"
         )
         raise LspError(message)
-    asset = f"bun-{system}-{architecture}.zip"
-    return system, architecture, asset, digest
-
-
-def _architecture(machine):
-    return {
-        "aarch64": "aarch64",
-        "arm64": "aarch64",
-        "amd64": "x64",
-        "x86_64": "x64",
-    }.get(machine.lower())
+    asset = f"bun-{system}-{machine_architecture}.zip"
+    return system, machine_architecture, asset, digest
 
 
 def _install_bun(url, expected_digest, target, timeout):
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as directory:
         archive_path = Path(directory) / "bun.zip"
-        digest = hashlib.sha256()
-        started = time.monotonic()
-        deadline = started + timeout
-        reported = started
-        downloaded = 0
-        with (
-            urlopen(url, timeout=timeout) as response,  # noqa: S310
-            archive_path.open("wb") as archive,
-        ):
-            while chunk := response.read(1024 * 1024):
-                archive.write(chunk)
-                digest.update(chunk)
-                downloaded += len(chunk)
-                now = time.monotonic()
-                if now >= deadline:
-                    message = f"Bun download exceeded {timeout} seconds"
-                    raise LspError(message)
-                if now - reported >= 5:
-                    elapsed = int(now - started)
-                    print(
-                        f"Downloaded {downloaded // 1_048_576} MiB of Bun "
-                        f"in {elapsed}s...",
-                        flush=True,
-                    )
-                    reported = now
-        actual_digest = digest.hexdigest()
-        if actual_digest != expected_digest:
-            message = (
-                f"Bun download checksum mismatch: expected {expected_digest}, "
-                f"got {actual_digest}"
-            )
-            raise LspError(message)
+        download_verified(url, expected_digest, archive_path, timeout, "Bun")
         with zipfile.ZipFile(archive_path) as archive:
             members = [
                 name for name in archive.namelist() if name.endswith("/bun")
@@ -261,24 +225,3 @@ def _install_typescript_tools(bun_path, target, timeout):
             shutil.rmtree(target)
         os.replace(staging, target)
 
-
-def _acquire_lock(lock, deadline):
-    while True:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return
-        except BlockingIOError:
-            if time.monotonic() >= deadline:
-                message = (
-                    "timed out waiting for TypeScript tooling installation"
-                )
-                raise LspError(message) from None
-            time.sleep(0.05)
-
-
-def _remaining_seconds(deadline):
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        message = "TypeScript tooling installation timed out"
-        raise LspError(message)
-    return remaining
