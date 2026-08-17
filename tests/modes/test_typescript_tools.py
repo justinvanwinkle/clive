@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from clive.modes.lsp import LspError
-from clive.modes.typescript_tools import _acquire_lock
+from clive.modes.managed import acquire_lock
 from clive.modes.typescript_tools import _install_bun
 from clive.modes.typescript_tools import _install_typescript_tools
 from clive.modes.typescript_tools import typescript_cache_root
@@ -79,7 +79,7 @@ def test_install_lock_times_out_when_another_owner_holds_it(tmp_path):
         fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
         with pytest.raises(LspError, match="timed out waiting"):
-            _acquire_lock(waiter, time.monotonic())
+            acquire_lock(waiter, time.monotonic(), "TypeScript tooling")
 
 
 def test_typescript_cache_root_requires_absolute_xdg_path(

@@ -30,6 +30,7 @@ class LspLanguageServer:
         initialization_options=None,
         *,
         request_timeout_seconds,
+        wait_for_quiescence=False,
     ):
         self._root = Path(root).resolve()
         self._command = command
@@ -37,7 +38,9 @@ class LspLanguageServer:
         self._diagnostics_kind = diagnostics_kind
         self._server_name = server_name
         self._initialization_options = initialization_options
+        self._active_initialization_options = None
         self._request_timeout_seconds = request_timeout_seconds
+        self._wait_for_quiescence = wait_for_quiescence
         self._process = None
         self._messages = None
         self._next_id = 0
@@ -94,9 +97,13 @@ class LspLanguageServer:
             ]
         return self._push_diagnostics.get(uri, [])
 
-    def _start(self):
+    def _start(self, path):
         if self._process is not None:
             return
+        initialization_options = self._initialization_options
+        if callable(initialization_options):
+            initialization_options = initialization_options(path)
+        self._active_initialization_options = initialization_options
         command = self._command() if callable(self._command) else self._command
         try:
             self._process = subprocess.Popen(
@@ -133,18 +140,32 @@ class LspLanguageServer:
                 },
             },
         }
-        if self._initialization_options is not None:
-            parameters["initializationOptions"] = self._initialization_options
+        if self._wait_for_quiescence:
+            parameters["capabilities"]["experimental"] = {
+                "serverStatusNotification": True
+            }
+        if initialization_options is not None:
+            parameters["initializationOptions"] = initialization_options
         self._request("initialize", parameters)
         self._notify("initialized", {})
-        if self._initialization_options is not None:
+        if initialization_options is not None:
             self._notify(
                 "workspace/didChangeConfiguration",
-                {"settings": self._initialization_options},
+                {"settings": initialization_options},
             )
+        if self._wait_for_quiescence:
+            self._wait_until_quiescent()
 
     def _open_or_change(self, path):
-        self._start()
+        initialization_options = self._initialization_options
+        if callable(initialization_options):
+            initialization_options = initialization_options(path)
+        if (
+            self._process is not None
+            and initialization_options != self._active_initialization_options
+        ):
+            self.close()
+        self._start(path)
         text = path.read_text()
         uri = path.as_uri()
         self._push_diagnostics.pop(uri, None)
@@ -196,6 +217,24 @@ class LspLanguageServer:
             self._handle_server_message(self._receive(remaining))
         return self._push_diagnostics[uri]
 
+    def _wait_until_quiescent(self):
+        deadline = time.monotonic() + self._request_timeout_seconds
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._abandon_process()
+                message = (
+                    f"{self._server_name} language server did not become "
+                    f"ready within {self._request_timeout_seconds} seconds"
+                )
+                raise LspError(message)
+            message = self._receive(remaining)
+            self._handle_server_message(message)
+            if message.get("method") != "experimental/serverStatus":
+                continue
+            if message.get("params", {}).get("quiescent"):
+                return
+
     def _notify(self, method, params):
         self._send({"jsonrpc": "2.0", "method": method, "params": params})
 
@@ -234,7 +273,7 @@ class LspLanguageServer:
                 "jsonrpc": "2.0",
                 "id": message["id"],
                 "result": _server_request_result(
-                    message, self._initialization_options
+                    message, self._active_initialization_options
                 ),
             })
 
@@ -282,6 +321,7 @@ class LspLanguageServer:
             return
         self._process = None
         self._messages = None
+        self._active_initialization_options = None
         self._versions.clear()
         self._push_diagnostics.clear()
         if process.poll() is None:
@@ -306,6 +346,7 @@ class LspMode:
         initialization_options=None,
         *,
         request_timeout_seconds,
+        wait_for_quiescence=False,
     ):
         self._server = LspLanguageServer(
             root,
@@ -315,6 +356,7 @@ class LspMode:
             server_name,
             initialization_options,
             request_timeout_seconds=request_timeout_seconds,
+            wait_for_quiescence=wait_for_quiescence,
         )
 
     def notify_changes(self, event):

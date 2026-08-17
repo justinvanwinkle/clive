@@ -22,9 +22,9 @@ directly. Configurable mode discovery and external mode servers are `PLANNED`.
 ## Current Generic File Tool
 
 - The base text mode implements batched reads, V4A patches, content-ledger
-  behavior, and undo. The mode router coordinates it with the Python and
-  TypeScript modes. The tool server exposes those operations through MCP and
-  dispatches shell commands to the bounded shell executor.
+  behavior, and undo. The mode router coordinates it with the Python,
+  TypeScript, and Rust modes. The tool server exposes those operations through
+  MCP and dispatches shell commands to the bounded shell executor.
 - Shell commands are bounded. A command that exceeds
   `[tools].shell_timeout_seconds` (default 120) is killed and reports a
   `timeout` status with the output produced so far. Output longer than
@@ -53,8 +53,9 @@ directly. Configurable mode discovery and external mode servers are `PLANNED`.
 - Malformed tool argument envelopes return tool errors instead of terminating
   the session.
 - The file tool accepts an explicit diagnostics operation. Python, TypeScript,
-  and JavaScript diagnostics are served by built-in modes; unsupported file
-  types are reported, and diagnostics for a missing file report `missing`.
+  JavaScript, and Rust diagnostics are served by built-in modes; unsupported
+  file types are reported, and diagnostics for a missing file report
+  `missing`.
 - A mode failure degrades instead of ending the session: when a mode cannot
   serve diagnostics after a mutation (for example its language server cannot
   start), the file changes stand and each mutating result carries a
@@ -131,6 +132,27 @@ directly. Configurable mode discovery and external mode servers are `PLANNED`.
   send the pull-diagnostics request that `typescript-language-server` does not
   implement.
 
+## Rust Mode
+
+- The Rust mode supports `.rs` with language ID `rust`.
+- It manages rust-analyzer under `$XDG_CACHE_HOME/clive/rust`. If
+  `XDG_CACHE_HOME` is unset, empty, or relative, it uses
+  `~/.cache/clive/rust`. It does not change the workspace.
+- `[rust].analyzer_version` selects the pinned rust-analyzer release (default
+  2026-08-17.4). On first use, Clive downloads the matching Linux or macOS
+  x64/ARM64 release, verifies its published SHA-256 digest, and atomically
+  publishes the executable into the cache. Unsupported versions and platforms
+  fail explicitly.
+- A cross-process file lock serializes setup; completed installations are
+  reused. Download and lock waits share the bound configured by
+  `[rust].install_timeout_seconds` (default 120).
+- rust-analyzer publishes diagnostics asynchronously. Clive clears the
+  previous result after each open or change and waits up to
+  `[rust].request_timeout_seconds` for a fresh publication. It does not send a
+  pull-diagnostics request.
+- Clive manages rust-analyzer, not the Rust compiler or Cargo. A workspace that
+  requires them must provide its own Rust toolchain.
+
 ## Mode MCP Servers (`PLANNED`)
 
 - A mode MCP server is a transport adapter around a file plugin.
@@ -140,7 +162,7 @@ directly. Configurable mode discovery and external mode servers are `PLANNED`.
 ## Current Mode Contract
 
 The mode router coordinates the base text mode with a minimal language-mode
-contract, implemented today by the Python mode:
+contract, implemented today by the Python, TypeScript, and Rust modes:
 
 - `notify_changes(event)` receives the changed paths after a mutating batch
   and returns a mapping of resolved paths to normalized diagnostics.

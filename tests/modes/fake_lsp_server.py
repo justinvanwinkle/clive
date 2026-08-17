@@ -8,6 +8,8 @@ selects the diagnostics behavior:
 - "pull": textDocument/diagnostic requests return one diagnostic item.
 - "push": diagnostic requests return null, and every didOpen triggers a
   textDocument/publishDiagnostics notification instead.
+- "status_pull": initialized triggers a quiescent server-status notification,
+  then diagnostic requests behave like "pull".
 - "crash": the process exits without replying to any diagnostic request.
 - "crash_once": the first diagnostic request ever made against the
   journal crashes the process (a sentinel file records that it
@@ -77,6 +79,15 @@ def handle(stdout, message, mode, sentinel, configuration_items):
                 "id": CONFIGURATION_REQUEST_ID,
                 "method": "workspace/configuration",
                 "params": {"items": [{"section": "ty"}] * configuration_items},
+            },
+        )
+    elif method == "initialized" and mode == "status_pull":
+        send(
+            stdout,
+            {
+                "jsonrpc": "2.0",
+                "method": "experimental/serverStatus",
+                "params": {"health": "ok", "quiescent": True},
             },
         )
     elif (

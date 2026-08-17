@@ -16,6 +16,7 @@ from clive.constants import ID_LENGTH
 from clive.constants import SUPPORTED_PROVIDERS
 from clive.editing.undo import UndoManager
 from clive.modes.python import PythonMode
+from clive.modes.rust import RustMode
 from clive.modes.typescript import TypeScriptMode
 from clive.providers.anthropic import Anthropic
 from clive.providers.anthropic import AnthropicAuth
@@ -52,6 +53,7 @@ class Config:
         undo,
         python,
         typescript,
+        rust,
         provider,
         codex,
         anthropic,
@@ -64,6 +66,7 @@ class Config:
         self.undo = undo
         self.python = python
         self.typescript = typescript
+        self.rust = rust
         self.provider = provider
         self.codex = codex
         self.anthropic = anthropic
@@ -212,9 +215,17 @@ def _compose_tools(config, model_client, session_directory, terminal_screen):
         install_timeout_seconds=config.typescript["install_timeout_seconds"],
         request_timeout_seconds=config.typescript["request_timeout_seconds"],
     )
+    rust_mode = RustMode(
+        Path.cwd(),
+        None,
+        analyzer_version=config.rust["analyzer_version"],
+        install_timeout_seconds=config.rust["install_timeout_seconds"],
+        request_timeout_seconds=config.rust["request_timeout_seconds"],
+    )
     tool_server.subscribe(python_mode)
     tool_server.subscribe(typescript_mode)
-    return ToolClient(tool_server), (python_mode, typescript_mode)
+    tool_server.subscribe(rust_mode)
+    return ToolClient(tool_server), (python_mode, typescript_mode, rust_mode)
 
 
 def load_config(config_path, *, workspace=None):
@@ -278,6 +289,7 @@ def load_config(config_path, *, workspace=None):
         document["undo"],
         document["python"],
         document["typescript"],
+        document["rust"],
         provider,
         document["codex"],
         document["anthropic"],

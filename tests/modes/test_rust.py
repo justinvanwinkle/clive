@@ -9,7 +9,13 @@ FAKE_SERVER = Path(__file__).parent / "fake_lsp_server.py"
 
 def make_mode(tmp_path):
     journal_path = tmp_path / "journal.jsonl"
-    command = [sys.executable, str(FAKE_SERVER), str(journal_path), "push", "1"]
+    command = [
+        sys.executable,
+        str(FAKE_SERVER),
+        str(journal_path),
+        "status_pull",
+        "1",
+    ]
     mode = RustMode(
         tmp_path,
         command,
@@ -20,7 +26,9 @@ def make_mode(tmp_path):
     return mode, journal_path
 
 
-def test_rust_mode_opens_rs_file_and_uses_push_diagnostics(tmp_path):
+def test_rust_mode_opens_detached_rs_file_and_pulls_after_server_is_ready(
+    tmp_path,
+):
     path = tmp_path / "main.rs"
     path.write_text("fn main() {}\n")
     mode, journal_path = make_mode(tmp_path)
@@ -34,9 +42,16 @@ def test_rust_mode_opens_rs_file_and_uses_push_diagnostics(tmp_path):
     did_open = next(
         item for item in journal if item.get("method") == "textDocument/didOpen"
     )
+    initialize = next(
+        item for item in journal if item.get("method") == "initialize"
+    )
     assert did_open["params"]["textDocument"]["languageId"] == "rust"
+    assert initialize["params"]["initializationOptions"] == {
+        "linkedProjects": [str(path)],
+        "checkOnSave": False,
+    }
     assert diagnostics[0]["path"] == "main.rs"
-    assert not any(
+    assert any(
         item.get("method") == "textDocument/diagnostic" for item in journal
     )
 

@@ -224,4 +224,3 @@ def _install_typescript_tools(bun_path, target, timeout):
         if target.exists():
             shutil.rmtree(target)
         os.replace(staging, target)
-

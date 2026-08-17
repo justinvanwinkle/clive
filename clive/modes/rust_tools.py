@@ -25,17 +25,17 @@ _RUST_ANALYZER_DIGESTS = {
         "2026-08-17.4",
         "darwin",
         "x64",
-    ): "134f7d4053f898eff5b3841fc6874403fa8d6d8f3a7e2658c0c564ad26d65f4d",
+    ): "134a7d305991de776864e43d1e6c291f60fa2888d4b9b7749864c562c5dc28b7",
     (
         "2026-08-17.4",
         "linux",
         "aarch64",
-    ): "941fed2765045404f8076acec4d51a103f3fcd665720c6187d77f9bec6cfa10d",
+    ): "941ad31c4256eec3c8457257b0fcfb696d2b4f80c0e5a996f7375a92130c2447",
     (
         "2026-08-17.4",
         "linux",
         "x64",
-    ): "a559ba2314627cb1640b29556d589633d92d829c5a10dff22a590113723c5e57",
+    ): "a559eaa29920e4c12718fba101f2055f1da0ad8bc458ef9dc1a670778cc66901",
 }
 
 
@@ -90,9 +90,7 @@ def _rust_analyzer_asset(version):
     system = platform.system().lower()
     machine = platform.machine().lower()
     machine_architecture = architecture(machine)
-    digest = _RUST_ANALYZER_DIGESTS.get(
-        (version, system, machine_architecture)
-    )
+    digest = _RUST_ANALYZER_DIGESTS.get((version, system, machine_architecture))
     if digest is None:
         message = (
             f"rust-analyzer {version} is unavailable for "
@@ -115,11 +113,7 @@ def _install_rust_analyzer(url, expected_digest, target, timeout):
         archive_path = Path(directory) / "rust-analyzer.gz"
         installed = Path(directory) / "rust-analyzer"
         download_verified(
-            url,
-            expected_digest,
-            archive_path,
-            timeout,
-            "rust-analyzer",
+            url, expected_digest, archive_path, timeout, "rust-analyzer"
         )
         try:
             with gzip.open(archive_path, "rb") as archive:

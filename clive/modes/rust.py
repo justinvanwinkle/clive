@@ -1,8 +1,10 @@
 """Rust language mode backed by rust-analyzer."""
 
+from pathlib import Path
+
 from clive.modes.lsp import LspMode
-from clive.modes.rust_tools import RustAnalyzerEnvironment
 from clive.modes.rust_tools import rust_cache_root
+from clive.modes.rust_tools import RustAnalyzerEnvironment
 
 
 class RustMode(LspMode):
@@ -26,6 +28,26 @@ class RustMode(LspMode):
             root,
             command,
             {".rs": "rust"},
-            diagnostics="push",
+            "pull",
+            "Rust",
+            _initialization_options(root),
             request_timeout_seconds=request_timeout_seconds,
+            wait_for_quiescence=True,
         )
+
+
+def _initialization_options(root):
+    root = Path(root).resolve()
+
+    def options(path):
+        path = Path(path).resolve()
+        current = path.parent
+        while current == root or root in current.parents:
+            if (current / "Cargo.toml").is_file():
+                return None
+            if current == root:
+                break
+            current = current.parent
+        return {"linkedProjects": [str(path)], "checkOnSave": False}
+
+    return options

@@ -32,6 +32,8 @@ def test_config_is_composed_from_explicit_sections(tmp_path):
     assert config.undo["max_bytes"] == 10 * 1024 * 1024
     assert config.typescript["bun_version"] == "1.3.14"
     assert config.typescript["install_timeout_seconds"] == 120
+    assert config.rust["analyzer_version"] == "2026-08-17.4"
+    assert config.rust["install_timeout_seconds"] == 120
 
 
 def test_missing_config_uses_runtime_or_temporary_directory(
