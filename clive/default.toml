@@ -4,6 +4,7 @@ provider = "codex"
 
 [display]
 color = true
+waiting_indicator = true
 
 [tools]
 enabled = true

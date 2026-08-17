@@ -455,6 +455,50 @@ def test_repeated_empty_return_scrolls_unformatted_terminal_lines():
         terminal.close()
 
 
+def test_waiting_strip_covers_the_response_line_until_output_arrives():
+    """The wait is shown where the answer will appear, then replaced."""
+    release_read, release_write = os.pipe()
+    started_read, started_write = os.pipe()
+    terminal = PtyProcess(
+        _waiting_session_program(release_read, started_write),
+        rows=4,
+        columns=30,
+        pass_fds=(release_read, started_write),
+    )
+    os.close(release_read)
+    os.close(started_write)
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(b"hello\r")
+        readable, _, _ = select.select([started_read], [], [], 5)
+        assert readable
+        assert os.read(started_read, 1) == b"1"
+
+        # The strip paints the row below the submitted line, which is
+        # where the response streams in.
+        terminal.read_until_screen(
+            lambda: any(
+                background not in {"default", ENTRY_BACKGROUND_COLOR}
+                for background in terminal.backgrounds(1, 0, 30)
+            )
+        )
+
+        os.write(release_write, b"1")
+        terminal.read_until(b"done")
+        terminal.read_until_screen(
+            lambda: "done" in terminal.visible_lines()[1]
+        )
+        assert all(
+            background in {"default", ENTRY_BACKGROUND_COLOR}
+            for background in terminal.backgrounds(1, 0, 30)
+        )
+    finally:
+        with suppress(OSError):
+            os.close(release_write)
+        os.close(started_read)
+        terminal.close()
+
+
 def test_shift_return_stays_in_colored_multiline_editor_without_sending():
     release_read, release_write = os.pipe()
     started_read, started_write = os.pipe()
@@ -1406,6 +1450,7 @@ with tempfile.TemporaryDirectory() as directory:
             "test",
             quiet=True,
             color=True,
+            show_waiting=False,
         )
     print(f"REQUESTS={{len(model.inputs)}}")
 """
@@ -1445,6 +1490,7 @@ with tempfile.TemporaryDirectory() as directory:
             "test",
             quiet={quiet!r},
             color=True,
+            show_waiting=False,
     )
 """
 
@@ -1504,6 +1550,7 @@ with tempfile.TemporaryDirectory() as directory:
             "test",
             quiet=True,
             color=True,
+            show_waiting=False,
         )
 """
 
@@ -1545,6 +1592,7 @@ with tempfile.TemporaryDirectory() as directory:
                     "test",
                     quiet=True,
                     color=True,
+                    show_waiting=False,
                 )
             except RestartRequested:
                 continue
@@ -1615,6 +1663,7 @@ with tempfile.TemporaryDirectory() as directory:
             "test",
             quiet=True,
             color=True,
+            show_waiting=False,
         )
 """
 
@@ -1678,6 +1727,7 @@ with tempfile.TemporaryDirectory() as directory:
             "test",
             quiet=True,
             color=True,
+            show_waiting=False,
         )
 """
 
@@ -1749,6 +1799,7 @@ with tempfile.TemporaryDirectory() as directory:
             "test",
             quiet=True,
             color=True,
+            show_waiting=False,
         )
 """
 
@@ -1779,6 +1830,14 @@ read_input(prompt, renderer=renderer)
 writer.join()
 renderer.close()
 """
+
+
+def _waiting_session_program(release_descriptor, started_descriptor):
+    """A session whose response is held back, with the strip enabled."""
+    blocked = _blocked_response_session_program(
+        release_descriptor, started_descriptor
+    )
+    return blocked.replace("show_waiting=False,", "show_waiting=True,")
 
 
 def _blocked_response_session_program(release_descriptor, started_descriptor):
@@ -1838,6 +1897,7 @@ with tempfile.TemporaryDirectory() as directory:
             "test",
             quiet=True,
             color=True,
+            show_waiting=False,
         )
 """
 

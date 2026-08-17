@@ -28,8 +28,7 @@ def test_screen_captures_ansi_style_runs(monkeypatch):
     monkeypatch.setenv("LINES", "2")
     screen = TerminalScreen(io.StringIO())
     screen.feed(
-        "plain \x1b[38;2;152;195;121;1mgreen\x1b[22;39m "
-        "\x1b[48;5;17;4mblue"
+        "plain \x1b[38;2;152;195;121;1mgreen\x1b[22;39m \x1b[48;5;17;4mblue"
     )
 
     captured = screen.read({})

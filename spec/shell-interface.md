@@ -66,9 +66,12 @@ panels.
   different from one that has stopped.
 - The strip animates a wave packet in a box whose width is the terminal's. It
   is drawn only in cell background colors, so it is not drawn at all when
-  color output is inactive. It is display only: it never enters `prefix.log`,
-  `conversation.jsonl`, or a replay, because it reports on the session rather
-  than belonging to it.
+  color output is inactive, and a cell with no packet in it takes the
+  terminal's own background rather than a color of its own, so the strip
+  clears the row it occupies instead of tinting it.
+- `[display].waiting_indicator` turns the strip off. It is display only: it
+  never enters `prefix.log`, `conversation.jsonl`, or a replay, because it
+  reports on the session rather than belonging to it.
 - Response text is Markdown. The stream, `conversation.jsonl`, and
   `prefix.log` keep the raw text; only terminal display formats it. In color
   mode Clive styles these constructs as text arrives: ATX headings, bullet

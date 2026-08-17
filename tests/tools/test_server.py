@@ -51,11 +51,7 @@ def test_responses_tools_lowering_is_stable(workspace):
 
     tools = client.responses_tools()
 
-    assert [tool["name"] for tool in tools] == [
-        "fs",
-        "read_screen",
-        "tty_info",
-    ]
+    assert [tool["name"] for tool in tools] == ["fs", "read_screen", "tty_info"]
     tool = tools[0]
     assert tool["type"] == "function"
     assert tool["name"] == "fs"
@@ -140,11 +136,7 @@ def test_shell_can_explicitly_use_zsh_and_returns_exit_status(workspace):
         {
             "key": "s1",
             "op": "shell",
-            "command": [
-                "zsh",
-                "-c",
-                "print -r -- $ZSH_VERSION; pwd; exit 7",
-            ],
+            "command": ["zsh", "-c", "print -r -- $ZSH_VERSION; pwd; exit 7"],
         },
     )[0]
 
@@ -163,11 +155,7 @@ def test_shell_changes_are_visible_to_later_batch_operations(workspace):
         {
             "key": "s1",
             "op": "shell",
-            "command": [
-                "zsh",
-                "-c",
-                "print -r -- generated > generated.txt",
-            ],
+            "command": ["zsh", "-c", "print -r -- generated > generated.txt"],
         },
         {"key": "r1", "op": "read", "path": "generated.txt"},
     )
@@ -211,11 +199,7 @@ def test_shell_output_is_truncated_with_a_visible_marker(tmp_path):
         {
             "key": "s1",
             "op": "shell",
-            "command": [
-                "zsh",
-                "-c",
-                "head -c 1000 /dev/zero | tr '\\0' 'x'",
-            ],
+            "command": ["zsh", "-c", "head -c 1000 /dev/zero | tr '\\0' 'x'"],
         },
     )[0]
 

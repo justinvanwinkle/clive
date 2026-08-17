@@ -506,9 +506,7 @@ def test_command_output_replays_the_bytes_the_command_wrote(tmp_path, capsys):
     """Colors and cursor motion survive because the file holds bytes."""
     (tmp_path / "AAAAAAAA_output.log").write_text(COLORED_OUTPUT)
     fragment = command_output_reference(
-        tmp_path / "AAAAAAAA_output.log",
-        len(COLORED_OUTPUT.encode()),
-        200_000,
+        tmp_path / "AAAAAAAA_output.log", len(COLORED_OUTPUT.encode()), 200_000
     )
 
     display_xml(fragment, color=True, base_directory=tmp_path)

@@ -161,6 +161,7 @@ def main():
                 max_shell_output_bytes=config.tools["max_shell_output_bytes"],
                 initial_conversation=conversation,
                 startup_files=config.startup_files,
+                show_waiting=config.display["waiting_indicator"],
                 terminal_screen=terminal_screen,
             )
     except RestartRequested:

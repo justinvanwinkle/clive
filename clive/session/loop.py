@@ -96,10 +96,14 @@ def run_session(
     initial_conversation=(),
     startup_files=(),
     terminal_screen=None,
+    show_waiting=True,
 ):
     runner = _run_session_loop
+    extra = {}
     if sys.stdin.isatty() and sys.stdout.isatty():
         runner = _run_interactive_session
+        # Only the interactive renderer can draw a waiting strip.
+        extra["show_waiting"] = show_waiting
     return runner(
         shell_log,
         prefix_log,
@@ -118,6 +122,7 @@ def run_session(
         initial_conversation=initial_conversation,
         startup_files=startup_files,
         terminal_screen=terminal_screen,
+        **extra,
     )
 
 
@@ -133,7 +138,7 @@ def _run_interactive_session(
     **options,
 ):
     waiting = None
-    if options["color"]:
+    if options.pop("show_waiting") and options["color"]:
         # The strip is drawn entirely in background color, so it has no
         # meaning without color and is simply not drawn.
         waiting = WaitIndicator(
