@@ -60,14 +60,19 @@ panels.
   lists, ordered lists, task lists, blockquotes, horizontal rules, `**bold**`,
   `*italic*`, `~~strikethrough~~`, `[label](url)` links, backtick inline code,
   and triple-backtick fenced code blocks.
-- A fenced code block whose opening fence names a language is syntax
-  highlighted. Its lines stream in the flat code color as they arrive, and when
-  the closing fence completes the block, Clive repaints the block in place with
-  highlighted text. Highlighting is therefore an enhancement that never delays
-  streaming. Clive skips the repaint, leaving the flat text, when the terminal
-  cannot replace output, when the block is taller than the screen and has
-  scrolled beyond reach, when the fence names no language, and when the named
-  language is unknown.
+- A fenced code block whose opening fence names a known language is syntax
+  highlighted as it streams, each line colored as soon as it arrives.
+  Highlighting a line re-reads the block before it, so Clive gathers more lines
+  per pass as a block grows. This keeps the cost per line flat and leaves only
+  long blocks displaying a bounded number of lines behind. A block whose fence
+  names no language, or names one Clive does not know, streams in the flat code
+  color instead.
+- Because a line is colored before its block is complete, a construct that
+  closes on a later line can change the color of earlier lines. When the closing
+  fence shows the finished block renders differently from what streaming
+  displayed, Clive repaints the block in place. It skips that repaint when the
+  colors already agree, when the terminal cannot replace output, and when the
+  block is taller than the screen and has scrolled beyond reach.
 - Marker characters are replaced rather than displayed. Heading prefixes and
   fence marker lines are dropped. Every bullet marker renders as one styled
   `-`, an ordered marker as its number, and a task marker as `[x]` or `[ ]`

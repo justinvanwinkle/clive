@@ -6,6 +6,7 @@ from contextlib import redirect_stdout
 
 import pytest
 
+from clive.session.rendering import _highlight_batch
 from clive.session.rendering import _XmlTerminalFilter
 from clive.session.rendering import display_xml
 from clive.session.rendering import MarkdownStyler
@@ -16,6 +17,7 @@ from clive.session.rendering import tool_call_message
 from clive.session.rendering import usage_meta_message
 
 GREY = "38;2;160;160;160"
+CODE = "38;2;209;154;102"
 CYAN = "38;2;86;182;194"
 GREEN = "38;2;120;200;140"
 QUOTE = "38;2;120;120;120"
@@ -57,8 +59,8 @@ def test_heading_marker_is_dropped_and_styled():
     assert "\x1b[0;1;38;2;220;220;220mResults\n" in output
 
 
-def test_fence_markers_dropped_and_content_styled():
-    output = render(["before\n```python\nx = 1\n", "```\nafter\n"])
+def test_unlabeled_fence_drops_markers_and_uses_the_flat_code_color():
+    output = render(["before\n```\nx = 1\n", "```\nafter\n"])
     assert strip_ansi(output) == "before\nx = 1\nafter\n"
     assert "\x1b[0;38;2;209;154;102mx = 1\n" in output
 
@@ -193,22 +195,24 @@ def test_marker_left_open_past_limit_streams_literally():
     assert "x" * 300 in strip_ansi(head + styler.flush(GREY))
 
 
-def test_fenced_block_streams_flat_then_offers_a_highlight():
+KEYWORD = "\x1b[38;2;198;120;221m"
+# A block comment that only colors correctly once its closing line lands.
+RECOLORING = "```javascript\n/* a\nb */\nx = 1;\n```\n"
+
+
+def test_each_code_line_is_highlighted_as_soon_as_it_arrives():
     styler = MarkdownStyler(80)
-    streamed = styler.feed("```python\ndef f(x):\n", GREY)
 
+    first = styler.feed("```python\ndef f(x):\n", GREY)
+
+    assert strip_ansi(first) == "def f(x):\n"
+    assert f"{KEYWORD}def" in first
+
+    second = styler.feed("    return x * 2\n```\n", GREY)
+
+    assert strip_ansi(second) == "    return x * 2\n"
+    assert f"{KEYWORD}return" in second
     assert styler.take_highlight() is None
-    assert strip_ansi(streamed) == "def f(x):\n"
-
-    streamed += styler.feed("    return x * 2\n```\n", GREY)
-    highlighted = styler.take_highlight()
-
-    assert strip_ansi(streamed) == "def f(x):\n    return x * 2\n"
-    assert highlighted is not None
-    source, rendered, _ = highlighted
-    assert source == "def f(x):\n    return x * 2\n"
-    assert strip_ansi(rendered) == source
-    assert "\x1b[38;2;198;120;221mdef" in rendered
 
 
 @pytest.mark.parametrize(
@@ -219,7 +223,7 @@ def test_fenced_block_streams_flat_then_offers_a_highlight():
         "```python\nx = 1\n",
     ],
 )
-def test_no_highlight_without_a_closed_block_in_a_known_language(document):
+def test_no_repaint_without_a_closed_block_in_a_known_language(document):
     styler = MarkdownStyler(80)
     styler.feed(document, GREY)
     styler.flush(GREY)
@@ -227,16 +231,40 @@ def test_no_highlight_without_a_closed_block_in_a_known_language(document):
     assert styler.take_highlight() is None
 
 
-def test_highlight_is_dropped_when_text_follows_the_block():
+def test_repaint_is_dropped_when_text_follows_the_block():
     styler = MarkdownStyler(80)
-    styler.feed("```python\nx = 1\n```\nafter\n", GREY)
+    styler.feed(f"{RECOLORING}after\n", GREY)
 
     assert styler.take_highlight() is None
 
 
-def test_finished_code_block_repaints_over_the_streamed_text(monkeypatch):
+def test_repaint_survives_a_later_pass_that_emits_nothing():
+    styler = MarkdownStyler(80)
+    styler.feed(RECOLORING, GREY)
+    styler.flush(GREY)
+
+    assert styler.take_highlight() is not None
+
+
+def test_long_block_stays_fully_highlighted_despite_batched_relexing():
+    body = "".join(f"value{n} = {n}\n" for n in range(120))
+
+    output = render([f"```python\n{body}```\n"])
+
+    assert strip_ansi(output) == body
+    assert output.count(f"\x1b[{CODE}m") == 120
+
+
+@pytest.mark.parametrize(
+    ("line_count", "batch"), [(1, 1), (24, 1), (48, 2), (240, 10)]
+)
+def test_relex_batch_grows_with_the_block(line_count, batch):
+    assert _highlight_batch(line_count) == batch
+
+
+def _capture_replacements(document, monkeypatch, *, lines):
     monkeypatch.setattr(
-        os, "get_terminal_size", lambda *_: os.terminal_size((80, 24))
+        os, "get_terminal_size", lambda *_: os.terminal_size((80, lines))
     )
     replacements = []
 
@@ -246,33 +274,38 @@ def test_finished_code_block_repaints_over_the_streamed_text(monkeypatch):
 
     output = Replaceable()
     with redirect_stdout(output), _XmlTerminalFilter(color=True) as rendering:
-        rendering.feed("<response>```python\nx = 1\n")
-        rendering.feed("```\n</response>")
+        for index in range(0, len(document), 3):
+            rendering.feed(document[index : index + 3])
+    return replacements, output.getvalue()
+
+
+def test_streamed_colors_that_already_match_are_not_repainted(monkeypatch):
+    document = "<response>```python\nx = 1\ny = 2\n```\n</response>"
+
+    replacements, shown = _capture_replacements(document, monkeypatch, lines=24)
+
+    assert replacements == []
+    assert f"\x1b[{CODE}m1" in shown
+
+
+def test_colors_a_later_line_changes_are_repainted(monkeypatch):
+    document = f"<response>{RECOLORING}</response>"
+
+    replacements, _ = _capture_replacements(document, monkeypatch, lines=24)
 
     assert len(replacements) == 1
     previous, current = replacements[0]
-    assert previous == "x = 1\n"
-    assert strip_ansi(current) == "x = 1\n"
-    assert current != previous
+    assert previous == "/* a\nb */\nx = 1;\n"
+    assert strip_ansi(current) == previous
 
 
-def test_code_block_taller_than_the_screen_is_not_repainted(monkeypatch):
-    monkeypatch.setattr(
-        os, "get_terminal_size", lambda *_: os.terminal_size((80, 4))
-    )
-    replacements = []
+def test_block_taller_than_the_screen_is_not_repainted(monkeypatch):
+    document = f"<response>{RECOLORING}</response>"
 
-    class Replaceable(io.StringIO):
-        def replace_output(self, previous, current):
-            replacements.append((previous, current))
-
-    body = "".join(f"x = {n}\n" for n in range(10))
-    output = Replaceable()
-    with redirect_stdout(output), _XmlTerminalFilter(color=True) as rendering:
-        rendering.feed(f"<response>```python\n{body}```\n</response>")
+    replacements, shown = _capture_replacements(document, monkeypatch, lines=3)
 
     assert replacements == []
-    assert strip_ansi(output.getvalue()).count("x = ") == 10
+    assert strip_ansi(shown).endswith("/* a\nb */\nx = 1;\n")
 
 
 def test_unclosed_fence_styles_rest_as_code():
