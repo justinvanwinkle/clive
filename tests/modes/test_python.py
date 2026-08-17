@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from clive.modes.python import _display_diagnostic_path
 from clive.modes.python import DEFAULT_REQUEST_TIMEOUT_SECONDS
 from clive.modes.python import LspError
 from clive.modes.python import PythonMode
@@ -66,7 +67,7 @@ def test_diagnostics_normalizes_pull_results(make_mode, tmp_path):
     with mode:
         diagnostics = mode.diagnostics(file_path)
 
-    assert diagnostics == [expected_diagnostic(file_path.resolve())]
+    assert diagnostics == [expected_diagnostic("file.py")]
 
 
 def test_push_diagnostics_serve_as_pull_fallback(make_mode, tmp_path):
@@ -77,7 +78,7 @@ def test_push_diagnostics_serve_as_pull_fallback(make_mode, tmp_path):
     with mode:
         diagnostics = mode.diagnostics(file_path)
 
-    assert diagnostics == [expected_diagnostic(file_path.resolve())]
+    assert diagnostics == [expected_diagnostic("file.py")]
 
 
 def test_notify_changes_returns_diagnostics_per_python_file(
@@ -92,7 +93,7 @@ def test_notify_changes_returns_diagnostics_per_python_file(
         diagnostics = mode.notify_changes(event)
 
     resolved = str(file_path.resolve())
-    assert diagnostics == {resolved: [expected_diagnostic(resolved)]}
+    assert diagnostics == {resolved: [expected_diagnostic("file.py")]}
     methods = journal_methods(journal_path)
     assert "textDocument/didOpen" in methods
 
@@ -178,7 +179,7 @@ def test_configuration_reply_carries_one_entry_per_requested_item(
     with mode:
         diagnostics = mode.diagnostics(file_path)
 
-    assert diagnostics == [expected_diagnostic(file_path.resolve())]
+    assert diagnostics == [expected_diagnostic("file.py")]
     replies = [
         entry
         for entry in read_journal(journal_path)
@@ -225,7 +226,7 @@ def test_server_restarts_after_a_crash(make_mode, tmp_path):
             mode.diagnostics(file_path)
         diagnostics = mode.diagnostics(file_path)
 
-    assert diagnostics == [expected_diagnostic(file_path.resolve())]
+    assert diagnostics == [expected_diagnostic("file.py")]
     initializes = journal_methods(journal_path).count("initialize")
     assert initializes == 2
 
@@ -269,3 +270,32 @@ def test_close_performs_the_shutdown_handshake_and_is_idempotent(
 
     assert "shutdown" in journal_methods(journal_path)
     assert mode._server._process is None
+
+
+def test_diagnostic_path_allows_one_parent_level(tmp_path):
+    root = tmp_path / "workspace"
+    path = tmp_path / "sibling" / "file.py"
+
+    assert _display_diagnostic_path(root, path) == "../sibling/file.py"
+
+
+def test_diagnostic_path_uses_home_abbreviation_before_parent_relative():
+    home = Path.home()
+    root = home / "workspace"
+    path = home / "sibling" / "file.py"
+
+    assert _display_diagnostic_path(root, path) == "~/sibling/file.py"
+
+
+def test_diagnostic_path_outside_parent_and_home_stays_absolute(tmp_path):
+    root = tmp_path / "workspace"
+    path = tmp_path.parent / "outside" / "file.py"
+
+    assert _display_diagnostic_path(root, path) == str(path.resolve())
+
+
+def test_diagnostic_path_does_not_traverse_above_home():
+    home = Path.home()
+    path = home.parent / "file.py"
+
+    assert _display_diagnostic_path(home, path) == str(path.resolve())

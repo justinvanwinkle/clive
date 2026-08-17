@@ -65,6 +65,12 @@ directly. Configurable mode discovery and external mode servers are `PLANNED`.
 - After a Python patch or undo, Clive requests fresh pull diagnostics and
   includes normalized diagnostics in the structured tool result sent to the
   model. Diagnostics can also be requested explicitly for a Python file.
+- Diagnostic paths use the shortest safe contextual form. A path inside the
+  workspace is relative to the workspace root. Any other path inside the
+  user's home directory starts with `~/`. Outside the home directory, a path
+  in the workspace parent's subtree may use exactly one `../`; paths farther
+  away remain absolute. Clive never emits a `../` path that traverses from the
+  home directory into its parent.
 - Clive answers requests the language server makes of it. It holds no
   language-server settings, so a `workspace/configuration` request is answered
   with one null entry per requested item, leaving the server on its own

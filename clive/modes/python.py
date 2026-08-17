@@ -78,7 +78,10 @@ class TyLanguageServer:
         )
         if isinstance(result, dict) and isinstance(result.get("items"), list):
             return [
-                _normalize_diagnostic(path, item) for item in result["items"]
+                _normalize_diagnostic(
+                    _display_diagnostic_path(self._root, path), item
+                )
+                for item in result["items"]
             ]
         return self._push_diagnostics.get(uri, [])
 
@@ -188,7 +191,9 @@ class TyLanguageServer:
             params = message["params"]
             path = _uri_path(params["uri"])
             self._push_diagnostics[params["uri"]] = [
-                _normalize_diagnostic(path, item)
+                _normalize_diagnostic(
+                    _display_diagnostic_path(self._root, path), item
+                )
                 for item in params.get("diagnostics", [])
             ]
         if "id" in message:
@@ -350,6 +355,28 @@ def _is_python(path):
 
 def _uri_path(uri):
     return Path(unquote(urlparse(uri).path))
+
+
+def _display_diagnostic_path(root, path):
+    root = Path(root).resolve()
+    path = Path(path).resolve()
+    try:
+        return str(path.relative_to(root))
+    except ValueError:
+        pass
+
+    home = Path.home().resolve()
+    try:
+        return str(Path("~") / path.relative_to(home))
+    except ValueError:
+        pass
+
+    if root == home:
+        return str(path)
+    try:
+        return str(Path("..") / path.relative_to(root.parent))
+    except ValueError:
+        return str(path)
 
 
 def _normalize_diagnostic(path, item):
