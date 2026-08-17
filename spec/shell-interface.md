@@ -215,7 +215,16 @@ panels.
   history is restored either way.
 - `!COMMAND` runs a shell command.
 - `exit` exits Clive.
-- Ctrl-C clears the current input buffer and keeps the editor active.
-- A streaming response cannot be interrupted; it runs until it completes or
-  fails. Ctrl-C during streaming only affects the input editor.
+- Ctrl-C clears the current input buffer and keeps the editor active. Escape
+  cancels the current input line.
+- While a request is in flight, Ctrl-C and Escape instead abandon it, and the
+  input buffer is left untouched. Clive stops displaying the response, reports
+  `interrupted`, closes the connection, and returns to the prompt. A turn is
+  abandoned between streamed pieces of the response, so one further piece can
+  still appear, and a request that has stalled without sending anything is only
+  abandoned once it sends again or fails.
+- An abandoned turn keeps the conversation consistent: the request and any
+  completed tool results stay recorded, and the abandoned response is not.
+  Abandoning during a tool round ends the turn instead of sending the next
+  request.
 - Ctrl-D exits when the terminal reports end-of-file.

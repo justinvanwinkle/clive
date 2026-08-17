@@ -806,19 +806,38 @@ def display_xml(fragment, color):
         terminal_filter.feed(fragment)
 
 
-def stream_response(response, prefix_log, color):
+class StreamInterrupted(Exception):
+    """The user abandoned a response while it was still streaming."""
+
+
+def stream_response(response, prefix_log, color, interrupt=None):
+    def abandoned():
+        return interrupt is not None and interrupt.is_set()
+
     wrote_text = False
     with _XmlTerminalFilter(color) as terminal_filter:
         while True:
+            if abandoned():
+                break
             try:
                 delta = next(response)
             except StopIteration as completed:
                 if wrote_text:
                     append_prefix(prefix_log, "\n")
                 return completed.value
+            # Checking after the delta arrives, and before showing it,
+            # keeps text the user already abandoned off the screen.
+            if abandoned():
+                break
             wrote_text = True
             append_prefix(prefix_log, delta)
             terminal_filter.feed(delta)
+        # Closing the generator unwinds its open HTTP response, so the
+        # connection does not outlive the turn that abandoned it.
+        response.close()
+        if wrote_text:
+            append_prefix(prefix_log, "\n")
+    raise StreamInterrupted
 
 
 def tool_call_message(name, output_text):

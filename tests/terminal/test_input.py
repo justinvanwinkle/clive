@@ -658,7 +658,8 @@ def test_character_stream_preserves_multiline_editor_after_every_delta():
         terminal.close()
 
 
-def test_control_c_clears_draft_while_response_continues():
+@pytest.mark.parametrize("key", [b"\x03", b"\x1b"])
+def test_abandoning_a_response_stops_it_and_keeps_the_draft(key):
     read_descriptor, write_descriptor = os.pipe()
     terminal = PtyProcess(
         _character_stream_session_program(read_descriptor),
@@ -671,22 +672,31 @@ def test_control_c_clears_draft_while_response_continues():
         terminal.read_until(EDITING_STARTED)
         terminal.write(b"go\r")
         os.write(write_descriptor, b"111")
-        terminal.read_until(b"C")
-        terminal.write(b"discard")
-        terminal.read_until(b"discard\x1b[0m")
-        terminal.write(b"\x03")
-        terminal.settle()
+        terminal.read_until_screen(
+            lambda: any(
+                line.startswith("ABC") for line in terminal.visible_lines()
+            )
+        )
+        terminal.write(b"keep")
+        terminal.read_until_screen(lambda: "keep" in terminal.visible_lines())
 
-        assert "discard" not in terminal.visible_lines()
-        assert terminal.backgrounds(2, 0, 30) == [ENTRY_BACKGROUND_COLOR] * 30
+        terminal.write(key)
+        # The stream blocks between characters, so it only notices the
+        # interrupt once another character wakes it. Six releases leave
+        # the tenth unsent, so the response cannot finish on its own.
+        for _ in range(6):
+            if "interrupted" in terminal.visible_lines():
+                break
+            with suppress(OSError):
+                os.write(write_descriptor, b"1")
+            terminal.settle()
 
-        os.write(write_descriptor, b"1111111")
-        terminal.read_until(b"J")
-        terminal.settle()
-        assert [line for line in terminal.visible_lines() if line] == [
-            "go",
-            "ABCDEFGHIJ",
-        ]
+        shown = [line for line in terminal.visible_lines() if line]
+        assert "interrupted" in shown
+        # What arrived before the keypress stays; the rest never runs.
+        assert any(line.startswith("ABC") for line in shown)
+        assert not any("ABCDEFGHIJ" in line for line in shown)
+        assert "keep" in shown
     finally:
         with suppress(OSError):
             os.close(write_descriptor)
@@ -1010,7 +1020,9 @@ def test_complete_two_turn_interaction_matches_every_rendered_frame():
             cursor=(5, 5),
         )
 
-        terminal.write(b"\x03")
+        # Backspaces rather than Ctrl-C: while a response streams, Ctrl-C
+        # abandons it instead of clearing the draft.
+        terminal.write(b"\x7f" * 5)
         terminal.read_until_screen(
             lambda: "draft" not in terminal.visible_lines()
         )

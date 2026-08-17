@@ -41,6 +41,7 @@ def read_input(
     defer_submission=False,
     stop=None,
     input_is_raw=False,
+    interrupt=None,
 ):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         return input(prompt)
@@ -55,6 +56,7 @@ def read_input(
             defer_submission=defer_submission,
             stop=stop,
             input_is_raw=input_is_raw,
+            interrupt=interrupt,
         ).read()
     finally:
         if owns_renderer:
@@ -431,7 +433,14 @@ class TerminalRenderer:
 
 class TerminalEditor:
     def __init__(
-        self, prompt, renderer, *, defer_submission, stop, input_is_raw
+        self,
+        prompt,
+        renderer,
+        *,
+        defer_submission,
+        stop,
+        input_is_raw,
+        interrupt=None,
     ):
         self._prompt = prompt.replace("\x01", "").replace("\x02", "")
         self._renderer = renderer
@@ -444,6 +453,15 @@ class TerminalEditor:
         self._defer_submission = defer_submission
         self._stop = stop
         self._input_is_raw = input_is_raw
+        self._interrupt = interrupt
+
+    def _abandon_request(self):
+        """Spend the keypress on a request in flight, if there is one.
+
+        The editor keeps its draft either way, so abandoning a response
+        never costs the user the line they were composing.
+        """
+        return self._interrupt is not None and self._interrupt()
 
     def read(self):
         input_descriptor = sys.stdin.fileno()
@@ -521,6 +539,8 @@ class TerminalEditor:
                 return None
             return self._submit()
         if key == "\x03":
+            if self._abandon_request():
+                return None
             self._characters.clear()
             self._cursor = 0
             self._history_index = len(history_values())
@@ -528,6 +548,8 @@ class TerminalEditor:
             self._render()
             return None
         if key == "ESCAPE":
+            if self._abandon_request():
+                return None
             self._cancel()
             raise KeyboardInterrupt
         if key in {"\x04", "EOF"}:

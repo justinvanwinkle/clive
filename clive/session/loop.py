@@ -21,6 +21,7 @@ from clive.session.rendering import print_header
 from clive.session.rendering import prompt
 from clive.session.rendering import startup_files_message
 from clive.session.rendering import stream_response
+from clive.session.rendering import StreamInterrupted
 from clive.session.rendering import style
 from clive.session.rendering import tool_call_message
 from clive.session.rendering import usage_meta_message
@@ -105,9 +106,18 @@ def _run_interactive_session(
     input_lines = queue.Queue()
     stop = threading.Event()
     ready = threading.Event()
+    busy = threading.Event()
+    interrupt = threading.Event()
     failures = []
     end_input = object()
     restart_input = object()
+
+    def abandon_request():
+        """Report whether a request was in flight to abandon."""
+        if not busy.is_set():
+            return False
+        interrupt.set()
+        return True
 
     def queued_input(_prompt_text):
         ready.set()
@@ -133,6 +143,8 @@ def _run_interactive_session(
                 **options,
                 read_line=queued_input,
                 record_history=False,
+                busy=busy,
+                interrupt=interrupt,
             )
         except BaseException as error:
             failures.append(error)
@@ -156,6 +168,7 @@ def _run_interactive_session(
                         defer_submission=True,
                         stop=stop,
                         input_is_raw=True,
+                        interrupt=abandon_request,
                     )
                 except InputStopped:
                     break
@@ -203,6 +216,8 @@ def _run_session_loop(
     record_history=True,
     initial_conversation=(),
     startup_files=(),
+    busy=None,
+    interrupt=None,
 ):
     conversation = list(initial_conversation)
     if not quiet:
@@ -256,6 +271,10 @@ def _run_session_loop(
             return
         if output_lines or not command:
             continue
+        if interrupt is not None:
+            interrupt.clear()
+        if busy is not None:
+            busy.set()
         try:
             _run_turn(
                 line,
@@ -268,11 +287,17 @@ def _run_session_loop(
                 color=color,
                 verbosity=verbosity,
                 max_tool_rounds=max_tool_rounds,
+                interrupt=interrupt,
             )
+        except StreamInterrupted:
+            print(style("interrupted", YELLOW, color))
         except NotAuthenticated as error:
             print(style(str(error), YELLOW, color))
         except (HttpError, HTTPException, OSError) as error:
             print(style(f"request failed: {error}", YELLOW, color))
+        finally:
+            if busy is not None:
+                busy.clear()
 
 
 def _handle_command(command, auth, color):
@@ -310,6 +335,7 @@ def _run_turn(
     color,
     verbosity,
     max_tool_rounds,
+    interrupt=None,
 ):
     user_message = f"<user>{escape(line)}</user>"
     user_item = message_item("user", user_message)
@@ -320,7 +346,9 @@ def _run_turn(
     append_prefix_fragment(prefix_log, user_message)
     rounds = 0
     while True:
-        completed_response = stream_response(response, prefix_log, color)
+        completed_response = stream_response(
+            response, prefix_log, color, interrupt
+        )
         for output_item in completed_response["output"]:
             replay_item = dict(output_item)
             replay_item.pop("id", None)
@@ -359,6 +387,10 @@ def _run_turn(
             )
         if over_budget:
             return
+        if interrupt is not None and interrupt.is_set():
+            # Tool results are already recorded, so the turn ends with a
+            # consistent conversation rather than an unanswered request.
+            raise StreamInterrupted
         response = _request_response(model_client, tool_client, conversation)
 
 
