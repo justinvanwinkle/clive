@@ -30,10 +30,11 @@ FS_DESCRIPTION = (
     "patch op named by that key.\n"
     "- op 'diagnostics' with path: returns fresh language-server "
     "diagnostics for a supported file.\n"
-    "- op 'shell' with command: runs the command through zsh in the "
-    "workspace and returns merged output and the exit status. Commands "
-    "have a time limit and long output is truncated with a visible "
-    "marker.\n"
+    "- op 'shell' with command: runs the string argument list directly "
+    "in the workspace and returns merged output and the exit status. "
+    "Use ['zsh', '-c', SCRIPT] only when shell syntax is required. "
+    "Commands have a time limit and long output is truncated with a "
+    "visible marker.\n"
     "These are the only operations. Operations execute sequentially; "
     "there is no parallel operation. Prefer one batched call over many "
     "small calls."
@@ -64,7 +65,11 @@ FS_INPUT_SCHEMA = {
                     "path": {"type": "string"},
                     "document": {"type": "string"},
                     "of": {"type": "string"},
-                    "command": {"type": "string"},
+                    "command": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "minItems": 1,
+                    },
                 },
                 "required": ["key", "op"],
             },
@@ -72,6 +77,54 @@ FS_INPUT_SCHEMA = {
     },
     "required": ["ops"],
 }
+
+READ_SCREEN_DESCRIPTION = (
+    "Read text and styling from the visible terminal screen. With no bounds, "
+    "returns all visible cells. A bounded region uses terminal-cell "
+    "coordinates whose fixed origin (x=0, y=0) is the bottom-left cell; "
+    "x increases right and y increases up. Pass the lower-left x and y "
+    "plus positive width and height. Returned lines are ordered visually "
+    "from the region's top edge down to its bottom edge. Non-default ANSI "
+    "styling is returned as positioned style_runs containing their exact "
+    "text, foreground and background colors, and active attributes. The "
+    "capture "
+    "mirrors terminal output written since Clive started."
+)
+
+READ_SCREEN_INPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "x": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "column of the lower-left cell; increases right",
+        },
+        "y": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "row of the lower-left cell; increases upward",
+        },
+        "width": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "number of terminal columns to capture",
+        },
+        "height": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "number of terminal rows to capture",
+        },
+    },
+    "additionalProperties": False,
+}
+
+TTY_INFO_DESCRIPTION = (
+    "Report everything Clive can determine about the current TTY: device "
+    "descriptors, dimensions, encoding, process groups, terminal-related "
+    "environment, termios settings, and screen-capture scope."
+)
+
+TTY_INFO_INPUT_SCHEMA = {"type": "object", "properties": {}}
 
 
 class BuiltinToolServer:
@@ -83,6 +136,7 @@ class BuiltinToolServer:
         *,
         shell_timeout_seconds,
         max_shell_output_bytes=DEFAULT_MAX_SHELL_OUTPUT_BYTES,
+        terminal_screen=None,
     ):
         root = Path(root)
         base_text = BaseTextMode(root, undo_manager)
@@ -94,6 +148,7 @@ class BuiltinToolServer:
         )
         self._used_keys = set(undo_manager.keys())
         self._mode_router = ModeRouter(base_text)
+        self._terminal_screen = terminal_screen
 
     def subscribe(self, mode):
         self._mode_router.register(mode)
@@ -114,7 +169,17 @@ class BuiltinToolServer:
                         "name": "fs",
                         "description": FS_DESCRIPTION,
                         "inputSchema": FS_INPUT_SCHEMA,
-                    }
+                    },
+                    {
+                        "name": "read_screen",
+                        "description": READ_SCREEN_DESCRIPTION,
+                        "inputSchema": READ_SCREEN_INPUT_SCHEMA,
+                    },
+                    {
+                        "name": "tty_info",
+                        "description": TTY_INFO_DESCRIPTION,
+                        "inputSchema": TTY_INFO_INPUT_SCHEMA,
+                    },
                 ]
             }
         elif method == "tools/call":
@@ -128,6 +193,8 @@ class BuiltinToolServer:
 
     def _call_tool(self, params):
         name = params["name"]
+        if name in {"read_screen", "tty_info"}:
+            return self._call_terminal_tool(name, params.get("arguments"))
         if name != "fs":
             return _tool_text(f"unknown tool {name!r}", is_error=True)
         arguments = params.get("arguments")
@@ -143,6 +210,19 @@ class BuiltinToolServer:
         if changes:
             self._add_diagnostics(results, changes)
         payload = {"execution": "sequential", "results": results}
+        return _tool_text(json.dumps(payload))
+
+    def _call_terminal_tool(self, name, arguments):
+        if self._terminal_screen is None:
+            return _argument_error("terminal capture is unavailable")
+        if not isinstance(arguments, dict):
+            return _argument_error("arguments must be an object")
+        if name == "tty_info":
+            if arguments:
+                return _argument_error("tty_info does not accept arguments")
+            payload = self._terminal_screen.info()
+        else:
+            payload = self._terminal_screen.read(arguments)
         return _tool_text(json.dumps(payload))
 
     def _execute(self, op, changes):

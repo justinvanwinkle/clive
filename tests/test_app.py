@@ -250,7 +250,8 @@ def test_tail_replays_command_output_beside_the_transcript(
     transcript = tmp_path / "prefix.log"
     (tmp_path / "AAAAAAAA_output.log").write_text("\x1b[31mred\x1b[0m\n")
     transcript.write_text(
-        '<command_output path="AAAAAAAA_output.log" bytes="12"/>\n'
+        '<command-output path="AAAAAAAA_output.log" '
+        'max-bytes="12" bytes="12"/>\n'
     )
 
     def stop_tailing(_seconds):

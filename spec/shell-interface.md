@@ -59,6 +59,16 @@ panels.
   it as it arrives, in a secondary color dimmer than response text, so a long
   pause before the first response token shows progress rather than nothing.
   Providers that supply no summary display nothing extra.
+- Sending a request immediately draws a waiting strip across the line below
+  the submitted text, which is the line the response will stream into. The
+  strip clears as soon as anything is displayed and returns whenever the
+  display stays quiet for half a second, so a model still working looks
+  different from one that has stopped.
+- The strip animates a wave packet in a box whose width is the terminal's. It
+  is drawn only in cell background colors, so it is not drawn at all when
+  color output is inactive. It is display only: it never enters `prefix.log`,
+  `conversation.jsonl`, or a replay, because it reports on the session rather
+  than belonging to it.
 - Response text is Markdown. The stream, `conversation.jsonl`, and
   `prefix.log` keep the raw text; only terminal display formats it. In color
   mode Clive styles these constructs as text arrives: ATX headings, bullet
@@ -91,7 +101,7 @@ panels.
   width, and a link shows its label styled like a `<ref>`, discarding the
   target. Leading indentation is preserved so nested lists stay aligned.
 - Markdown styling applies to `<response>` and `<reasoning>` text, including
-  text inside `<span>`, and never to `<call>`, `<command_output>`, `<table>`,
+  text inside `<span>`, and never to `<call>`, `<command-output>`, `<table>`,
   `<diff>`, `<ref>`, or `<clive>` content.
   Line constructs resolve within one line and a fence within one block; no
   construct spans an element boundary. Chunk boundaries in the stream can
@@ -152,12 +162,13 @@ panels.
   file `<ref>` naming the output file, whether or not the output was bounded,
   so the whole output is always reachable. It appends the fragment to
   `prefix.log` and a corresponding developer message to `conversation.jsonl`.
-- The transcript records the output itself as a `<command_output>` element
-  naming that file and the number of bytes that were displayed. Terminal output
-  is bytes rather than text: it carries color, cursor motion, and progress
-  rewrites that no XML fragment can hold. Referring to the file preserves every
-  byte, so a replay reproduces the screen exactly.
-- `<command_output>` names a path relative to the directory holding the
+- The transcript records the output itself as a `<command-output>` element
+  naming that file, the configured `max-bytes` display budget, and the final
+  number of `bytes` that were displayed. Terminal output is bytes rather than
+  text: it carries color, cursor motion, and progress rewrites that no XML
+  fragment can hold. Referring to the file preserves every byte, so a replay
+  reproduces the screen exactly.
+- `<command-output>` names a path relative to the directory holding the
   transcript, and a replay resolves it there. An absolute path, or one that
   escapes that directory, is refused and reported in place of the output: a
   transcript can arrive from somebody else, so the paths in it are untrusted
@@ -216,6 +227,30 @@ panels.
   colored changed rows. Deleted files display a count instead of their full
   contents. `conversation.jsonl` and later model requests retain the exact
   structured tool result.
+- A model-requested shell operation accepts a non-empty argument list and
+  executes it directly without a shell. When shell syntax is needed, the model
+  requests `zsh` explicitly with an argument list such as
+  `["zsh", "-c", "COMMAND"]`.
+- Shell tool results use the same `<command-output>` file reference as a
+  user-entered command. Live display and replay write the referenced output to
+  the terminal directly, preserving its native color and other terminal
+  control sequences instead of placing those bytes in XML text.
+- The model is offered `read_screen`, which returns all visible terminal text
+  cells and non-default ANSI styling when called without bounds or a bounded
+  rectangle when given `x`, `y`, `width`, and `height`. Styling is returned as
+  positioned runs containing the exact styled text, foreground and background
+  colors, and active text attributes. Coordinates address terminal cells from
+  the fixed
+  bottom-left origin: `x` increases right and `y` increases up. The given cell
+  is the region's lower-left cell, width and height are positive cell counts,
+  and returned lines remain in visual top-to-bottom order. Clive maintains the
+  capture by mirroring bytes its terminal renderer writes; the result states
+  that its scope is visible cells written since Clive started, because ordinary
+  terminals provide no protocol for reading pre-existing screen contents.
+- The model is offered `tty_info`, which reports the current terminal devices,
+  dimensions (including pixel dimensions when available), encodings, process
+  and foreground process groups, terminal-related environment, numeric termios
+  settings, and the screen-capture source and scope.
 - A tool result fragment renders every part of the result the model received.
   A diff never suppresses diagnostics, statuses, or failure reasons reported
   beside it in the same result; those follow the diff in the same fragment.
@@ -288,7 +323,7 @@ different content:
   is excluded, since the editor owns the prompt area and its keystrokes are not
   session content, as are the timings of a display that repaints.
 - A replay therefore needs the session directory, not the transcript alone.
-  `<command_output>` names a file beside the transcript rather than embedding
+  `<command-output>` names a file beside the transcript rather than embedding
   megabytes of terminal bytes in it, so a transcript copied away from its
   directory loses command output.
 - Terminal width is a replay input, not a property of the transcript. Content

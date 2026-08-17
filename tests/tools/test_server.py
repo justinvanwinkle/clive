@@ -51,7 +51,11 @@ def test_responses_tools_lowering_is_stable(workspace):
 
     tools = client.responses_tools()
 
-    assert [tool["name"] for tool in tools] == ["fs"]
+    assert [tool["name"] for tool in tools] == [
+        "fs",
+        "read_screen",
+        "tty_info",
+    ]
     tool = tools[0]
     assert tool["type"] == "function"
     assert tool["name"] == "fs"
@@ -128,7 +132,7 @@ def test_read_reports_missing_and_binary_files(workspace):
     }
 
 
-def test_shell_uses_zsh_in_workspace_and_returns_exit_status(workspace):
+def test_shell_can_explicitly_use_zsh_and_returns_exit_status(workspace):
     tmp_path, _, client = workspace
 
     result = run_ops(
@@ -136,7 +140,11 @@ def test_shell_uses_zsh_in_workspace_and_returns_exit_status(workspace):
         {
             "key": "s1",
             "op": "shell",
-            "command": "print -r -- $ZSH_VERSION; pwd; exit 7",
+            "command": [
+                "zsh",
+                "-c",
+                "print -r -- $ZSH_VERSION; pwd; exit 7",
+            ],
         },
     )[0]
 
@@ -155,7 +163,11 @@ def test_shell_changes_are_visible_to_later_batch_operations(workspace):
         {
             "key": "s1",
             "op": "shell",
-            "command": "print -r -- generated > generated.txt",
+            "command": [
+                "zsh",
+                "-c",
+                "print -r -- generated > generated.txt",
+            ],
         },
         {"key": "r1", "op": "read", "path": "generated.txt"},
     )
@@ -174,7 +186,11 @@ def test_shell_command_times_out_with_partial_output(tmp_path):
 
     result = run_ops(
         client,
-        {"key": "s1", "op": "shell", "command": "print -r -- early; sleep 5"},
+        {
+            "key": "s1",
+            "op": "shell",
+            "command": ["zsh", "-c", "print -r -- early; sleep 5"],
+        },
     )[0]
 
     assert result["status"] == "timeout"
@@ -195,7 +211,11 @@ def test_shell_output_is_truncated_with_a_visible_marker(tmp_path):
         {
             "key": "s1",
             "op": "shell",
-            "command": "head -c 1000 /dev/zero | tr '\\0' 'x'",
+            "command": [
+                "zsh",
+                "-c",
+                "head -c 1000 /dev/zero | tr '\\0' 'x'",
+            ],
         },
     )[0]
 
@@ -205,7 +225,7 @@ def test_shell_output_is_truncated_with_a_visible_marker(tmp_path):
     assert "[output truncated at 100 bytes]" in result["output"]
 
 
-def test_shell_requires_string_command(workspace):
+def test_shell_requires_string_argument_list(workspace):
     _, _, client = workspace
 
     result = run_ops(client, {"key": "s1", "op": "shell", "command": None})[0]

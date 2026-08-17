@@ -56,15 +56,19 @@ class ShellExecutor:
         self._max_output_bytes = max_output_bytes
 
     def execute(self, key, command):
-        if not isinstance(command, str):
+        if (
+            not isinstance(command, list)
+            or not command
+            or not all(isinstance(argument, str) for argument in command)
+        ):
             return {
                 "key": key,
                 "status": "error",
-                "reason": "shell needs a string command",
+                "reason": "shell needs a non-empty string argument list",
             }
         try:
             completed = subprocess.run(
-                ["zsh", "-c", command],
+                command,
                 cwd=self._root,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -95,10 +99,15 @@ class ShellExecutor:
         output_path = new_output_path(self._output_directory)
         output_path.write_text(output, encoding="utf-8")
         clipped, truncated = bounded_output(output, self._max_output_bytes)
+        displayed_bytes = min(
+            len(output.encode("utf-8")), self._max_output_bytes
+        )
         return {
             "output": clipped,
             "truncated": truncated,
             "output_path": str(output_path),
+            "displayed_bytes": displayed_bytes,
+            "max_output_bytes": self._max_output_bytes,
         }
 
 

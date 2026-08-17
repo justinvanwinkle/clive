@@ -7,6 +7,7 @@ import shutil
 import sys
 import termios
 import threading
+import time
 import tty
 import unicodedata
 from contextlib import contextmanager
@@ -18,6 +19,7 @@ from clive.constants import DELETE_BACKWARD
 from clive.constants import EOF_KEY
 from clive.constants import ESCAPE
 from clive.constants import ESCAPE_KEY
+from clive.constants import WAIT_FRAME_SECONDS
 from clive.session.history import history_values
 
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -71,8 +73,10 @@ def read_input(
 
 
 class TerminalRenderer:
-    def __init__(self, stream=None):
+    def __init__(self, stream=None, terminal_screen=None, waiting=None):
         self._stream = stream or sys.stdout
+        self._terminal_screen = terminal_screen
+        self._waiting = waiting
         self._descriptor = self._stream.fileno()
         self._commands = queue.Queue()
         self._thread = None
@@ -130,6 +134,15 @@ class TerminalRenderer:
     def commit_submission(self):
         self._send(("commit_submission",), wait=True)
 
+    def begin_waiting(self):
+        """Show the waiting strip until something is displayed."""
+        if self._waiting is not None:
+            self._send(("begin_waiting",))
+
+    def end_waiting(self):
+        if self._waiting is not None:
+            self._send(("end_waiting",))
+
     def discard_submission(self):
         self._send(("discard_submission",), wait=True)
 
@@ -161,7 +174,15 @@ class TerminalRenderer:
             self._overlay_cursor_rows = 0
             self._overlay_is_visible = False
             while True:
-                command = pending or self._commands.get()
+                command = pending
+                if command is None:
+                    try:
+                        command = self._commands.get(
+                            timeout=self._wait_timeout()
+                        )
+                    except queue.Empty:
+                        self._advance_waiting()
+                        continue
                 command, pending = self._coalesce(command)
                 if self._execute(command):
                     return
@@ -172,6 +193,36 @@ class TerminalRenderer:
             if pending is not None and pending[-1] is not None:
                 pending[-1].set()
             self._release_waiters()
+
+    def _begin_waiting(self):
+        waiting = self._waiting
+        assert waiting is not None
+        waiting.begin(time.monotonic())
+        self._draw_snapshot()
+
+    def _end_waiting(self):
+        waiting = self._waiting
+        assert waiting is not None
+        waiting.end()
+        self._draw_snapshot()
+
+    def _wait_timeout(self):
+        """How long to block for a command before redrawing.
+
+        Waiting for a command forever is right until a request is in
+        flight; then the strip has to advance, and the quiet period has
+        to be noticed even while the display sits still.
+        """
+        if self._waiting is None or not self._waiting.is_armed:
+            return None
+        return WAIT_FRAME_SECONDS
+
+    def _advance_waiting(self):
+        self._write(_SYNCHRONIZED_OUTPUT_START)
+        try:
+            self._draw_snapshot()
+        finally:
+            self._write(_SYNCHRONIZED_OUTPUT_END)
 
     def _coalesce(self, command):
         if command[0] not in {"render", "write"}:
@@ -213,6 +264,10 @@ class TerminalRenderer:
                 self._submit(command[1])
             elif name == "commit_submission":
                 self._commit_submission()
+            elif name == "begin_waiting":
+                self._begin_waiting()
+            elif name == "end_waiting":
+                self._end_waiting()
             elif name == "discard_submission":
                 self._discard_submission()
             elif name == "cancel":
@@ -277,6 +332,11 @@ class TerminalRenderer:
         self._draw_snapshot()
 
     def _write_output(self, text):
+        # Anything displayed counts as the response arriving, so the
+        # strip needs no separate signal per token: it hides on the
+        # first output and returns when output stops.
+        if self._waiting is not None:
+            self._waiting.note_activity(time.monotonic())
         if self._is_editing:
             self._erase_editor()
         text = text.replace("\r\n", "\n").replace("\n", "\r\n")
@@ -326,6 +386,7 @@ class TerminalRenderer:
             if self._output_column:
                 self._write("\r\n")
                 rows_from_output = 1
+            rows_from_output += self._draw_waiting(columns)
             for value in self._pending_submissions:
                 if value:
                     self._write_colored_text(value, columns)
@@ -352,6 +413,28 @@ class TerminalRenderer:
             self._overlay_is_visible = True
         finally:
             self._put_cap("cnorm", b"\x1b[?25h")
+
+    def _draw_waiting(self, columns):
+        """Draw the waiting strip, and report the row it took.
+
+        It sits directly below committed output, which is the line the
+        response is about to stream into, so the wait is shown exactly
+        where the answer will appear.
+        """
+        waiting = self._waiting
+        if waiting is None:
+            return 0
+        moment = time.monotonic()
+        if not waiting.is_visible(moment):
+            return 0
+        # Clear the row to the terminal's own background first: it may
+        # still carry the editor background from an earlier draw, which
+        # would otherwise show through wherever the packet is absent.
+        self._write("\x1b[0m")
+        self._put_cap("el", b"\x1b[K")
+        self._write(waiting.row(moment, columns))
+        self._write("\x1b[0m\r\n")
+        return 1
 
     def _write_colored_text(self, text, columns=None):
         if columns is None:
@@ -426,6 +509,8 @@ class TerminalRenderer:
 
     def _write(self, value):
         data = value.encode() if isinstance(value, str) else value
+        if self._terminal_screen is not None:
+            self._terminal_screen.feed(data)
         os.write(self._descriptor, data)
 
     def _release_waiters(self):

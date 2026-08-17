@@ -380,6 +380,33 @@ def test_tool_output_formats_payloads_and_escapes_xml():
     )
 
 
+def test_shell_tool_output_replays_from_its_reference(tmp_path, capsys):
+    output_path = tmp_path / "AAAAAAAA_output.log"
+    output_path.write_text(COLORED_OUTPUT)
+    output = json.dumps({
+        "results": [
+            {
+                "key": "shell",
+                "status": "ok",
+                "output": COLORED_OUTPUT,
+                "output_path": str(output_path),
+                "displayed_bytes": len(COLORED_OUTPUT.encode()),
+                "max_output_bytes": 200_000,
+            }
+        ]
+    })
+
+    fragment = tool_call_message("fs", output)
+
+    assert "\x1b" not in fragment
+    assert '<command-output path="AAAAAAAA_output.log"' in fragment
+    assert 'max-bytes="200000"' in fragment
+    display_xml(fragment, color=True, base_directory=tmp_path)
+    rendered = capsys.readouterr().out
+    assert COLORED_OUTPUT in rendered
+    assert "\ufffd" not in rendered
+
+
 def test_tool_output_prefers_semantic_diff():
     output = json.dumps({
         "results": [
@@ -479,7 +506,9 @@ def test_command_output_replays_the_bytes_the_command_wrote(tmp_path, capsys):
     """Colors and cursor motion survive because the file holds bytes."""
     (tmp_path / "AAAAAAAA_output.log").write_text(COLORED_OUTPUT)
     fragment = command_output_reference(
-        tmp_path / "AAAAAAAA_output.log", len(COLORED_OUTPUT.encode())
+        tmp_path / "AAAAAAAA_output.log",
+        len(COLORED_OUTPUT.encode()),
+        200_000,
     )
 
     display_xml(fragment, color=True, base_directory=tmp_path)
@@ -491,7 +520,9 @@ def test_command_output_replays_only_the_bytes_that_were_shown(
     tmp_path, capsys
 ):
     (tmp_path / "AAAAAAAA_output.log").write_text("123456789012345")
-    fragment = command_output_reference(tmp_path / "AAAAAAAA_output.log", 10)
+    fragment = command_output_reference(
+        tmp_path / "AAAAAAAA_output.log", 10, 10
+    )
 
     display_xml(fragment, color=True, base_directory=tmp_path)
 
@@ -511,7 +542,7 @@ def test_command_output_refuses_paths_outside_the_session(
     session.mkdir()
 
     display_xml(
-        f'<command_output path="{path}" bytes="99"/>',
+        f'<command-output path="{path}" max-bytes="99" bytes="99"/>',
         color=True,
         base_directory=session,
     )
@@ -525,7 +556,7 @@ def test_command_output_reports_a_missing_file_without_failing(
     tmp_path, capsys
 ):
     display_xml(
-        '<command_output path="gone.log" bytes="5"/>',
+        '<command-output path="gone.log" max-bytes="5" bytes="5"/>',
         color=True,
         base_directory=tmp_path,
     )

@@ -39,6 +39,13 @@ unimplemented, unmarked specifications may be merged.
 
 - Keep lines at or below 80 characters.
 - Use absolute imports. Do not use relative imports.
+- Named values live in `clive/constants.py`, not beside their first
+  caller. A constant defined in the module that happens to use it first
+  becomes an import from an unrelated subsystem the moment a second
+  module needs it, and a duplicate the moment somebody declines to
+  import it. Keeping them together also makes the whole tunable surface
+  readable in one file. A value genuinely private to one module, such as
+  a regular expression it alone applies, may stay local and underscored.
 - Do not use dataclasses.
 - Mutable state is owned, named, and passed. `main()` creates it and hands it
   to whatever needs it. This rules out module-level mutable values, `global`,

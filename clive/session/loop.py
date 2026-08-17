@@ -9,6 +9,9 @@ from xml.sax.saxutils import escape
 from clive.auth import AuthenticationUnavailable
 from clive.auth import NotAuthenticated
 from clive.constants import CYAN
+from clive.constants import PACKET_BASELINE_RGB
+from clive.constants import WAIT_QUIET_SECONDS
+from clive.constants import WAIT_REVIVAL_SECONDS
 from clive.providers.http import Cancellation
 from clive.providers.http import HttpError
 from clive.providers.http import RequestCancelled
@@ -32,6 +35,7 @@ from clive.session.rendering import style
 from clive.session.rendering import tool_call_message
 from clive.session.rendering import usage_meta_message
 from clive.session.rendering import YELLOW
+from clive.terminal.carpet import WaitIndicator
 from clive.terminal.input import InputStopped
 from clive.terminal.input import raw_terminal_input
 from clive.terminal.input import read_input
@@ -61,6 +65,18 @@ def _display_raw(text):
     print(text, end="", flush=True)
 
 
+def _signal_renderer(name):
+    """Tell the terminal renderer about a wait, when there is one.
+
+    The worker writes through the renderer as its standard output in an
+    interactive session and through a plain stream otherwise, which is
+    the same test the repaint path already makes.
+    """
+    method = getattr(sys.stdout, name, None)
+    if callable(method):
+        method()
+
+
 def run_session(
     shell_log,
     prefix_log,
@@ -79,6 +95,7 @@ def run_session(
     max_shell_output_bytes=DEFAULT_MAX_SHELL_OUTPUT_BYTES,
     initial_conversation=(),
     startup_files=(),
+    terminal_screen=None,
 ):
     runner = _run_session_loop
     if sys.stdin.isatty() and sys.stdout.isatty():
@@ -100,6 +117,7 @@ def run_session(
         max_shell_output_bytes=max_shell_output_bytes,
         initial_conversation=initial_conversation,
         startup_files=startup_files,
+        terminal_screen=terminal_screen,
     )
 
 
@@ -114,7 +132,18 @@ def _run_interactive_session(
     model,
     **options,
 ):
-    renderer = TerminalRenderer()
+    waiting = None
+    if options["color"]:
+        # The strip is drawn entirely in background color, so it has no
+        # meaning without color and is simply not drawn.
+        waiting = WaitIndicator(
+            PACKET_BASELINE_RGB,
+            revival_seconds=WAIT_REVIVAL_SECONDS,
+            quiet_seconds=WAIT_QUIET_SECONDS,
+        )
+    renderer = TerminalRenderer(
+        terminal_screen=options.pop("terminal_screen", None), waiting=waiting
+    )
     input_lines = queue.Queue()
     stop = threading.Event()
     ready = threading.Event()
@@ -239,7 +268,9 @@ def _run_session_loop(
     initial_conversation=(),
     startup_files=(),
     cancel=None,
+    terminal_screen=None,
 ):
+    del terminal_screen
     conversation = list(initial_conversation)
     if not quiet:
         print_header(
@@ -287,7 +318,10 @@ def _run_session_loop(
             # The output was displayed as it arrived; the transcript
             # names the file so a replay shows those same bytes.
             append_prefix_fragment(
-                prefix_log, command_output_reference(output_path, displayed)
+                prefix_log,
+                command_output_reference(
+                    output_path, displayed, max_shell_output_bytes
+                ),
             )
             clive_message = command_output_message(output_path, truncated)
             item = message_item("developer", clive_message)
@@ -303,6 +337,7 @@ def _run_session_loop(
             return
         if output_lines or not command:
             continue
+        _signal_renderer("begin_waiting")
         try:
             _run_turn(
                 line,
@@ -312,6 +347,7 @@ def _run_session_loop(
                 conversation_log,
                 prefix_log,
                 meta_log,
+                session_directory,
                 color=color,
                 max_tool_rounds=max_tool_rounds,
                 cancel=cancel,
@@ -322,6 +358,8 @@ def _run_session_loop(
             print(style(str(error), YELLOW, color))
         except (HttpError, HTTPException, OSError) as error:
             print(style(f"request failed: {error}", YELLOW, color))
+        finally:
+            _signal_renderer("end_waiting")
 
 
 def _handle_command(command, auth, color):
@@ -355,6 +393,7 @@ def _run_turn(
     conversation_log,
     prefix_log,
     meta_log,
+    session_directory,
     *,
     color,
     max_tool_rounds,
@@ -415,7 +454,7 @@ def _run_turn(
                 },
                 fragment,
             )
-            display_xml(fragment, color)
+            display_xml(fragment, color, base_directory=session_directory)
         if over_budget:
             return
         if cancel is not None and cancel.is_cancelled:

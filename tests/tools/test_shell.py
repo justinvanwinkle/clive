@@ -1,4 +1,5 @@
 import re
+import sys
 from pathlib import Path
 
 from clive.tools.shell import DEFAULT_SHELL_TIMEOUT_SECONDS
@@ -13,22 +14,28 @@ def make_executor(tmp_path, **options):
     return ShellExecutor(tmp_path, tmp_path, **options)
 
 
-def test_shell_executor_uses_zsh_and_workspace(tmp_path):
+def test_shell_executor_runs_argument_list_in_workspace(tmp_path):
     result = make_executor(tmp_path).execute(
-        "shell", "print -r -- $ZSH_VERSION; pwd; exit 7"
+        "shell",
+        [
+            sys.executable,
+            "-c",
+            "import os; print(os.getcwd()); raise SystemExit(7)",
+        ],
     )
 
     lines = result["output"].splitlines()
     assert result["status"] == "failed"
     assert result["exit_code"] == 7
-    assert lines[0]
-    assert lines[1] == str(tmp_path)
+    assert lines == [str(tmp_path)]
 
 
 def test_shell_executor_times_out_with_partial_output(tmp_path):
     executor = make_executor(tmp_path, timeout_seconds=0.2)
 
-    result = executor.execute("shell", "print -r -- early; sleep 5")
+    result = executor.execute(
+        "shell", ["zsh", "-c", "print -r -- early; sleep 5"]
+    )
 
     assert result["status"] == "timeout"
     assert "early" in result["output"]
@@ -39,9 +46,11 @@ def test_shell_executor_tees_whole_output_and_reports_the_bound(tmp_path):
     """Truncation bounds what the model reads; the file keeps it all."""
     executor = make_executor(tmp_path, max_output_bytes=10)
 
-    result = executor.execute("shell", "printf 123456789012345")
+    result = executor.execute("shell", ["printf", "123456789012345"])
 
     assert result["truncated"]
+    assert result["displayed_bytes"] == 10
+    assert result["max_output_bytes"] == 10
     assert "[output truncated at 10 bytes]" in result["output"]
     assert Path(result["output_path"]).read_text() == "123456789012345"
     assert re.fullmatch(OUTPUT_NAME, Path(result["output_path"]).name)

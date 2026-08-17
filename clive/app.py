@@ -34,6 +34,7 @@ from clive.session.rendering import content_digest
 from clive.session.rendering import style
 from clive.session.rendering import tail_meta_log
 from clive.session.rendering import YELLOW
+from clive.terminal.screen import TerminalScreen
 from clive.tools.server import BuiltinToolServer
 from clive.tools.server import ToolClient
 
@@ -109,7 +110,10 @@ def main():
     model_client = _create_model_client(
         config, session_directory.name.removesuffix("_session")
     )
-    tool_client, modes = _compose_tools(config, model_client, session_directory)
+    terminal_screen = TerminalScreen()
+    tool_client, modes = _compose_tools(
+        config, model_client, session_directory, terminal_screen
+    )
     color = (
         config.display["color"]
         and os.environ.get("NO_COLOR") is None
@@ -157,6 +161,7 @@ def main():
                 max_shell_output_bytes=config.tools["max_shell_output_bytes"],
                 initial_conversation=conversation,
                 startup_files=config.startup_files,
+                terminal_screen=terminal_screen,
             )
     except RestartRequested:
         _restart_process(session_directory, config.provider)
@@ -180,7 +185,7 @@ def _restore_session(config, restarted_session):
     return session_directory, [], notice
 
 
-def _compose_tools(config, model_client, session_directory):
+def _compose_tools(config, model_client, session_directory, terminal_screen):
     if not config.tools["enabled"] or not model_client.supports_tools:
         return None, ()
     undo_manager = UndoManager(
@@ -192,6 +197,7 @@ def _compose_tools(config, model_client, session_directory):
         session_directory,
         shell_timeout_seconds=config.tools["shell_timeout_seconds"],
         max_shell_output_bytes=config.tools["max_shell_output_bytes"],
+        terminal_screen=terminal_screen,
     )
     python_mode = PythonMode(
         Path.cwd(),

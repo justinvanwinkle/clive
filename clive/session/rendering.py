@@ -177,7 +177,7 @@ class _XmlTerminalFilter:
             style_code = CALL_STYLE
             self._call = []
             self._call_name = attributes.get("name", "")
-        elif name == "command_output":
+        elif name == "command-output":
             self._write_raw(
                 command_output_text(self._base_directory, attributes)
             )
@@ -984,15 +984,21 @@ def _tool_output_details(results):
     details = []
     labels_results = len(results) > 1
     for result in results:
-        payload = next(
-            (
-                result[field]
-                for field in ("output", "content", "diff", "reason")
-                if isinstance(result.get(field), str) and result[field]
-            ),
-            None,
-        )
-        parts = [escape(legal_xml_text(payload))] if payload is not None else []
+        command_output = _command_result_reference(result)
+        if command_output is None:
+            payload = next(
+                (
+                    result[field]
+                    for field in ("output", "content", "diff", "reason")
+                    if isinstance(result.get(field), str) and result[field]
+                ),
+                None,
+            )
+            parts = (
+                [escape(legal_xml_text(payload))] if payload is not None else []
+            )
+        else:
+            parts = [command_output]
         parts.extend(_diagnostic_fragments(result))
         if not parts:
             continue
@@ -1003,6 +1009,21 @@ def _tool_output_details(results):
         else:
             details.append(body)
     return "\n".join(details)
+
+
+def _command_result_reference(result):
+    output_path = result.get("output_path")
+    displayed_bytes = result.get("displayed_bytes")
+    max_output_bytes = result.get("max_output_bytes")
+    if not isinstance(output_path, str):
+        return None
+    if not isinstance(displayed_bytes, int) or displayed_bytes < 0:
+        return None
+    if not isinstance(max_output_bytes, int) or max_output_bytes < 0:
+        return None
+    return command_output_reference(
+        output_path, displayed_bytes, max_output_bytes
+    )
 
 
 def _diagnostic_fragments(result):
@@ -1161,7 +1182,7 @@ def command_output_message(output_path, truncated):
     )
 
 
-def command_output_reference(output_path, displayed_bytes):
+def command_output_reference(output_path, displayed_bytes, max_output_bytes):
     """Point the transcript at the file holding a command's output.
 
     Terminal output is bytes, not text: it carries color, cursor motion
@@ -1171,7 +1192,10 @@ def command_output_reference(output_path, displayed_bytes):
     alone without its session directory.
     """
     name = Path(output_path).name
-    return f'<command_output path={quoteattr(name)} bytes="{displayed_bytes}"/>'
+    return (
+        f"<command-output path={quoteattr(name)} "
+        f'max-bytes="{max_output_bytes}" bytes="{displayed_bytes}"/>'
+    )
 
 
 def command_output_text(base_directory, attributes):
