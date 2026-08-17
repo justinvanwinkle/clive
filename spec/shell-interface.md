@@ -201,6 +201,10 @@ panels.
 - A tool result fragment renders every part of the result the model received.
   A diff never suppresses diagnostics, statuses, or failure reasons reported
   beside it in the same result; those follow the diff in the same fragment.
+- Diagnostic notification lines use dark grey (`#606060`) text. They remain
+  available in the transcript without visually presenting a diagnostic as a
+  new Clive warning; operation failures and request errors keep their existing
+  warning treatment.
 - Enter submits a non-empty line. Enter on an empty line only advances the
   terminal and does not call the model.
 - `help` displays the available commands.

@@ -437,9 +437,27 @@ def test_diagnostics_only_result_reports_its_diagnostics():
         ]
     })
 
-    assert "/w/probe.py:2:5 error[unresolved-reference]" in tool_call_message(
-        "fs", output
+    fragment = tool_call_message("fs", output)
+
+    assert (
+        '<span color="#606060">/w/probe.py:2:5 '
+        "error[unresolved-reference]: Name `missing_name` used when not defined"
+        "</span>" in fragment
     )
+
+
+def test_diagnostic_notification_renders_in_dark_grey():
+    output_text = json.dumps({
+        "results": [
+            {"key": "check", "status": "ok", "diagnostics": [PATCH_DIAGNOSTIC]}
+        ]
+    })
+    output = io.StringIO()
+
+    with redirect_stdout(output):
+        display_xml(tool_call_message("fs", output_text), color=True)
+
+    assert "38;2;96;96;96" in output.getvalue()
 
 
 def test_diagnostic_without_a_range_reports_its_path_alone():

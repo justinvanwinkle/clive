@@ -50,6 +50,7 @@ GREEN = "38;2;120;200;140"
 LIGHT_GREY = "38;2;160;160;160"
 YELLOW = "38;2;220;180;80"
 INPUT_BACKGROUND = "48;2;24;24;24"
+DIAGNOSTIC_COLOR = "#606060"
 
 HEADING_STYLE = "1;38;2;220;220;220"
 CODE_STYLE = "38;2;209;154;102"
@@ -916,11 +917,11 @@ def tool_call_message(name, output_text):
     if diff_fragment is not None:
         return diff_fragment
     summary = _summarize_tool_output(results, output_text)
-    text = f"{name}: {summary}"
+    text = escape(legal_xml_text(f"{name}: {summary}"))
     details = _tool_output_details(results)
     if details:
         text = f"{text}\n{details}"
-    return f"<clive>{escape(legal_xml_text(text))}</clive>"
+    return f"<clive>{text}</clive>"
 
 
 def _tool_results(output_text):
@@ -947,8 +948,9 @@ def _tool_diff_fragment(results):
             if file.get("status") not in {"failed", "conflict"}:
                 continue
             reason = file.get("reason", file["status"])
-            details.append(f"{file['path']}: {reason}")
-        details.extend(_diagnostic_lines(result))
+            detail = f"{file['path']}: {reason}"
+            details.append(escape(legal_xml_text(detail)))
+        details.extend(_diagnostic_fragments(result))
         if result.get("diff"):
             continue
         payload = next(
@@ -960,10 +962,11 @@ def _tool_diff_fragment(results):
             None,
         )
         if payload is not None:
-            details.append(f"{result['key']} {result['status']}\n{payload}")
+            detail = f"{result['key']} {result['status']}\n{payload}"
+            details.append(escape(legal_xml_text(detail)))
     suffix = ""
     if details:
-        suffix = "\n" + escape(legal_xml_text("\n".join(details)))
+        suffix = "\n" + "\n".join(details)
     escaped_diff = escape(legal_xml_text(document))
     return f"<clive><diff>{escaped_diff}</diff>{suffix}</clive>"
 
@@ -982,20 +985,21 @@ def _tool_output_details(results):
             ),
             None,
         )
-        parts = [payload] if payload is not None else []
-        parts.extend(_diagnostic_lines(result))
+        parts = [escape(legal_xml_text(payload))] if payload is not None else []
+        parts.extend(_diagnostic_fragments(result))
         if not parts:
             continue
         body = "\n".join(parts)
         if labels_results:
-            details.append(f"[{result['key']}]\n{body}")
+            label = escape(legal_xml_text(f"[{result['key']}]"))
+            details.append(f"{label}\n{body}")
         else:
             details.append(body)
     return "\n".join(details)
 
 
-def _diagnostic_lines(result):
-    """Readable lines for whatever diagnostics a result carries.
+def _diagnostic_fragments(result):
+    """Muted readable lines for whatever diagnostics a result carries.
 
     A patch result reports them keyed by path and a diagnostics op
     reports one list. Either can accompany a diff, which the display
@@ -1008,7 +1012,11 @@ def _diagnostic_lines(result):
         entries = diagnostics
     else:
         return []
-    return [_diagnostic_line(entry) for entry in entries]
+    return [
+        f'<span color="{DIAGNOSTIC_COLOR}">'
+        f"{escape(legal_xml_text(_diagnostic_line(entry)))}</span>"
+        for entry in entries
+    ]
 
 
 def _diagnostic_line(entry):
