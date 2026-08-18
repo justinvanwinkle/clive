@@ -316,6 +316,11 @@ panels.
 - `exit` exits Clive.
 - Ctrl-C clears the current input buffer and keeps the editor active. Escape
   cancels the current input line.
+- Ctrl-Z suspends Clive with normal Unix job control. Before stopping, Clive
+  removes its active editor and restores the terminal settings it inherited.
+  After `fg` resumes it, Clive re-enters raw input and enhanced-keyboard modes,
+  redraws the preserved draft below any shell output, and continues any work
+  that was in flight.
 - While a request, local `!COMMAND`, or model-requested shell operation is in
   flight, Ctrl-C and Escape instead abandon it, and the input buffer is left
   untouched. Clive stops displaying an abandoned response, reports

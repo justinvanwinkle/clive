@@ -4,6 +4,7 @@ import queue
 import re
 import select
 import shutil
+import signal
 import sys
 import termios
 import threading
@@ -15,6 +16,7 @@ from contextlib import contextmanager
 from clive.constants import BACKSPACE
 from clive.constants import CTRL_C
 from clive.constants import CTRL_D
+from clive.constants import CTRL_Z
 from clive.constants import DELETE_BACKWARD
 from clive.constants import EOF_KEY
 from clive.constants import ESCAPE
@@ -33,13 +35,44 @@ class InputStopped(Exception):
 
 @contextmanager
 def raw_terminal_input():
-    descriptor = sys.stdin.fileno()
-    previous_settings = termios.tcgetattr(descriptor)
-    tty.setraw(descriptor)
-    try:
-        yield
-    finally:
-        termios.tcsetattr(descriptor, termios.TCSADRAIN, previous_settings)
+    terminal_input = RawTerminalInput(sys.stdin.fileno())
+    with terminal_input:
+        yield terminal_input
+
+
+class RawTerminalInput:
+    """Own the terminal settings needed to leave and re-enter raw mode."""
+
+    def __init__(self, descriptor):
+        self._descriptor = descriptor
+        self._previous_settings = None
+
+    def __enter__(self):
+        self._previous_settings = termios.tcgetattr(self._descriptor)
+        tty.setraw(self._descriptor)
+        return self
+
+    def __exit__(self, _error_type, _error, _traceback):
+        previous_settings = self._previous_settings
+        assert previous_settings is not None
+        termios.tcsetattr(
+            self._descriptor, termios.TCSADRAIN, previous_settings
+        )
+        self._previous_settings = None
+        return False
+
+    def suspend(self):
+        previous_settings = self._previous_settings
+        if previous_settings is None:
+            message = "terminal input mode is not active"
+            raise RuntimeError(message)
+        termios.tcsetattr(
+            self._descriptor, termios.TCSADRAIN, previous_settings
+        )
+        try:
+            os.kill(0, signal.SIGTSTP)
+        finally:
+            tty.setraw(self._descriptor)
 
 
 def read_input(
@@ -48,7 +81,7 @@ def read_input(
     *,
     defer_submission=False,
     stop=None,
-    input_is_raw=False,
+    terminal_input=None,
     interrupt=None,
 ):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
@@ -63,7 +96,7 @@ def read_input(
             renderer,
             defer_submission=defer_submission,
             stop=stop,
-            input_is_raw=input_is_raw,
+            terminal_input=terminal_input,
             interrupt=interrupt,
         ).read()
     finally:
@@ -150,6 +183,12 @@ class TerminalRenderer:
 
     def cancel(self):
         self._send(("cancel",), wait=True)
+
+    def suspend(self):
+        self._send(("suspend",), wait=True)
+
+    def resume(self):
+        self._send(("resume",), wait=True)
 
     def _send(self, command, *, wait=False):
         self.start()
@@ -275,6 +314,10 @@ class TerminalRenderer:
             elif name == "cancel":
                 self._erase_editor()
                 self._stop_editing()
+            elif name == "suspend":
+                self._suspend_editing()
+            elif name == "resume":
+                self._resume_editing()
             elif name == "close":
                 if self._is_editing:
                     self._erase_editor()
@@ -298,6 +341,26 @@ class TerminalRenderer:
         self._write("\x1b[?2004l\x1b[<u")
         self._is_editing = False
         self._overlay_is_visible = False
+
+    def _suspend_editing(self):
+        if not self._is_editing:
+            return
+        self._erase_editor()
+        self._stop_editing()
+
+    def _resume_editing(self):
+        if self._is_editing:
+            return
+        # Shell output written while Clive was stopped is intentionally
+        # left in place. The shell resumes jobs at the start of a fresh
+        # line, which becomes the renderer's new output anchor.
+        self._output_column = 0
+        self._output_wrap_pending = False
+        self._overlay_cursor_rows = 0
+        self._overlay_is_visible = False
+        self._is_editing = True
+        self._write("\x1b[>1u\x1b[?2004h")
+        self._draw_snapshot()
 
     def _submit(self, defer):
         if defer:
@@ -536,7 +599,7 @@ class TerminalEditor:
         *,
         defer_submission,
         stop,
-        input_is_raw,
+        terminal_input,
         interrupt=None,
     ):
         self._prompt = prompt.replace("\x01", "").replace("\x02", "")
@@ -549,7 +612,7 @@ class TerminalEditor:
         self._editing_finished = False
         self._defer_submission = defer_submission
         self._stop = stop
-        self._input_is_raw = input_is_raw
+        self._terminal_input = terminal_input
         self._interrupt = interrupt
 
     def _abandon_request(self):
@@ -561,28 +624,24 @@ class TerminalEditor:
         return self._interrupt is not None and self._interrupt()
 
     def read(self):
+        if self._terminal_input is not None:
+            return self._read(self._terminal_input)
+        with raw_terminal_input() as terminal_input:
+            return self._read(terminal_input)
+
+    def _read(self, terminal_input):
         input_descriptor = sys.stdin.fileno()
-        previous_settings = None
-        if not self._input_is_raw:
-            previous_settings = termios.tcgetattr(input_descriptor)
-            tty.setraw(input_descriptor)
         try:
             self._renderer.start_editing(self._prompt)
             self._render()
             while True:
                 key = self._read_key(input_descriptor)
-                result = self._handle_key(key)
+                result = self._handle_key(key, terminal_input)
                 if result is not None:
                     return result
         finally:
-            try:
-                if not self._editing_finished:
-                    self._renderer.cancel()
-            finally:
-                if previous_settings is not None:
-                    termios.tcsetattr(
-                        input_descriptor, termios.TCSADRAIN, previous_settings
-                    )
+            if not self._editing_finished:
+                self._renderer.cancel()
 
     def _read_key(self, descriptor):
         if self._stop is not None:
@@ -613,7 +672,7 @@ class TerminalEditor:
             b"[3~": "DELETE",
         }.get(sequence, _decode_csi_u_key(sequence))
 
-    def _handle_key(self, key):
+    def _handle_key(self, key, terminal_input):
         if key == "STOP":
             self._cancel()
             raise InputStopped
@@ -635,6 +694,13 @@ class TerminalEditor:
                 self._insert("\n", render=False)
                 return None
             return self._submit()
+        if key == CTRL_Z and not self._is_pasting:
+            self._renderer.suspend()
+            try:
+                terminal_input.suspend()
+            finally:
+                self._renderer.resume()
+            return None
         if key == CTRL_C:
             if self._abandon_request():
                 return None

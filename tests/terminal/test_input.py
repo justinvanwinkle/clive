@@ -3,6 +3,7 @@ import fcntl
 import os
 import pty
 import select
+import signal
 import struct
 import subprocess
 import sys
@@ -14,7 +15,10 @@ from contextlib import suppress
 import pyte
 import pytest
 
+from clive.constants import CTRL_Z
 from clive.constants import INTERRUPT_KEY_BYTES
+from clive.terminal.input import RawTerminalInput
+from clive.terminal.input import TerminalEditor
 
 ENTRY_BACKGROUND = b"\x1b[48;2;24;24;24m"
 ERASE_TO_LINE_END = b"\x1b[K"
@@ -238,6 +242,69 @@ def test_control_c_clears_input_without_leaving_editor():
     assert return_code == 0, output.decode(errors="replace")
     assert b"RESULT='kept'" in output
     assert b"KeyboardInterrupt" not in output
+
+
+def test_control_z_suspends_and_preserves_the_draft():
+    events = []
+
+    class Renderer:
+        def suspend(self):
+            events.append("renderer-suspend")
+
+        def resume(self):
+            events.append("renderer-resume")
+
+    class TerminalInput:
+        def suspend(self):
+            events.append("process-suspend")
+
+    editor = TerminalEditor(
+        "",
+        Renderer(),
+        defer_submission=False,
+        stop=None,
+        terminal_input=TerminalInput(),
+    )
+    editor._characters = list("draft")
+    editor._cursor = len(editor._characters)
+
+    assert editor._handle_key(CTRL_Z, editor._terminal_input) is None
+    assert events == [
+        "renderer-suspend",
+        "process-suspend",
+        "renderer-resume",
+    ]
+    assert "".join(editor._characters) == "draft"
+
+
+def test_raw_terminal_suspend_restores_settings_around_stop(monkeypatch):
+    previous_settings = [1, 2, 3, 4, 5, 6, [7]]
+    events = []
+    terminal_input = RawTerminalInput(12)
+    terminal_input._previous_settings = previous_settings
+
+    monkeypatch.setattr(
+        termios,
+        "tcsetattr",
+        lambda descriptor, when, settings: events.append(
+            ("restore", descriptor, when, settings)
+        ),
+    )
+    monkeypatch.setattr(
+        os, "kill", lambda process, sig: events.append(("stop", process, sig))
+    )
+    monkeypatch.setattr(
+        "clive.terminal.input.tty.setraw",
+        lambda descriptor: events.append(("raw", descriptor)),
+    )
+
+    terminal_input.suspend()
+
+    assert events == [
+        ("restore", 12, termios.TCSADRAIN, previous_settings),
+        ("stop", 0, signal.SIGTSTP),
+        ("raw", 12),
+    ]
 
 
 def test_csi_u_control_sequence_is_handled_instead_of_inserted():

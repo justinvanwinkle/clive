@@ -217,7 +217,7 @@ def _run_interactive_session(
         target=run_worker, name="session-worker", daemon=True
     )
     try:
-        with redirect_stdout(renderer), raw_terminal_input():
+        with redirect_stdout(renderer), raw_terminal_input() as terminal_input:
             renderer.start()
             worker.start()
             ready.wait()
@@ -229,7 +229,7 @@ def _run_interactive_session(
                         renderer=renderer,
                         defer_submission=True,
                         stop=stop,
-                        input_is_raw=True,
+                        terminal_input=terminal_input,
                         interrupt=abandon_request,
                     )
                 except InputStopped:

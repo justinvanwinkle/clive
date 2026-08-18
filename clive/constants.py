@@ -22,6 +22,7 @@ BRIGHTEST_CHANNEL = 255
 
 CTRL_C = "\x03"
 CTRL_D = "\x04"
+CTRL_Z = "\x1a"
 ESCAPE = "\x1b"
 BACKSPACE = "\x08"
 DELETE_BACKWARD = "\x7f"
