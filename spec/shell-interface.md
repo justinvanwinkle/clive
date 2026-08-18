@@ -82,11 +82,14 @@ panels.
   `$XDG_CACHE_HOME/clive/carpet.sqlite3`, falling back to
   `~/.cache/clive/carpet.sqlite3` when the XDG value is unavailable. Sessions
   join in creation order and contribute their terminal width to one shared
-  one-dimensional box without adding another packet. Each process independently
-  replays timestamped join, resize, and leave events, computes the common state
-  from wall-clock time, and renders only its own segment. A join appends empty
-  space; a resize inserts or removes space at that segment's right edge; a
-  leave excises that segment and joins the surviving sides. Processes heartbeat
+  one-dimensional box without adding another packet. Added cells extend the
+  physical domain at the existing cell scale; they do not stretch the existing
+  space. Wave evolution therefore scales with the inverse square of the total
+  width. Each process independently replays timestamped join, resize, and leave
+  events, computes the common state from wall-clock time, and renders only its
+  own segment. A join appends empty space; a resize inserts or removes space at
+  that segment's right edge; a leave excises that segment and joins the
+  surviving sides. Processes heartbeat
   while active and periodically refresh their position, so crashed sessions are
   eventually removed. Any coordination or simulation error silently and
   permanently falls back to the existing single-window carpet for that process.
@@ -161,7 +164,52 @@ panels.
   `timeout_seconds`. A local entry has type `local` and requires a non-empty
   string-array `command`; it may have a `cwd` and string-table `environment`.
   A remote entry has type `remote` and requires a string `url`; it may have a
-  string-table `headers`. MCP transport and tool integration are `PLANNED`.
+  string-table `headers` and a non-empty string `user_agent`.
+- Enabled local MCP servers are started in the workspace and communicate using
+  newline-delimited JSON-RPC over standard input and output. Their configured
+  environment is merged over Clive's environment, and a relative `cwd` is
+  resolved from the workspace. Enabled remote servers use MCP Streamable HTTP;
+  legacy HTTP+SSE transport is not attempted. Non-loopback cleartext HTTP URLs
+  are rejected.
+- Clive initializes each enabled server, sends the initialized notification,
+  follows paginated `tools/list` cursors, and exposes each tool as
+  `SERVER_TOOL`. Characters outside ASCII letters, digits, `_`, and `-` become
+  `_`. A collision rejects that server rather than silently replacing a tool.
+  Disabled and unavailable servers contribute no tools and do not prevent
+  built-in tools or other MCP servers from operating.
+- Startup launches every enabled MCP server on its own background thread and
+  does not wait for connection, authentication, initialization, or tool
+  discovery. A server's tools become available atomically after discovery and
+  are offered beginning with the next provider request. Shutdown does not wait
+  for a startup attempt still bounded by its configured timeout; if that attempt
+  later succeeds, its connection is immediately closed instead of being
+  published into the closed session.
+- The model is always offered an `mcp_status` command. It takes no arguments
+  and reports every configured server as `disabled`, `connecting`, `connected`,
+  or `failed`. Connected entries include their discovered tool count and server
+  information; failed entries include the startup error. This command remains
+  available while servers start and when no external tools are available.
+- `timeout_seconds` bounds startup, protocol requests, OAuth metadata and token
+  requests, and the browser callback wait. On shutdown Clive terminates local
+  servers and sends HTTP `DELETE` for established remote sessions.
+- Remote requests honor configured headers and the MCP session ID. A `401`
+  starts MCP OAuth: Clive follows protected-resource and authorization-server
+  metadata, dynamically registers a public client, opens an Authorization Code
+  with PKCE flow using a temporary loopback callback, and exchanges the code.
+  Credentials are stored by server name and exact URL in
+  `$XDG_DATA_HOME/clive/mcp-auth.json`, falling back to
+  `~/.local/share/clive/mcp-auth.json`, with mode `0600`. Expired access tokens
+  are refreshed before use when a refresh token is available. A changed URL
+  never receives credentials stored for the old URL.
+- Every remote MCP transport, OAuth discovery, registration, and token request
+  sends `User-Agent: clive/VERSION (cli)`. A remote server's `user_agent`
+  setting overrides this default for that server. For compatibility, a
+  case-insensitive `User-Agent` entry in `headers` also overrides the default
+  when `user_agent` is absent; `user_agent` takes precedence when both exist.
+- MCP text content is returned as tool output. Other content is serialized as
+  JSON, and structured content is serialized when ordinary content is empty.
+  MCP error results remain visible to the model. Prompts, resources, sampling,
+  elicitation, and legacy SSE transport are `PLANNED`.
 - The configuration key `session_root` sets the directory under which Clive
   stores session output. A relative path is relative to the configuration file,
   a path beginning with `~/` is relative to the user's home directory, and an
@@ -203,10 +251,15 @@ panels.
   The log records an ISO-style timestamp, severity, process and thread,
   logger, source location, and message. It rotates at 100 MiB, retains up to
   ten rolled files, and compresses each rolled file with zstd as
-  `clive.log.N.zst`. Debug-level operational events cover session setup,
+  `clive.log.N.zst`. The default logging level is `INFO`. Operational events
+  cover session setup,
   input routing, provider and HTTP request lifecycles, response usage, tool
   rounds and operations, shell subprocesses, compaction, cancellation, and
-  errors. Request and response payload content is not logged.
+  errors. Detailed debug events also cover transcript and conversation writes,
+  terminal renderer commands, file operations, tool request IDs and byte
+  counts, mode dispatch, language-server processes and protocol requests, and
+  managed executable downloads. Request and response payload content is not
+  logged.
 - Each session directory also contains `prefix.log`, a semantic XML transcript
   with a newline after every complete interaction fragment. Presentation that
   depends on the terminal, including edit line-number gutters and colors, is

@@ -13,6 +13,8 @@ from clive.providers.http import Cancellation
 from clive.session.history import message_item
 from clive.session.history import roll_conversation
 
+log = logging.getLogger(__name__)
+
 
 class BackgroundCompaction:
     """Generate summaries off-thread and install them between turns."""
@@ -35,10 +37,7 @@ class BackgroundCompaction:
                 return False
             snapshot = tuple(conversation)
             keep_index = _keep_index(
-                snapshot,
-                request_items,
-                input_tokens,
-                self._target_tokens,
+                snapshot, request_items, input_tokens, self._target_tokens
             )
             if keep_index <= 0:
                 return False
@@ -52,7 +51,7 @@ class BackgroundCompaction:
             )
             self._thread = thread
             thread.start()
-        logging.getLogger(__name__).info(
+        log.info(
             "compaction started input_tokens=%d snapshot_items=%d "
             "retained_from=%d",
             input_tokens,
@@ -68,7 +67,7 @@ class BackgroundCompaction:
             return None
         snapshot, keep_index, summary_item, error = result
         if error is not None:
-            logging.getLogger(__name__).error("compaction failed: %s", error)
+            log.error("compaction failed: %s", error)
             return {"error": error}
         if tuple(conversation[: len(snapshot)]) != snapshot:
             return {"error": "conversation changed before compaction install"}
@@ -79,7 +78,7 @@ class BackgroundCompaction:
         ]
         archive = roll_conversation(self._conversation_log, compacted)
         conversation[:] = compacted
-        logging.getLogger(__name__).info(
+        log.info(
             "compaction installed archive=%s compacted_items=%d",
             archive,
             len(compacted),
@@ -93,7 +92,7 @@ class BackgroundCompaction:
         if thread is None:
             return
         assert cancel is not None
-        logging.getLogger(__name__).info("cancelling active compaction")
+        log.info("cancelling active compaction")
         cancel.cancel()
         thread.join()
 
@@ -145,8 +144,7 @@ def _generate_summary(model_client, items, cancel):
     serialized = json.dumps(items, indent=2)
     prompt = f"{COMPACTION_PROMPT}\n\n{serialized}"
     response = model_client.stream_response(
-        [message_item("user", f"<user>{escape(prompt)}</user>")],
-        cancel=cancel,
+        [message_item("user", f"<user>{escape(prompt)}</user>")], cancel=cancel
     )
     while True:
         try:

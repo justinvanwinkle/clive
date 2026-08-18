@@ -1,8 +1,11 @@
 import json
+import logging
 import os
 import tempfile
 
 from clive.constants import CONVERSATION_LOG_FILENAME
+
+log = logging.getLogger(__name__)
 
 _INPUT_HISTORY = []
 _RESTART_HISTORY_FILE = ".restart-history.json"
@@ -25,6 +28,7 @@ def restore_history(values):
 
 
 def append_prefix(prefix_log, text):
+    log.debug("transcript append bytes=%d", len(text.encode("utf-8")))
     prefix_log.seek(0, os.SEEK_END)
     prefix_log.write(text.encode("utf-8"))
     prefix_log.flush()
@@ -56,11 +60,23 @@ def append_interaction(
         append_prefix_fragment(prefix_log, fragment)
     conversation.append(item)
     write_jsonl(conversation_log, item)
+    log.debug(
+        "conversation item appended kind=%s role=%s total_items=%d",
+        item.get("type", "message"),
+        item.get("role"),
+        len(conversation),
+    )
 
 
-def write_jsonl(log, value):
-    log.write(f"{json.dumps(value, separators=(',', ':'))}\n")
-    log.flush()
+def write_jsonl(stream, value):
+    record = f"{json.dumps(value, separators=(',', ':'))}\n"
+    stream.write(record)
+    stream.flush()
+    log.debug(
+        "JSONL record written file=%s bytes=%d",
+        getattr(stream, "name", "<memory>"),
+        len(record.encode("utf-8")),
+    )
 
 
 def load_conversation(conversation_path):

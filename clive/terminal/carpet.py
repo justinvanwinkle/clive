@@ -113,9 +113,18 @@ class WaitIndicator:
 class Carpet:
     """One revival of a packet in a box, rendered a row at a time."""
 
-    def __init__(self, width, config, amplitudes=None):
+    def __init__(
+        self,
+        width,
+        config,
+        amplitudes=None,
+        reference_width=None,
+    ):
         self._width = width
         self._config = config
+        if reference_width is None:
+            reference_width = width
+        self._phase_scale = (reference_width / width) ** 2
         self._background = tuple(config.baseline_rgb)
         self._positions = [(index + 0.5) / width for index in range(width)]
         if amplitudes is None:
@@ -189,7 +198,15 @@ class Carpet:
 
     def _amplitudes(self, phase):
         turned = [
-            coefficient * cmath.exp(-2j * math.pi * mode * mode * phase)
+            coefficient
+            * cmath.exp(
+                -2j
+                * math.pi
+                * mode
+                * mode
+                * phase
+                * self._phase_scale
+            )
             for mode, coefficient in zip(
                 self._modes, self._coefficients, strict=True
             )
@@ -256,6 +273,7 @@ class LinkedCarpet:
         self._signature = None
         self._carpet = None
         self._epoch = None
+        self._reference_width = None
         self._members = {}
 
     def row(self, rows, wall_time):
@@ -282,6 +300,7 @@ class LinkedCarpet:
     def _rebuild(self, rows):
         self._carpet = None
         self._epoch = None
+        self._reference_width = None
         self._members = {}
         for _, wall_time, member_id, kind, width in rows:
             if kind == "join":
@@ -298,6 +317,7 @@ class LinkedCarpet:
             self._members[member_id] = width
             self._carpet = Carpet(width, self._config)
             self._epoch = wall_time
+            self._reference_width = width
             return
         amplitudes = self._state_at(wall_time)
         offset = 0
@@ -327,8 +347,14 @@ class LinkedCarpet:
         if not amplitudes:
             self._carpet = None
             self._epoch = None
+            self._reference_width = None
             return
-        self._carpet = Carpet(len(amplitudes), self._config, amplitudes)
+        self._carpet = Carpet(
+            len(amplitudes),
+            self._config,
+            amplitudes,
+            reference_width=self._reference_width,
+        )
         self._epoch = wall_time
 
     def _state_at(self, wall_time):

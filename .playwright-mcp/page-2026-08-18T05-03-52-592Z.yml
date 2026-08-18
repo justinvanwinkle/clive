@@ -1,0 +1,13 @@
+- banner [ref=f4e2]:
+  - button "Skip to content" [ref=f4e3] [cursor=pointer]
+  - button "Accessibility Feedback" [ref=f4e6] [cursor=pointer]
+  - generic [ref=f4e9]:
+    - link [ref=f4e10] [cursor=pointer]:
+      - /url: /?FORM=Z9FD1
+      - heading "Back to Bing search" [level=1] [ref=f4e11]
+    - search [ref=f4e12]:
+      - button "Search" [ref=f4e15] [cursor=pointer]
+      - searchbox "Enter your search here - Search suggestions will show as you type" [ref=f4e16]: "\"justin van winkle\""
+      - generic [ref=f4e17] [cursor=pointer]
+      - button "Search using an image" [ref=f4e22] [cursor=pointer]
+  - complementary "Account Rewards and Preferences"

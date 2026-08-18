@@ -2,6 +2,7 @@
 
 import json
 import logging
+import time
 from importlib.metadata import version
 from pathlib import Path
 
@@ -11,6 +12,8 @@ from clive.mode_router import ModeRouter
 from clive.modes.base_text import BaseTextMode
 from clive.tools.shell import DEFAULT_MAX_SHELL_OUTPUT_BYTES
 from clive.tools.shell import ShellExecutor
+
+log = logging.getLogger(__name__)
 
 PROTOCOL_VERSION = "2025-06-18"
 
@@ -157,7 +160,7 @@ class BuiltinToolServer:
     def handle_request(self, request, cancel=None):
         response = {"jsonrpc": "2.0", "id": request.get("id")}
         method = request["method"]
-        logging.getLogger(__name__).debug(
+        log.debug(
             "tool server request id=%s method=%s", request.get("id"), method
         )
         if method == "initialize":
@@ -197,8 +200,7 @@ class BuiltinToolServer:
 
     def _call_tool(self, params, cancel):
         name = params["name"]
-        logger = logging.getLogger(__name__)
-        logger.info("tool dispatch starting name=%s", name)
+        log.info("tool dispatch starting name=%s", name)
         if name in {"read_screen", "tty_info"}:
             return self._call_terminal_tool(name, params.get("arguments"))
         if name != "fs":
@@ -213,7 +215,7 @@ class BuiltinToolServer:
             return _argument_error("every operation must be an object")
         changes = []
         results = []
-        logger.info("fs batch starting operations=%d", len(ops))
+        log.info("fs batch starting operations=%d", len(ops))
         for op in ops:
             results.append(self._execute(op, changes, cancel))
             if cancel is not None and cancel.is_cancelled:
@@ -221,7 +223,7 @@ class BuiltinToolServer:
         if changes:
             self._add_diagnostics(results, changes)
         payload = {"execution": "sequential", "results": results}
-        logger.info(
+        log.info(
             "fs batch completed operations=%d changes=%d cancelled=%s",
             len(results),
             len(changes),
@@ -253,14 +255,11 @@ class BuiltinToolServer:
         if key in self._used_keys:
             return {"key": key, "status": "error", "reason": "duplicate key"}
         self._used_keys.add(key)
-        logger = logging.getLogger(__name__)
-        logger.debug(
-            "fs operation starting key=%s action=%s", key, op.get("op")
-        )
+        log.debug("fs operation starting key=%s action=%s", key, op.get("op"))
         try:
             result = self._dispatch(key, op, changes, cancel)
         except (OSError, ValueError, ModeError) as error:
-            logger.exception(
+            log.exception(
                 "fs operation failed key=%s action=%s", key, op.get("op")
             )
             return {
@@ -268,7 +267,7 @@ class BuiltinToolServer:
                 "status": "error",
                 "reason": f"{type(error).__name__}: {error}",
             }
-        logger.debug(
+        log.debug(
             "fs operation completed key=%s action=%s status=%s",
             key,
             op.get("op"),
@@ -363,9 +362,16 @@ class ToolClient:
         ]
 
     def call(self, name, arguments_text, cancel=None):
+        started = time.monotonic()
+        log.info(
+            "tool invocation received name=%s argument_bytes=%d",
+            name,
+            len(arguments_text.encode("utf-8")),
+        )
         try:
             arguments = json.loads(arguments_text)
         except ValueError as error:
+            log.warning("tool arguments invalid name=%s: %s", name, error)
             return json.dumps({
                 "error": f"arguments are not valid JSON: {error}"
             })
@@ -377,13 +383,23 @@ class ToolClient:
             for content in result["content"]
             if content["type"] == "text"
         ]
-        return "\n".join(parts)
+        output = "\n".join(parts)
+        log.info(
+            "tool invocation finished name=%s output_bytes=%d elapsed_ms=%d",
+            name,
+            len(output.encode("utf-8")),
+            int((time.monotonic() - started) * 1000),
+        )
+        return output
 
     def _request(self, method, params, cancel=None):
         self._next_id += 1
+        request_id = self._next_id
+        started = time.monotonic()
+        log.debug("tool client request id=%d method=%s", request_id, method)
         request = {
             "jsonrpc": "2.0",
-            "id": self._next_id,
+            "id": request_id,
             "method": method,
             "params": params,
         }
@@ -393,8 +409,20 @@ class ToolClient:
         )
         if "error" in response:
             message = response["error"]["message"]
+            log.error(
+                "tool client request failed id=%d method=%s: %s",
+                request_id,
+                method,
+                message,
+            )
             error_message = f"tool server error: {message}"
             raise RuntimeError(error_message)
+        log.debug(
+            "tool client request finished id=%d method=%s elapsed_ms=%d",
+            request_id,
+            method,
+            int((time.monotonic() - started) * 1000),
+        )
         return response["result"]
 
 

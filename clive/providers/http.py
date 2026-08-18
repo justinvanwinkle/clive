@@ -17,6 +17,8 @@ from urllib.request import urlopen
 
 from clive.constants import LOOPBACK_HOSTS
 
+log = logging.getLogger(__name__)
+
 
 class HttpError(RuntimeError):
     def __init__(self, status, body):
@@ -49,7 +51,7 @@ class Cancellation:
             return self._cancelled
 
     def cancel(self):
-        logging.getLogger(__name__).info("HTTP cancellation requested")
+        log.info("HTTP cancellation requested")
         with self._lock:
             self._cancelled = True
             peer = self._socket
@@ -142,8 +144,7 @@ def _cancellable_opener(cancel):
 
 
 def get_json(url, *, timeout, headers=None):
-    logger = logging.getLogger(__name__)
-    logger.debug("HTTP GET starting url=%s timeout=%s", url, timeout)
+    log.debug("HTTP GET starting url=%s timeout=%s", url, timeout)
     _validate_http_url(url)
     request = Request(  # noqa: S310 -- URL validated above.
         url, headers=headers or {}, method="GET"
@@ -155,18 +156,17 @@ def get_json(url, *, timeout, headers=None):
             value = json.load(response)
     except HTTPError as error:
         error_body = _read_error_body(error)
-        logger.exception("HTTP GET failed url=%s status=%d", url, error.code)
+        log.exception("HTTP GET failed url=%s status=%d", url, error.code)
         raise HttpError(error.code, error_body) from error
     if not isinstance(value, dict):
         message = "expected JSON object"
         raise TypeError(message)
-    logger.debug("HTTP GET completed url=%s", url)
+    log.debug("HTTP GET completed url=%s", url)
     return value
 
 
 def request_json(url, *, body, headers, timeout):
-    logger = logging.getLogger(__name__)
-    logger.debug(
+    log.debug(
         "HTTP POST starting url=%s bytes=%d timeout=%s", url, len(body), timeout
     )
     _validate_http_url(url)
@@ -182,13 +182,13 @@ def request_json(url, *, body, headers, timeout):
                 value = json.load(decoded_response)
     except HTTPError as error:
         error_body = _read_error_body(error)
-        logger.exception("HTTP POST failed url=%s status=%d", url, error.code)
+        log.exception("HTTP POST failed url=%s status=%d", url, error.code)
         raise HttpError(error.code, error_body) from error
 
     if not isinstance(value, dict):
         message = "expected JSON object"
         raise TypeError(message)
-    logger.debug("HTTP POST completed url=%s", url)
+    log.debug("HTTP POST completed url=%s", url)
     return value
 
 
@@ -196,7 +196,6 @@ def request_json(url, *, body, headers, timeout):
 def open_json_stream(
     url, *, payload, headers, timeout, cancel, request_encoding="zstd"
 ):
-    logger = logging.getLogger(__name__)
     json_body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     if request_encoding == "zstd":
         body = zstd.compress(json_body, level=4)
@@ -211,7 +210,7 @@ def open_json_stream(
         "Content-Type": "application/json",
         **headers,
     }
-    logger.info(
+    log.info(
         "HTTP stream opening url=%s encoding=%s json_bytes=%d "
         "request_bytes=%d timeout=%s",
         url,
@@ -236,9 +235,7 @@ def open_json_stream(
             response = opener.open(request, timeout=timeout)
     except HTTPError as error:
         error_body = _read_error_body(error)
-        logger.exception(
-            "HTTP stream rejected url=%s status=%d", url, error.code
-        )
+        log.exception("HTTP stream rejected url=%s status=%d", url, error.code)
         raise HttpError(error.code, error_body) from error
     except Exception as error:
         # Abandoning during the connection or the wait for headers tears
@@ -248,7 +245,7 @@ def open_json_stream(
         raise
     if cancel is not None:
         cancel.attach(response)
-    logger.info(
+    log.info(
         "HTTP stream connected url=%s status=%s response_encoding=%s",
         url,
         getattr(response, "status", None),
@@ -269,7 +266,7 @@ def open_json_stream(
             cancel.detach()
         with suppress(OSError, ValueError):
             response.close()
-        logger.debug("HTTP stream closed url=%s", url)
+        log.debug("HTTP stream closed url=%s", url)
     # Shutting the socket down can also end the body cleanly rather than
     # raising, which would otherwise read as a truncated response.
     if cancel is not None and cancel.is_cancelled:

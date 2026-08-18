@@ -453,6 +453,32 @@ def test_shell_tool_output_replays_from_its_reference(tmp_path, capsys):
     assert "\ufffd" not in rendered
 
 
+def test_replayed_plain_shell_output_does_not_inherit_clive_color(tmp_path):
+    output_path = tmp_path / "command_outputs" / "AAAAAAAA_output.log"
+    output_path.parent.mkdir()
+    output_path.write_text("plain output\n")
+    result = json.dumps({
+        "results": [
+            {
+                "key": "shell",
+                "status": "ok",
+                "output_path": str(output_path),
+                "displayed_bytes": len(b"plain output\n"),
+                "max_output_bytes": 200_000,
+            }
+        ]
+    })
+    transcript = tmp_path / "prefix.log"
+    transcript.write_text(f"{tool_call_message('fs', result)}\n")
+    output = io.StringIO()
+
+    replay_transcript(transcript, color=True, stream=output)
+
+    rendered = output.getvalue()
+    assert "\x1b[38;2;220;180;80mfs: shell ok" in rendered
+    assert "\x1b[0mplain output\n" in rendered
+
+
 def test_tool_output_prefers_semantic_diff():
     output = json.dumps({
         "results": [

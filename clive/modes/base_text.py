@@ -1,4 +1,5 @@
 import difflib
+import logging
 from pathlib import Path
 
 from clive.constants import UNIFIED_DIFF_NULL_PATH
@@ -7,6 +8,8 @@ from clive.editing.patch import parse_document
 from clive.editing.patch import PatchError
 from clive.editing.undo import UndoConflict
 from clive.editing.undo import UndoUnavailable
+
+log = logging.getLogger(__name__)
 
 MAX_READ_BYTES = 200_000
 
@@ -18,6 +21,7 @@ class BaseTextMode:
         self._served = {}
 
     def read(self, key, path_value):
+        log.debug("file read starting key=%s path=%s", key, path_value)
         if not path_value:
             return {
                 "key": key,
@@ -28,6 +32,12 @@ class BaseTextMode:
         if not path.is_file():
             return {"key": key, "status": "missing", "path": path_value}
         data = path.read_bytes()
+        log.debug(
+            "file read loaded key=%s path=%s bytes=%d",
+            key,
+            path_value,
+            len(data),
+        )
         if len(data) > MAX_READ_BYTES:
             return {
                 "key": key,
@@ -47,6 +57,7 @@ class BaseTextMode:
             }
         served = self._served.get(str(path))
         if served == content:
+            log.debug("file read unchanged key=%s path=%s", key, path_value)
             return {"key": key, "status": "unchanged", "path": path_value}
         self._served[str(path)] = content
         if served is None:
@@ -70,6 +81,12 @@ class BaseTextMode:
         }
 
     def patch(self, key, document, changes):
+        document_bytes = (
+            len(document.encode("utf-8")) if isinstance(document, str) else None
+        )
+        log.info(
+            "file patch starting key=%s document_bytes=%s", key, document_bytes
+        )
         if not isinstance(document, str):
             return {
                 "key": key,
@@ -82,7 +99,14 @@ class BaseTextMode:
             return {"key": key, "status": "malformed", "reason": str(error)}
         records = []
         files = []
+        log.info("file patch parsed key=%s sections=%d", key, len(sections))
         for section in sections:
+            log.debug(
+                "file patch section key=%s action=%s path=%s",
+                key,
+                section["action"],
+                section["path"],
+            )
             try:
                 result = self._apply_section(section, records, changes)
             except OSError as error:
@@ -110,6 +134,13 @@ class BaseTextMode:
         diff = "".join(file.get("diff", "") for file in files)
         if diff:
             result["diff"] = diff
+        log.info(
+            "file patch finished key=%s status=%s files=%d undoable=%s",
+            key,
+            status,
+            len(files),
+            undoable,
+        )
         return result
 
     def _apply_section(self, section, records, changes):
@@ -197,11 +228,14 @@ class BaseTextMode:
         }
 
     def undo(self, key, of, changes):
+        log.info("file undo starting key=%s target=%s", key, of)
         try:
             reverted_changes = self._undo_manager.undo(of)
         except UndoUnavailable as error:
+            log.warning("file undo unavailable key=%s target=%s", key, of)
             return {"key": key, "status": "error", "reason": str(error)}
         except UndoConflict as error:
+            log.warning("file undo conflict key=%s target=%s", key, of)
             return {"key": key, "status": "conflict", "reason": str(error)}
         files = []
         for change in reverted_changes:
@@ -230,12 +264,16 @@ class BaseTextMode:
                 "status": "reverted",
                 "diff": diff,
             })
-        return {
+        result = {
             "key": key,
             "status": "reverted",
             "files": files,
             "diff": "".join(file["diff"] for file in files),
         }
+        log.info(
+            "file undo finished key=%s target=%s files=%d", key, of, len(files)
+        )
+        return result
 
     def _write(self, path, content, records, changes, *, before, kind):
         path.parent.mkdir(parents=True, exist_ok=True)

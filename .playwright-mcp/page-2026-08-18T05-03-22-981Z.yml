@@ -1,0 +1,47 @@
+- generic [active] [ref=e1]:
+  - banner [ref=e2]:
+    - button "Skip to content" [ref=e3] [cursor=pointer]
+    - button "Accessibility Feedback" [ref=e6] [cursor=pointer]
+    - generic [ref=e9]:
+      - link [ref=e10] [cursor=pointer]:
+        - /url: /?FORM=Z9FD1
+        - heading "Back to Bing search" [level=1] [ref=e11]
+      - search [ref=e12]:
+        - button "Search" [ref=e15] [cursor=pointer]
+        - searchbox "Enter your search here - Search suggestions will show as you type" [ref=e16]: "\"justin van winkle\""
+        - button "Search using an image" [ref=e19] [cursor=pointer]
+    - complementary "Account Rewards and Preferences" [ref=e21]:
+      - button "Microsoft Rewards"
+      - link "Sign in" [ref=e22] [cursor=pointer]:
+        - /url: javascript:void(0)
+    - navigation "Search Filter" [ref=e24]:
+      - list [ref=e25]:
+        - listitem [ref=e26]:
+          - link "All" [ref=e27] [cursor=pointer]:
+            - /url: /?scope=web&FORM=HDRSC1
+        - listitem [ref=e28]:
+          - link "Search" [ref=e29] [cursor=pointer]:
+            - /url: /copilotsearch?q=%22justin+van+winkle%22&FORM=CSSCOP
+        - listitem [ref=e32]:
+          - link "Images" [ref=e33] [cursor=pointer]:
+            - /url: https://www.bing.com/ck/a?!&&p=f151906a97b2d08bcc33d2104effbaedf70dbbb28dbd4e3255f88bd3c79b5fb0JmltdHM9MTc4NjkyNDgwMA&ptn=3&ver=2&hsh=4&fclid=202babc8-b3c1-648b-3207-bc71b29e651b&u=a1L2ltYWdlcy9zZWFyY2g_cT0lMjJqdXN0aW4rdmFuK3dpbmtsZSUyMiZGT1JNPUhEUlNDMg&ntb=1
+        - listitem [ref=e34]:
+          - link "Videos" [ref=e35] [cursor=pointer]:
+            - /url: https://www.bing.com/ck/a?!&&p=af100c99331df7750b99d4110072e27cd7d11d2e88a7b8d3cb3fc3220839acceJmltdHM9MTc4NjkyNDgwMA&ptn=3&ver=2&hsh=4&fclid=202babc8-b3c1-648b-3207-bc71b29e651b&u=a1L3ZpZGVvcy9zZWFyY2g_cT0lMjJqdXN0aW4rdmFuK3dpbmtsZSUyMiZGT1JNPUhEUlNDMw&ntb=1
+        - listitem [ref=e36]:
+          - link "Maps" [ref=e37] [cursor=pointer]:
+            - /url: https://www.bing.com/ck/a?!&&p=848a26ce64b44f850ce5d76ce104eb503e1434ac0d7875d8aebebb9f957be042JmltdHM9MTc4NjkyNDgwMA&ptn=3&ver=2&hsh=4&fclid=202babc8-b3c1-648b-3207-bc71b29e651b&u=a1L21hcHM_cT0lMjJqdXN0aW4rdmFuK3dpbmtsZSUyMiZGT1JNPUhEUlNDNA&ntb=1
+        - listitem [ref=e38]:
+          - link "News" [ref=e39] [cursor=pointer]:
+            - /url: https://www.bing.com/ck/a?!&&p=ee6dd536db9a3573985b16255241d6203b67c7a92db9c5bee8fa7db073f79110JmltdHM9MTc4NjkyNDgwMA&ptn=3&ver=2&hsh=4&fclid=202babc8-b3c1-648b-3207-bc71b29e651b&u=a1L25ld3Mvc2VhcmNoP3E9JTIyanVzdGluK3Zhbit3aW5rbGUlMjImRk9STT1IRFJTQzY&ntb=1
+        - listitem [ref=e40]:
+          - button [ref=e41] [cursor=pointer]
+  - contentinfo [ref=e45]:
+    - generic [ref=e46]:
+      - list:
+        - listitem [ref=e47]:
+          - link "Privacy" [ref=e48] [cursor=pointer]:
+            - /url: https://www.bing.com/ck/a?!&&p=48c9a039b520ea7e56142a0bfaa208a5b24976166b8b7fc54da8142aa7681925JmltdHM9MTc4NjkyNDgwMA&ptn=3&ver=2&hsh=4&fclid=202babc8-b3c1-648b-3207-bc71b29e651b&u=a1aHR0cDovL2dvLm1pY3Jvc29mdC5jb20vZndsaW5rLz9MaW5rSWQ9NTIxODM5&ntb=1
+        - listitem [ref=e49]:
+          - link "Terms" [ref=e50] [cursor=pointer]:
+            - /url: https://www.bing.com/ck/a?!&&p=6f03c9ee9bc2a81c5fc61c1145ff15960259963a13308c4a43bb236abbee303cJmltdHM9MTc4NjkyNDgwMA&ptn=3&ver=2&hsh=4&fclid=202babc8-b3c1-648b-3207-bc71b29e651b&u=a1aHR0cDovL2dvLm1pY3Jvc29mdC5jb20vZndsaW5rLz9MaW5rSUQ9MjQ2MzM4&ntb=1

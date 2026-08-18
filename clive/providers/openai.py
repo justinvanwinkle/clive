@@ -4,6 +4,8 @@ from xml.sax.saxutils import escape
 from clive.providers.http import iter_server_sent_events
 from clive.providers.http import open_json_stream
 
+log = logging.getLogger(__name__)
+
 # Bounds a whole streamed answer, including a long reasoning pause
 # before the first token.
 STREAM_TIMEOUT_SECONDS = 300
@@ -40,8 +42,7 @@ class ResponsesClient:
         tools=None,
         cancel=None,
     ):
-        logger = logging.getLogger(__name__)
-        logger.info(
+        log.info(
             "OpenAI response starting model=%s input_items=%d tools=%d",
             model,
             len(input_items),
@@ -93,7 +94,7 @@ class ResponsesClient:
                         yield "</reasoning>\n"
                     yield delta
                 elif event_type == "response.failed":
-                    logger.error("OpenAI response failed")
+                    log.error("OpenAI response failed")
                     message = f"response failed: {event['response']['error']}"
                     raise RuntimeError(message)
                 elif event_type == "response.output_item.done":
@@ -111,7 +112,7 @@ class ResponsesClient:
                         raise RuntimeError(message)
                     if not completed_output:
                         completed = {**completed, "output": output_items}
-                    logger.info(
+                    log.info(
                         "OpenAI response completed id=%s output_items=%d",
                         completed.get("id"),
                         len(completed["output"]),

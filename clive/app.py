@@ -52,8 +52,12 @@ from clive.session.rendering import YELLOW
 from clive.terminal.output import filtered_terminal_output
 from clive.terminal.output import UrxvtOutputFilter
 from clive.terminal.screen import TerminalScreen
+from clive.tools.mcp import CombinedToolClient
+from clive.tools.mcp import ExternalMcpClient
 from clive.tools.server import BuiltinToolServer
 from clive.tools.server import ToolClient
+
+log = logging.getLogger(__name__)
 
 _RESTARTED_ENV = "_CLIVE_RESTARTED"
 _RESTART_SESSION_ENV = "_CLIVE_RESTART_SESSION"
@@ -75,9 +79,7 @@ class Config:
     def __init__(self, config_path, workspace, optional):
         self._config_path = config_path
         self._workspace = Path(workspace).resolve()
-        self._project_config_path = (
-            self._workspace / ".clive" / ".clive.toml"
-        )
+        self._project_config_path = self._workspace / ".clive" / ".clive.toml"
         self._optional = optional
         self._settings = None
         self._signatures = None
@@ -198,6 +200,9 @@ class ConfigView:
     def __getitem__(self, name):
         return getattr(self, name)
 
+    def as_dict(self):
+        return dict(self._settings)
+
 
 def require_free_threading():
     """Refuse a build with the GIL, which Clive's concurrency assumes off."""
@@ -289,18 +294,13 @@ def _run_configured(
         switch_notice = None
     else:
         session_directory = Path(restarted_session)
-        lease = _resume_session_lease(
-            session_directory, inherited_lock
-        )
+        lease = _resume_session_lease(session_directory, inherited_lock)
         conversation, switch_notice = _restore_session(
             config, session_directory
         )
     configure_logging(session_directory)
-    logger = logging.getLogger("clive")
-    logger.info(
-        "session opened directory=%s restoring=%s",
-        session_directory,
-        restoring,
+    log.info(
+        "session opened directory=%s restoring=%s", session_directory, restoring
     )
     with lease:
         try:
@@ -314,9 +314,9 @@ def _run_configured(
                 lease,
             )
         except BaseException:
-            logger.exception("session failed")
+            log.exception("session failed")
             raise
-        logger.info("session closed")
+        log.info("session closed")
         return result
 
 
@@ -329,8 +329,7 @@ def _run_leased_session(
     switch_notice,
     lease,
 ):
-    logger = logging.getLogger(__name__)
-    logger.debug(
+    log.debug(
         "composing session provider=%s model=%s tools_enabled=%s",
         config.provider,
         config[config.provider]["model"],
@@ -353,7 +352,7 @@ def _run_leased_session(
     secondary_conversations = _prepare_ai_registry(
         session_directory, ai_definitions, restoring
     )
-    logger.info(
+    log.info(
         "AI registry prepared count=%d names=%s",
         len(ai_definitions),
         ",".join(item["name"] for item in ai_definitions),
@@ -362,7 +361,7 @@ def _run_leased_session(
     tool_client, modes = _compose_tools(
         config, model_client, session_directory, terminal_screen
     )
-    logger.info(
+    log.info(
         "tools composed enabled=%s modes=%d",
         tool_client is not None,
         len(modes),
@@ -397,6 +396,8 @@ def _run_leased_session(
         ):
             for mode in modes:
                 mode_stack.enter_context(mode)
+            if tool_client is not None:
+                mode_stack.callback(tool_client.close)
             secondary_sessions = []
             compaction_target = (
                 config.compaction["target_tokens"]
@@ -468,9 +469,7 @@ def _run_leased_session(
                     ai_session.close()
     except RestartRequested:
         _restart_process(
-            session_directory,
-            config.provider,
-            lock_descriptor=lease.fileno(),
+            session_directory, config.provider, lock_descriptor=lease.fileno()
         )
     save_restart_history(session_directory, config.provider)
     return session_directory
@@ -531,6 +530,7 @@ def _compose_tools(config, model_client, session_directory, terminal_screen):
         Path.cwd(),
         config.python["command"],
         request_timeout_seconds=config.python["request_timeout_seconds"],
+        servers=config.python["servers"],
     )
     typescript_mode = TypeScriptMode(
         Path.cwd(),
@@ -559,7 +559,9 @@ def _compose_tools(config, model_client, session_directory, terminal_screen):
     tool_server.subscribe(typescript_mode)
     tool_server.subscribe(rust_mode)
     tool_server.subscribe(go_mode)
-    return ToolClient(tool_server), (
+    builtin_client = ToolClient(tool_server)
+    external_client = ExternalMcpClient(config.mcps.as_dict(), Path.cwd())
+    return CombinedToolClient(builtin_client, external_client), (
         python_mode,
         typescript_mode,
         rust_mode,
@@ -609,9 +611,7 @@ def _load_config_settings(
         with project_config_path.open("rb") as project_file:
             project_overrides = tomllib.load(project_file)
         document = _merge_config(document, project_overrides)
-        _record_config_sources(
-            sources, project_overrides, project_config_path
-        )
+        _record_config_sources(sources, project_overrides, project_config_path)
     prompt_file = document["system_prompt_file"]
     prompt_source = sources.get(("system_prompt_file",))
     if prompt_source is None:
@@ -671,9 +671,7 @@ def _validate_ai_config(document):
     for index, item in enumerate(secondary):
         required = {"name", "provider", "model"}
         if not isinstance(item, dict) or set(item) != required:
-            message = (
-                f"ai.secondary[{index}] needs name, provider, and model"
-            )
+            message = f"ai.secondary[{index}] needs name, provider, and model"
             raise ValueError(message)
         name = item["name"]
         if not isinstance(name, str) or _AI_NAME.fullmatch(name) is None:
@@ -703,11 +701,7 @@ def _configured_ais(config):
         "primary": True,
     }
     secondary = [
-        {
-            **item,
-            "file": f"conversation.{item['name']}.jsonl",
-            "primary": False,
-        }
+        {**item, "file": f"conversation.{item['name']}.jsonl", "primary": False}
         for item in config.ai.secondary
     ]
     return [primary, *secondary]
@@ -776,12 +770,7 @@ def _file_signature(path):
         status = path.stat()
     except FileNotFoundError:
         return None
-    return (
-        status.st_dev,
-        status.st_ino,
-        status.st_size,
-        status.st_mtime_ns,
-    )
+    return (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
 
 
 def _configured_session_root(value, config_path):
@@ -904,12 +893,9 @@ def _validate_mcp_config(document):
     common = {"type", "enabled", "timeout_seconds"}
     fields = {
         "local": common | {"command", "environment", "cwd"},
-        "remote": common | {"url", "headers"},
+        "remote": common | {"url", "headers", "user_agent"},
     }
-    required = {
-        "local": common | {"command"},
-        "remote": common | {"url"},
-    }
+    required = {"local": common | {"command"}, "remote": common | {"url"}}
     for name, server in document["mcps"].items():
         location = f"mcps.{name}"
         server_type = server.get("type")
@@ -941,6 +927,11 @@ def _validate_mcp_config(document):
             _require_mcp_type(server, location, "url", str)
             if "headers" in server:
                 _require_string_table(server, location, "headers")
+            if "user_agent" in server:
+                _require_mcp_type(server, location, "user_agent", str)
+                if not server["user_agent"]:
+                    message = f"{location}.user_agent must not be empty"
+                    raise ValueError(message)
 
 
 def _require_mcp_type(server, location, key, expected):
@@ -995,8 +986,7 @@ def _require_config_type(default, value, path):
             sorted(item_type.__name__ for item_type in expected_types)
         )
         message = (
-            f"{location} elements must be {expected}, "
-            f"got {type(item).__name__}"
+            f"{location} elements must be {expected}, got {type(item).__name__}"
         )
         raise TypeError(message)
 

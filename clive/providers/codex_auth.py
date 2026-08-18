@@ -17,6 +17,8 @@ from urllib.parse import urlsplit
 from clive.auth import NotAuthenticated
 from clive.providers.http import request_json
 
+log = logging.getLogger(__name__)
+
 # An OAuth exchange is a short interactive round trip; a stalled one
 # should surface as a login failure rather than a hang.
 TOKEN_TIMEOUT_SECONDS = 30
@@ -100,8 +102,7 @@ class CodexAuth:
         return self._store.load() is not None
 
     def login(self, visit):
-        logger = logging.getLogger(__name__)
-        logger.info("Codex login starting")
+        log.info("Codex login starting")
         verifier = secrets.token_urlsafe(64)
         challenge = _base64_url(hashlib.sha256(verifier.encode()).digest())
         state = secrets.token_urlsafe(32)
@@ -171,7 +172,7 @@ class CodexAuth:
             redirect_uri=redirect_uri,
         )
         self._store.save(credentials)
-        logger.info("Codex login completed")
+        log.info("Codex login completed")
         return credentials
 
     def valid_credentials(self):
@@ -187,18 +188,18 @@ class CodexAuth:
             credentials.expires_at
             >= time.time() + self._config["refresh_margin_seconds"]
         ):
-            logging.getLogger(__name__).debug("using current Codex credentials")
+            log.debug("using current Codex credentials")
             return credentials
 
-        logging.getLogger(__name__).info("refreshing Codex credentials")
+        log.info("refreshing Codex credentials")
         refreshed = self._refresh(credentials)
         self._store.save(refreshed)
-        logging.getLogger(__name__).info("Codex credentials refreshed")
+        log.info("Codex credentials refreshed")
         return refreshed
 
     def logout(self):
         self._store.delete()
-        logging.getLogger(__name__).info("Codex credentials deleted")
+        log.info("Codex credentials deleted")
 
     def _exchange_authorization_code(
         self, *, authorization_code, code_verifier, redirect_uri

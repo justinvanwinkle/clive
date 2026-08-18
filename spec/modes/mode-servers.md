@@ -101,6 +101,15 @@ directly. Configurable mode discovery and external mode servers are `PLANNED`.
 - The Python mode supports `.py` and `.pyi`, both with language ID `python`.
 - It runs `[python].command` (default `ty server`) and requests pull
   diagnostics, using pushed diagnostics when the pull response has none.
+- The Python mode runs Ruff (`ruff server`) as a second pull-diagnostic server
+  by default. It may run any number of additional language servers configured
+  with `[[python.servers]]`. Replacing `python.servers` with an empty array
+  disables the default Ruff server. Each entry requires `name`, `command`, and
+  `diagnostics_kind` (`pull` or `push`), and may set
+  `request_timeout_seconds`; otherwise it inherits the Python mode timeout.
+  Diagnostics from all servers are concatenated in configuration order. Every
+  server is synchronized even when another fails, after which the mode reports
+  the combined failures through normal mode-failure degradation.
 
 ## TypeScript Mode
 

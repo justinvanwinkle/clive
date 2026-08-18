@@ -1,3 +1,5 @@
+import pytest
+
 from clive.app import load_config
 from clive.terminal.carpet import Carpet
 from clive.terminal.carpet import LinkedCarpet
@@ -32,6 +34,35 @@ def test_linked_carpet_renders_each_members_slice(tmp_path):
 
     assert first.count(" ") == 24
     assert second.count(" ") == 16
+
+
+def test_linked_carpet_appends_space_without_stretching(tmp_path):
+    config_owner = load_config(None, workspace=tmp_path)
+    with config_owner as config:
+        waiting_config = config.display.waiting
+    rows = (
+        (1, 100.0, "first", "join", 24),
+        (2, 110.0, "second", "join", 24),
+    )
+    wall_time = 140.0
+
+    linked = LinkedCarpet("first", waiting_config).row(rows, wall_time)
+    initial = Carpet(24, waiting_config)
+    join_phase = 10.0 / waiting_config.revival_seconds
+    amplitudes = initial._amplitudes(join_phase) + [0j] * 24
+    appended = Carpet(
+        48,
+        waiting_config,
+        amplitudes,
+        reference_width=24,
+    )
+    normalized = Carpet(48, waiting_config, amplitudes)
+    elapsed_phase = 30.0 / waiting_config.revival_seconds
+
+    assert appended._amplitudes(elapsed_phase) == pytest.approx(
+        normalized._amplitudes(elapsed_phase / 4)
+    )
+    assert linked == appended.render_segment(elapsed_phase, 0, 24)
 
 
 def test_link_failure_silently_uses_single_window(tmp_path, monkeypatch):

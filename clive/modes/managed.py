@@ -2,12 +2,15 @@
 
 import fcntl
 import hashlib
+import logging
 import os
 import time
 from pathlib import Path
 from urllib.request import urlopen
 
 from clive.modes.lsp import LspError
+
+log = logging.getLogger(__name__)
 
 
 def managed_cache_root():
@@ -27,6 +30,7 @@ def architecture(machine):
 
 
 def download_verified(url, expected_digest, target, timeout, name):
+    log.info("managed download starting name=%s url=%s", name, url)
     digest = hashlib.sha256()
     started = time.monotonic()
     deadline = started + timeout
@@ -59,12 +63,20 @@ def download_verified(url, expected_digest, target, timeout, name):
             f"got {actual_digest}"
         )
         raise LspError(message)
+    log.info(
+        "managed download finished name=%s bytes=%d elapsed_ms=%d",
+        name,
+        downloaded,
+        int((time.monotonic() - started) * 1000),
+    )
 
 
 def acquire_lock(lock, deadline, name):
+    log.debug("managed installation lock waiting name=%s", name)
     while True:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            log.debug("managed installation lock acquired name=%s", name)
             return
         except BlockingIOError:
             if time.monotonic() >= deadline:

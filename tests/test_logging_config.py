@@ -6,6 +6,7 @@ from clive.logging_config import configure_logging
 
 def test_python_log_rotates_and_compresses_with_zstd(tmp_path):
     handler = configure_logging(tmp_path)
+    assert logging.getLogger().level == logging.INFO
     handler.maxBytes = 1
 
     logger = logging.getLogger("clive.test")

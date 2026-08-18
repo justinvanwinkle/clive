@@ -182,6 +182,11 @@ class _XmlTerminalFilter:
             self._call = []
             self._call_name = attributes.get("name", "")
         elif name == "command-output":
+            # Command bytes own their terminal styling.  Without a reset,
+            # uncolored output inherits the surrounding XML element's color
+            # during replay, even though it used the terminal default live.
+            if self._styles[-1] is not None:
+                self._write_raw("\x1b[0m")
             self._write_raw(
                 command_output_text(self._base_directory, attributes)
             )

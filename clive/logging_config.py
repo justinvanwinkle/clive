@@ -22,7 +22,7 @@ def configure_logging(session_directory):
     handler.namer = lambda name: f"{name}.zst"
     handler.rotator = _compress_rotated_log
     logging.basicConfig(
-        level=logging.DEBUG,
+        level=logging.INFO,
         format=PYTHON_LOG_FORMAT,
         datefmt=PYTHON_LOG_DATE_FORMAT,
         handlers=[handler],

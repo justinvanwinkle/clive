@@ -98,6 +98,75 @@ def test_notify_changes_returns_diagnostics_per_python_file(
     assert "textDocument/didOpen" in methods
 
 
+def test_multiple_servers_contribute_diagnostics(tmp_path):
+    file_path = tmp_path / "file.py"
+    file_path.write_text("x = 1\n")
+    first_journal = tmp_path / "first.jsonl"
+    second_journal = tmp_path / "second.jsonl"
+    first_command = [
+        sys.executable,
+        str(FAKE_SERVER),
+        str(first_journal),
+        "pull",
+        "1",
+    ]
+    second_command = [
+        sys.executable,
+        str(FAKE_SERVER),
+        str(second_journal),
+        "pull",
+        "1",
+    ]
+    mode = PythonMode(
+        tmp_path,
+        first_command,
+        request_timeout_seconds=DEFAULT_REQUEST_TIMEOUT_SECONDS,
+        servers=[{
+            "name": "second",
+            "command": second_command,
+            "diagnostics_kind": "pull",
+        }],
+    )
+
+    with mode:
+        diagnostics = mode.diagnostics(file_path)
+
+    expected = expected_diagnostic("file.py")
+    assert diagnostics == [expected, expected]
+    assert "textDocument/diagnostic" in journal_methods(first_journal)
+    assert "textDocument/diagnostic" in journal_methods(second_journal)
+
+
+@pytest.mark.parametrize(
+    ("server", "message"),
+    [
+        ({}, "needs name, command, and diagnostics_kind"),
+        (
+            {"name": "ruff", "command": [], "diagnostics_kind": "pull"},
+            "command must be a non-empty string array",
+        ),
+        (
+            {
+                "name": "ruff",
+                "command": ["ruff", "server"],
+                "diagnostics_kind": "other",
+            },
+            "diagnostics_kind must be pull or push",
+        ),
+    ],
+)
+def test_additional_server_configuration_is_validated(
+    tmp_path, server, message
+):
+    with pytest.raises(ValueError, match=message):
+        PythonMode(
+            tmp_path,
+            ["ty", "server"],
+            request_timeout_seconds=DEFAULT_REQUEST_TIMEOUT_SECONDS,
+            servers=[server],
+        )
+
+
 def test_repeated_syncs_open_once_then_send_increasing_versions(
     make_mode, tmp_path
 ):

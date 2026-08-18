@@ -11,6 +11,8 @@ from clive.constants import COMMAND_OUTPUT_DIRECTORY
 from clive.constants import ID_ALPHABET
 from clive.constants import ID_LENGTH
 
+log = logging.getLogger(__name__)
+
 DEFAULT_SHELL_TIMEOUT_SECONDS = 120
 DEFAULT_MAX_SHELL_OUTPUT_BYTES = 200_000
 
@@ -29,7 +31,7 @@ class ShellCancellation:
             return self._cancelled
 
     def cancel(self):
-        logging.getLogger(__name__).info("shell cancellation requested")
+        log.info("shell cancellation requested")
         with self._lock:
             self._cancelled = True
             process = self._process
@@ -108,7 +110,6 @@ class ShellExecutor:
         self._max_output_bytes = max_output_bytes
 
     def execute(self, key, command, cancel=None):
-        logger = logging.getLogger(__name__)
         if (
             not isinstance(command, list)
             or not command
@@ -127,13 +128,13 @@ class ShellExecutor:
             text=True,
             start_new_session=True,
         ) as process:
-            logger.info("tool shell started key=%s pid=%d", key, process.pid)
+            log.info("tool shell started key=%s pid=%d", key, process.pid)
             if cancel is not None:
                 cancel.attach(process)
             try:
                 output, _ = process.communicate(timeout=self._timeout_seconds)
             except subprocess.TimeoutExpired:
-                logger.warning(
+                log.warning(
                     "tool shell timed out key=%s pid=%d timeout=%s",
                     key,
                     process.pid,
@@ -154,16 +155,14 @@ class ShellExecutor:
                 if cancel is not None:
                     cancel.detach(process)
         if cancel is not None and cancel.is_cancelled:
-            logger.info(
-                "tool shell interrupted key=%s pid=%d", key, process.pid
-            )
+            log.info("tool shell interrupted key=%s pid=%d", key, process.pid)
             return {
                 "key": key,
                 "status": "interrupted",
                 **self._recorded(output),
             }
         status = "ok" if process.returncode == 0 else "failed"
-        logger.info(
+        log.info(
             "tool shell completed key=%s pid=%d status=%s exit_code=%d "
             "output_bytes=%d",
             key,
@@ -212,7 +211,6 @@ def run_shell_command(
     is, and the whole output reaches the file either way. The count of
     bytes actually shown is returned so a replay can show the same ones.
     """
-    logger = logging.getLogger(__name__)
     output_path = new_output_path(session_directory)
     written = 0
     with output_path.open("a", encoding="utf-8") as output_log:
@@ -223,7 +221,7 @@ def run_shell_command(
             text=True,
             start_new_session=True,
         ) as process:
-            logger.info("user shell started pid=%d", process.pid)
+            log.info("user shell started pid=%d", process.pid)
             if cancel is not None:
                 cancel.attach(process)
             try:
@@ -239,7 +237,7 @@ def run_shell_command(
                 truncated = written > max_output_bytes
                 displayed = max_output_bytes if truncated else written
                 exit_code = process.wait()
-                logger.info(
+                log.info(
                     "user shell completed pid=%d exit_code=%d "
                     "output_bytes=%d displayed_bytes=%d truncated=%s",
                     process.pid,

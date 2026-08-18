@@ -9,6 +9,8 @@ from clive.constants import ANTHROPIC_PROVIDER
 from clive.providers.http import iter_server_sent_events
 from clive.providers.http import open_json_stream
 
+log = logging.getLogger(__name__)
+
 # Bounds a whole streamed answer, including a long reasoning pause
 # before the first token.
 STREAM_TIMEOUT_SECONDS = 300
@@ -128,8 +130,7 @@ class MessagesClient:
     def stream_text(
         self, *, model, messages, system_prompt, max_tokens, cancel=None
     ):
-        logger = logging.getLogger(__name__)
-        logger.info(
+        log.info(
             "Anthropic response starting model=%s messages=%d",
             model,
             len(messages),
@@ -179,7 +180,7 @@ class MessagesClient:
                 elif event_type == "message_delta":
                     usage.update(event["usage"])
                 elif event_type == "error":
-                    logger.error("Anthropic response error event")
+                    log.error("Anthropic response error event")
                     error = event["error"]
                     message = f"{error['type']}: {error['message']}"
                     raise RuntimeError(message)
@@ -192,7 +193,7 @@ class MessagesClient:
                     completed = _completed_message(
                         message_id, "".join(text_parts), usage
                     )
-                    logger.info(
+                    log.info(
                         "Anthropic response completed id=%s input_tokens=%d "
                         "output_tokens=%d",
                         message_id,

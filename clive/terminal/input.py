@@ -1,4 +1,5 @@
 import curses
+import logging
 import os
 import queue
 import re
@@ -23,6 +24,8 @@ from clive.constants import ESCAPE
 from clive.constants import ESCAPE_KEY
 from clive.constants import REDRAW_TERMINAL
 from clive.session.history import history_values
+
+log = logging.getLogger(__name__)
 
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _MAX_OUTPUT_BATCH_CHARS = 4096
@@ -136,6 +139,7 @@ class TerminalRenderer:
             target=self._run, name="terminal-renderer", daemon=True
         )
         self._thread.start()
+        log.debug("terminal renderer thread started")
 
     def write(self, text):
         if not isinstance(text, str):
@@ -164,6 +168,7 @@ class TerminalRenderer:
         assert thread is not None
         thread.join()
         self._is_closed = True
+        log.debug("terminal renderer closed")
 
     def start_editing(self, prompt):
         self._send(("start_editing", prompt), wait=True)
@@ -302,6 +307,18 @@ class TerminalRenderer:
 
     def _execute(self, command):
         name = command[0]
+        if name == "write":
+            log.debug(
+                "terminal renderer command=write characters=%d", len(command[1])
+            )
+        elif name == "render":
+            log.debug(
+                "terminal renderer command=render characters=%d cursor=%d",
+                len(command[1]),
+                command[2],
+            )
+        else:
+            log.debug("terminal renderer command=%s", name)
         completed = command[-1]
         should_close = False
         self._write(_SYNCHRONIZED_OUTPUT_START)
@@ -1011,10 +1028,9 @@ def _decode_extended_key(sequence):
         if character in {"\x08", "\x7f"}:
             return "META-DELETE"
         return f"META-{character}"
-    modified_arrow = {
-        b"[1;3D": "META-LEFT",
-        b"[1;3C": "META-RIGHT",
-    }.get(sequence)
+    modified_arrow = {b"[1;3D": "META-LEFT", b"[1;3C": "META-RIGHT"}.get(
+        sequence
+    )
     if modified_arrow is not None:
         return modified_arrow
     return _decode_csi_u_key(sequence)

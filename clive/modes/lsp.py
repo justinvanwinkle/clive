@@ -1,6 +1,7 @@
 """Shared Language Server Protocol transport for built-in file modes."""
 
 import json
+import logging
 import queue
 import subprocess
 import threading
@@ -10,6 +11,8 @@ from urllib.parse import unquote
 from urllib.parse import urlparse
 
 from clive.mode_router import ModeError
+
+log = logging.getLogger(__name__)
 
 SHUTDOWN_TIMEOUT_SECONDS = 5
 _SERVER_STOPPED = object()
@@ -53,6 +56,11 @@ class LspLanguageServer:
         shutdown_timeout = min(
             SHUTDOWN_TIMEOUT_SECONDS, self._request_timeout_seconds
         )
+        log.info(
+            "language server stopping name=%s pid=%d",
+            self._server_name,
+            self._process.pid,
+        )
         try:
             self._request("shutdown", None, timeout=shutdown_timeout)
             self._notify("exit", None)
@@ -60,11 +68,17 @@ class LspLanguageServer:
             pass
         finally:
             self._abandon_process()
+            log.info("language server stopped name=%s", self._server_name)
 
     def supports(self, path):
         return Path(path).suffix.lower() in self._language_ids
 
     def synchronize(self, changes):
+        log.debug(
+            "language server synchronizing name=%s changes=%d",
+            self._server_name,
+            len(changes),
+        )
         diagnostics = {}
         for change in changes:
             path = Path(change["path"]).resolve()
@@ -80,6 +94,12 @@ class LspLanguageServer:
         return diagnostics
 
     def diagnostics(self, path):
+        started = time.monotonic()
+        log.debug(
+            "language diagnostics starting name=%s path=%s",
+            self._server_name,
+            path,
+        )
         path = Path(path).resolve()
         self._open_or_change(path)
         uri = path.as_uri()
@@ -87,7 +107,16 @@ class LspLanguageServer:
         if callable(diagnostics_kind):
             diagnostics_kind = diagnostics_kind(path)
         if diagnostics_kind == "push":
-            return self._wait_for_push(uri)
+            result = self._wait_for_push(uri)
+            log.debug(
+                "language diagnostics finished name=%s path=%s count=%d "
+                "elapsed_ms=%d",
+                self._server_name,
+                path,
+                len(result),
+                int((time.monotonic() - started) * 1000),
+            )
+            return result
         result = self._request(
             "textDocument/diagnostic", {"textDocument": {"uri": uri}}
         )
@@ -108,6 +137,11 @@ class LspLanguageServer:
             initialization_options = initialization_options(path)
         self._active_initialization_options = initialization_options
         command = self._command() if callable(self._command) else self._command
+        log.info(
+            "language server starting name=%s root=%s",
+            self._server_name,
+            self._root,
+        )
         try:
             self._process = subprocess.Popen(
                 command,
@@ -129,6 +163,11 @@ class LspLanguageServer:
             daemon=True,
         )
         reader.start()
+        log.info(
+            "language server process started name=%s pid=%d",
+            self._server_name,
+            self._process.pid,
+        )
         root_uri = self._root.as_uri()
         parameters = {
             "processId": None,
@@ -158,6 +197,7 @@ class LspLanguageServer:
             )
         if self._wait_for_quiescence:
             self._wait_until_quiescent()
+        log.info("language server initialized name=%s", self._server_name)
 
     def _open_or_change(self, path):
         initialization_options = self._initialization_options
@@ -239,13 +279,24 @@ class LspLanguageServer:
                 return
 
     def _notify(self, method, params):
+        log.debug(
+            "LSP notification name=%s method=%s", self._server_name, method
+        )
         self._send({"jsonrpc": "2.0", "method": method, "params": params})
 
     def _request(self, method, params, timeout=None):
+        started = time.monotonic()
         if timeout is None:
             timeout = self._request_timeout_seconds
         self._next_id += 1
         request_id = self._next_id
+        log.debug(
+            "LSP request starting name=%s id=%d method=%s timeout=%s",
+            self._server_name,
+            request_id,
+            method,
+            timeout,
+        )
         self._send({
             "jsonrpc": "2.0",
             "id": request_id,
@@ -257,6 +308,14 @@ class LspLanguageServer:
             if message.get("id") == request_id:
                 if "error" in message:
                     raise LspError(str(message["error"]))
+                log.debug(
+                    "LSP request finished name=%s id=%d method=%s "
+                    "elapsed_ms=%d",
+                    self._server_name,
+                    request_id,
+                    method,
+                    int((time.monotonic() - started) * 1000),
+                )
                 return message.get("result")
             self._handle_server_message(message)
 
@@ -361,19 +420,58 @@ class LspMode:
             request_timeout_seconds=request_timeout_seconds,
             wait_for_quiescence=wait_for_quiescence,
         )
+        self._servers = [self._server]
+
+    def add_server(
+        self,
+        root,
+        command,
+        language_ids,
+        diagnostics_kind,
+        server_name,
+        initialization_options=None,
+        *,
+        request_timeout_seconds,
+        wait_for_quiescence=False,
+    ):
+        server = LspLanguageServer(
+            root,
+            command,
+            language_ids,
+            diagnostics_kind,
+            server_name,
+            initialization_options,
+            request_timeout_seconds=request_timeout_seconds,
+            wait_for_quiescence=wait_for_quiescence,
+        )
+        self._servers.append(server)
 
     def notify_changes(self, event):
         changes = [
             change
             for change in event["changes"]
-            if self._server.supports(
-                Path(change.get("moved_to", change["path"]))
+            if any(
+                server.supports(
+                    Path(change.get("moved_to", change["path"]))
+                )
+                or server.supports(Path(change["path"]))
+                for server in self._servers
             )
-            or self._server.supports(Path(change["path"]))
         ]
         if not changes:
             return {}
-        return self._server.synchronize(changes)
+        diagnostics = {}
+        errors = []
+        for server in self._servers:
+            try:
+                server_diagnostics = server.synchronize(changes)
+            except LspError as error:
+                errors.append(error)
+                continue
+            for path, items in server_diagnostics.items():
+                diagnostics.setdefault(path, []).extend(items)
+        _raise_lsp_errors(errors)
+        return diagnostics
 
     def __enter__(self):
         return self
@@ -383,12 +481,31 @@ class LspMode:
 
     def diagnostics(self, path):
         path = Path(path)
-        if not self._server.supports(path):
+        servers = [
+            server for server in self._servers if server.supports(path)
+        ]
+        if not servers:
             return None
-        return self._server.diagnostics(path)
+        diagnostics = []
+        errors = []
+        for server in servers:
+            try:
+                diagnostics.extend(server.diagnostics(path))
+            except LspError as error:
+                errors.append(error)
+        _raise_lsp_errors(errors)
+        return diagnostics
 
     def close(self):
-        self._server.close()
+        for server in self._servers:
+            server.close()
+
+
+def _raise_lsp_errors(errors):
+    if len(errors) == 1:
+        raise errors[0]
+    if errors:
+        raise LspError("; ".join(str(error) for error in errors))
 
 
 def _read_messages(stdout, messages):

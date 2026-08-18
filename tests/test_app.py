@@ -156,18 +156,29 @@ def test_user_config_recursively_overrides_defaults(tmp_path):
     assert not conf.display.color
 
 
+def test_python_defaults_to_ty_and_ruff(tmp_path):
+    conf = config_view(load_config(None, workspace=tmp_path))
+
+    assert conf.python.command == ["ty", "server"]
+    assert conf.python.servers == [
+        {
+            "name": "ruff",
+            "command": ["ruff", "server"],
+            "diagnostics_kind": "pull",
+        }
+    ]
+
+
 def test_project_config_overrides_user_and_packaged_defaults(tmp_path):
     user_path = tmp_path / "user" / "clive.toml"
     user_path.parent.mkdir()
     user_path.write_text(
-        '[codex]\nmodel = "user-model"\n'
-        "[tools]\nmax_rounds = 12\n"
+        '[codex]\nmodel = "user-model"\n[tools]\nmax_rounds = 12\n'
     )
     project_path = tmp_path / "project" / ".clive" / ".clive.toml"
     project_path.parent.mkdir(parents=True)
     project_path.write_text(
-        '[codex]\nmodel = "project-model"\n'
-        "[tools]\nenabled = false\n"
+        '[codex]\nmodel = "project-model"\n[tools]\nenabled = false\n'
     )
 
     conf = config_view(load_config(user_path, workspace=tmp_path / "project"))
@@ -199,6 +210,7 @@ def test_mcp_definitions_merge_by_name_across_config_layers(tmp_path):
         'type = "remote"\n'
         'url = "https://example.test/mcp"\n'
         'headers = { Authorization = "Bearer token" }\n'
+        'user_agent = "custom-client/1"\n'
         "enabled = true\n"
         "timeout_seconds = 20\n"
     )
@@ -209,6 +221,7 @@ def test_mcp_definitions_merge_by_name_across_config_layers(tmp_path):
     assert conf.mcps.files.command == ["mcp-files", "--stdio"]
     assert conf.mcps.docs.type == "remote"
     assert conf.mcps.docs.headers["Authorization"] == "Bearer token"
+    assert conf.mcps.docs.user_agent == "custom-client/1"
 
 
 def test_project_relative_paths_resolve_from_project_config(tmp_path):
@@ -216,8 +229,7 @@ def test_project_relative_paths_resolve_from_project_config(tmp_path):
     project_path.parent.mkdir()
     (project_path.parent / "prompt.md").write_text("Project prompt.\n")
     project_path.write_text(
-        'session_root = "sessions"\n'
-        'system_prompt_file = "prompt.md"\n'
+        'session_root = "sessions"\nsystem_prompt_file = "prompt.md"\n'
     )
 
     conf = config_view(load_config(None, workspace=tmp_path))
@@ -281,9 +293,7 @@ def test_relative_system_prompt_and_startup_sources_are_tracked(tmp_path):
         True,
         True,
     ]
-    instructions = [
-        item for item in conf.startup_files if item["instructions"]
-    ]
+    instructions = [item for item in conf.startup_files if item["instructions"]]
     assert [item["digest"] for item in instructions] == [
         content_digest(b"Custom prompt.\n"),
         content_digest(b"Use the smallest change.\n"),
@@ -321,8 +331,7 @@ def test_session_directory_has_unambiguous_identifier(tmp_path):
     directory = create_session_directory(tmp_path)
 
     assert re.fullmatch(
-        r"\d{8}T\d{4}Z_[ABCDEFGHJKMNPRSTUVWXYZ]{8}_session",
-        directory.name,
+        r"\d{8}T\d{4}Z_[ABCDEFGHJKMNPRSTUVWXYZ]{8}_session", directory.name
     )
 
 
@@ -430,9 +439,7 @@ def test_main_creates_ai_registry_and_secondary_conversation(
     assert (directory / "conversation.reviewer.jsonl").is_file()
 
 
-def test_main_resumes_existing_session_by_short_code(
-    tmp_path, monkeypatch
-):
+def test_main_resumes_existing_session_by_short_code(tmp_path, monkeypatch):
     path = tmp_path / "clive.toml"
     path.write_text('session_root = "sessions"\n')
     monkeypatch.setattr(sys, "argv", ["clive", "--config", str(path)])
@@ -442,9 +449,7 @@ def test_main_resumes_existing_session_by_short_code(
     code = directory.name.split("_")[1]
 
     monkeypatch.setattr(
-        sys,
-        "argv",
-        ["clive", "--config", str(path), "-r", code[:3]],
+        sys, "argv", ["clive", "--config", str(path), "-r", code[:3]]
     )
     monkeypatch.setattr(sys, "stdin", io.StringIO("exit\n"))
     main()

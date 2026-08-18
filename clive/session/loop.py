@@ -46,6 +46,8 @@ from clive.tools.shell import DEFAULT_MAX_SHELL_OUTPUT_BYTES
 from clive.tools.shell import run_shell_command
 from clive.tools.shell import ShellCancellation
 
+log = logging.getLogger(__name__)
+
 HELP = (
     "Commands:",
     "  help   show this help",
@@ -159,7 +161,7 @@ def run_session(
         extra["waiting_config"] = waiting_config
         extra["carpet_id"] = carpet_id
         extra["redraw_journal"] = redraw_journal
-    logging.getLogger(__name__).info(
+    log.info(
         "session loop starting interactive=%s provider=%s model=%s",
         runner is _run_interactive_session,
         provider,
@@ -211,6 +213,7 @@ def _run_interactive_session(
             carpet_id,
             initial_width=shutil.get_terminal_size().columns,
         )
+
     def replay_journal(stream):
         replay_transcript(
             session_directory / "prefix.log", options["color"], stream
@@ -358,7 +361,6 @@ def _run_session_loop(
     terminal_screen=None,
     ai_sessions=None,
 ):
-    logger = logging.getLogger(__name__)
     del terminal_screen
     if ai_sessions is None:
         ai_sessions = [
@@ -381,7 +383,7 @@ def _run_session_loop(
         raise ValueError(message)
     primary_ai = primary_ais[0]
     ai_by_name = {ai.name: ai for ai in ai_sessions}
-    logger.debug("session worker ready ais=%s", ",".join(names))
+    log.debug("session worker ready ais=%s", ",".join(names))
     if not quiet:
         print_header(
             model_client.auth,
@@ -406,19 +408,19 @@ def _run_session_loop(
             print("^C")
             continue
         except EOFError:
-            logger.info("session input reached EOF")
+            log.info("session input reached EOF")
             print()
             return
         command = line.strip()
         if command == "/restart":
-            logger.info("restart requested")
+            log.info("restart requested")
             raise RestartRequested
         if line and record_history:
             add_history(line)
         if _handle_command(command, primary_ai, ai_sessions, color):
             continue
         if command.startswith("!"):
-            logger.info("user shell command starting")
+            log.info("user shell command starting")
             _, output_path, displayed, truncated = run_shell_command(
                 command[1:].lstrip(),
                 shell_log,
@@ -445,7 +447,7 @@ def _run_session_loop(
                 clive_message,
             )
             display_xml(clive_message, color)
-            logger.info(
+            log.info(
                 "user shell command completed output=%s displayed_bytes=%d "
                 "truncated=%s",
                 output_path.name,
@@ -461,16 +463,14 @@ def _run_session_loop(
         if output_lines or not command:
             continue
         ai, routed_line = _route_ai(line, primary_ai, ai_by_name)
-        logger.info(
+        log.info(
             "turn selected ai=%s conversation_items=%d",
             ai.name,
             len(ai.conversation),
         )
         compaction = ai.install_compaction()
         if compaction is not None and "error" in compaction:
-            logger.error(
-                "compaction installation failed: %s", compaction["error"]
-            )
+            log.error("compaction installation failed: %s", compaction["error"])
             message = f"compaction failed: {compaction['error']}"
             print(style(message, YELLOW, color))
         if not routed_line:
@@ -497,13 +497,13 @@ def _run_session_loop(
             )
             ai.start_compaction(request_items, usage["input_tokens"])
         except StreamInterrupted, RequestCancelled:
-            logger.info("turn interrupted ai=%s", ai.name)
+            log.info("turn interrupted ai=%s", ai.name)
             print(style("interrupted", YELLOW, color))
         except NotAuthenticated as error:
-            logger.warning("authentication required ai=%s: %s", ai.name, error)
+            log.warning("authentication required ai=%s: %s", ai.name, error)
             print(style(str(error), YELLOW, color))
         except (HttpError, HTTPException, OSError) as error:
-            logger.exception("request failed ai=%s", ai.name)
+            log.exception("request failed ai=%s", ai.name)
             print(style(f"request failed: {error}", YELLOW, color))
         finally:
             _signal_renderer("end_waiting")
@@ -530,9 +530,7 @@ def _handle_command(command, primary_ai, ai_sessions, color):
     for ai in ai_sessions:
         ai_auth = ai.model_client.auth
         status = (
-            "authenticated"
-            if ai_auth.is_authenticated
-            else "not authenticated"
+            "authenticated" if ai_auth.is_authenticated else "not authenticated"
         )
         marker = " (primary)" if ai.primary else ""
         text = (
@@ -566,8 +564,7 @@ def _run_turn(
     cancel=None,
     shell_cancel=None,
 ):
-    logger = logging.getLogger(__name__)
-    logger.debug(
+    log.debug(
         "turn request starting prior_items=%d tools=%s",
         len(conversation),
         tool_client is not None,
@@ -606,7 +603,7 @@ def _run_turn(
             for item in completed_response["output"]
             if item.get("type") == "function_call"
         ]
-        logger.info(
+        log.info(
             "response completed output_items=%d tool_calls=%d "
             "input_tokens=%s output_tokens=%s",
             len(completed_response["output"]),
@@ -618,14 +615,14 @@ def _run_turn(
             return completed_response["usage"], request_items
         rounds += 1
         over_budget = rounds > max_tool_rounds
-        logger.info(
+        log.info(
             "tool round starting round=%d calls=%d over_budget=%s",
             rounds,
             len(calls),
             over_budget,
         )
         for call in calls:
-            logger.info("tool call starting name=%s", call["name"])
+            log.info("tool call starting name=%s", call["name"])
             output_text = (
                 "tool round limit reached"
                 if over_budget
@@ -650,11 +647,9 @@ def _run_turn(
             )
             if display_fragment is not None:
                 display_xml(
-                    display_fragment,
-                    color,
-                    base_directory=session_directory,
+                    display_fragment, color, base_directory=session_directory
                 )
-            logger.info("tool call completed name=%s", call["name"])
+            log.info("tool call completed name=%s", call["name"])
         if over_budget:
             return completed_response["usage"], request_items
         if cancel is not None and cancel.is_cancelled:
