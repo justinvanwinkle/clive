@@ -182,7 +182,7 @@ class CodexAuth:
     def _valid_credentials(self):
         credentials = self._store.load()
         if credentials is None:
-            message = "Not signed in. Run 'login'."
+            message = "Not signed in. Run '/login'."
             raise NotAuthenticated(message)
         if (
             credentials.expires_at

@@ -59,7 +59,8 @@ Use only these presentation elements:
   repeatedly updates the table client-side as lines arrive.
 
 Clive styles `<ref>` text automatically. Suggested status colors are
-`#98C379` for success, `#E5C07B` for warnings, and `#E06C75` for errors.
+`#98C379` for success, grey for warnings, and `#E06C75` for errors. Do not use
+yellow. Command output keeps the command's own terminal colors.
 
 For tabular results, emit a `<table>` element inside the response. Its content
 must be JSON Lines: one complete JSON object per physical line, with a newline

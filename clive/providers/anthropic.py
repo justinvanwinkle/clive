@@ -64,7 +64,7 @@ class ClaudeSubscriptionAuth:
 
     def request_headers(self):
         if not self.is_authenticated:
-            message = "Not signed in. Run 'login'."
+            message = "Not signed in. Run '/login'."
             raise NotAuthenticated(message)
         return {"x-api-key": "unused"}
 

@@ -51,7 +51,8 @@ Status: IMPLEMENTED
   tool-calling turn may instead send no text). It defines `<span>` truecolor
   formatting with suggested status colors, automatically styled file and URL
   `<ref>` elements, literal-whitespace layout, XML escaping, and reserved
-  `<clive>` runtime messages.
+  `<clive>` runtime messages. It prohibits yellow, recommends grey for
+  warnings, and notes that command output preserves the command's own colors.
 - The default prompt lists the Markdown constructs Clive renders in response
   text (headings, bullet, ordered and task lists, blockquotes, horizontal
   rules, bold, italic, strikethrough, links, inline code, and fenced code

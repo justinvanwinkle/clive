@@ -13,6 +13,7 @@ import pytest
 from clive.app import _find_session_directory
 from clive.app import _resume_command
 from clive.app import _resume_session_lease
+from clive.app import _without_resume
 from clive.app import Config
 from clive.app import ConfigView
 from clive.app import create_session_directory
@@ -367,6 +368,17 @@ def test_resume_command_preserves_arguments_and_replaces_old_code():
     )
 
 
+def test_new_session_arguments_drop_resume_option():
+    arguments = ["clive", "--config", "clive.toml", "-r", "OLD", "-q"]
+
+    assert _without_resume(arguments) == [
+        "clive",
+        "--config",
+        "clive.toml",
+        "-q",
+    ]
+
+
 def test_active_session_resume_is_rejected_without_copying(tmp_path):
     source = tmp_path / "20260818T0100Z_ABCDEFGH_session"
     source.mkdir()
@@ -393,7 +405,7 @@ def test_main_uses_configured_session_root_and_tracks_startup(
     path = tmp_path / "clive.toml"
     path.write_text('session_root = "sessions"\n')
     monkeypatch.setattr(sys, "argv", ["clive", "--config", str(path)])
-    monkeypatch.setattr(sys, "stdin", io.StringIO("exit\n"))
+    monkeypatch.setattr(sys, "stdin", io.StringIO("/exit\n"))
 
     main()
 
@@ -409,7 +421,7 @@ def test_main_quiet_suppresses_startup_output(tmp_path, monkeypatch, capsys):
     path = tmp_path / "clive.toml"
     path.write_text('session_root = "sessions"\n')
     monkeypatch.setattr(sys, "argv", ["clive", "-q", "--config", str(path)])
-    monkeypatch.setattr(sys, "stdin", io.StringIO("exit\n"))
+    monkeypatch.setattr(sys, "stdin", io.StringIO("/exit\n"))
 
     main()
 
@@ -428,7 +440,7 @@ def test_main_creates_ai_registry_and_secondary_conversation(
         'model = "review-model"\n'
     )
     monkeypatch.setattr(sys, "argv", ["clive", "--config", str(path)])
-    monkeypatch.setattr(sys, "stdin", io.StringIO("exit\n"))
+    monkeypatch.setattr(sys, "stdin", io.StringIO("/exit\n"))
 
     main()
 
@@ -443,7 +455,7 @@ def test_main_resumes_existing_session_by_short_code(tmp_path, monkeypatch):
     path = tmp_path / "clive.toml"
     path.write_text('session_root = "sessions"\n')
     monkeypatch.setattr(sys, "argv", ["clive", "--config", str(path)])
-    monkeypatch.setattr(sys, "stdin", io.StringIO("exit\n"))
+    monkeypatch.setattr(sys, "stdin", io.StringIO("/exit\n"))
     main()
     directory = next((tmp_path / "sessions").iterdir())
     code = directory.name.split("_")[1]
@@ -451,7 +463,7 @@ def test_main_resumes_existing_session_by_short_code(tmp_path, monkeypatch):
     monkeypatch.setattr(
         sys, "argv", ["clive", "--config", str(path), "-r", code[:3]]
     )
-    monkeypatch.setattr(sys, "stdin", io.StringIO("exit\n"))
+    monkeypatch.setattr(sys, "stdin", io.StringIO("/exit\n"))
     main()
 
     assert list((tmp_path / "sessions").iterdir()) == [directory]
@@ -477,7 +489,7 @@ def test_main_reports_unsupported_provider_tools(tmp_path, monkeypatch, capsys):
         f'[anthropic.subscription]\nclaude_command = ["{claude}"]\n'
     )
     monkeypatch.setattr(sys, "argv", ["clive", "--config", str(path)])
-    monkeypatch.setattr(sys, "stdin", io.StringIO("exit\n"))
+    monkeypatch.setattr(sys, "stdin", io.StringIO("/exit\n"))
 
     main()
 
@@ -489,7 +501,7 @@ def test_main_colorizes_terminal_output(tmp_path, monkeypatch):
     path.write_text('session_root = "sessions"\n')
     output = TerminalOutput()
     monkeypatch.setattr(sys, "argv", ["clive", "--config", str(path)])
-    monkeypatch.setattr(sys, "stdin", io.StringIO("exit\n"))
+    monkeypatch.setattr(sys, "stdin", io.StringIO("/exit\n"))
     monkeypatch.delenv("NO_COLOR", raising=False)
 
     with redirect_stdout(output):
@@ -505,7 +517,7 @@ def test_main_shitbox_uses_urxvt_color_output(tmp_path, monkeypatch):
     monkeypatch.setattr(
         sys, "argv", ["clive", "--shitbox", "--config", str(path)]
     )
-    monkeypatch.setattr(sys, "stdin", io.StringIO("exit\n"))
+    monkeypatch.setattr(sys, "stdin", io.StringIO("/exit\n"))
     monkeypatch.delenv("NO_COLOR", raising=False)
 
     with redirect_stdout(output):

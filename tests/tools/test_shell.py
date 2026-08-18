@@ -30,6 +30,48 @@ def test_shell_executor_runs_argument_list_in_workspace(tmp_path):
     assert lines == [str(tmp_path)]
 
 
+def test_shell_executor_gives_stdout_and_stderr_a_terminal(tmp_path):
+    result = make_executor(tmp_path).execute(
+        "shell",
+        [
+            sys.executable,
+            "-c",
+            "import os; print(os.isatty(1), os.isatty(2))",
+        ],
+    )
+
+    assert result["output"] == "True True\n"
+
+
+def test_shell_executor_disables_interactive_paging(tmp_path):
+    result = make_executor(tmp_path).execute(
+        "shell",
+        [
+            sys.executable,
+            "-c",
+            "import os; print(os.environ['PAGER'])",
+        ],
+    )
+
+    assert result["output"] == "cat\n"
+
+
+def test_shell_executor_consumes_unanswerable_terminal_queries(tmp_path):
+    result = make_executor(tmp_path).execute(
+        "shell",
+        [
+            sys.executable,
+            "-c",
+            (
+                "import os; "
+                "os.write(1, b'before\\x1b]10;?\\x07\\x1b[cafter')"
+            ),
+        ],
+    )
+
+    assert result["output"] == "beforeafter"
+
+
 def test_shell_executor_times_out_with_partial_output(tmp_path):
     executor = make_executor(tmp_path, timeout_seconds=0.2)
 

@@ -51,7 +51,6 @@ from clive.tools.shell import truncation_marker
 
 GREEN = "38;2;120;200;140"
 LIGHT_GREY = "38;2;160;160;160"
-YELLOW = "38;2;220;180;80"
 INPUT_BACKGROUND = "48;2;24;24;24"
 DIAGNOSTIC_COLOR = "#606060"
 
@@ -191,7 +190,7 @@ class _XmlTerminalFilter:
                 command_output_text(self._base_directory, attributes)
             )
         elif name == "clive":
-            style_code = YELLOW
+            style_code = LIGHT_GREY
         elif name == "span":
             span_style = _truecolor(attributes.get("color"))
             if span_style is not None:
@@ -928,7 +927,7 @@ def call_message(name, arguments):
 
 
 def tool_call_message(name, output_text):
-    results = _tool_results(output_text)
+    results = _tool_results(output_text) if name == "fs" else None
     diff_fragment = _tool_diff_fragment(results)
     if diff_fragment is not None:
         return diff_fragment
@@ -1382,7 +1381,7 @@ def print_header(
     )
     print(f"{style('  model    ', LIGHT_GREY, color)}{model_name}")
     auth_status = "signed in" if auth.is_authenticated else "signed out"
-    auth_color = GREEN if auth.is_authenticated else YELLOW
+    auth_color = GREEN if auth.is_authenticated else LIGHT_GREY
     print(
         f"{style('  auth     ', LIGHT_GREY, color)}"
         f"{style(auth_status, auth_color, color)}"

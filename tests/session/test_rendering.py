@@ -382,6 +382,22 @@ def test_tool_output_formats_payloads_and_escapes_xml():
     )
 
 
+def test_non_fs_json_results_are_rendered_as_tool_output():
+    output = json.dumps({
+        "results": [
+            {
+                "title": "Parkade engineering work",
+                "updated": "2026-08-18",
+            }
+        ]
+    })
+
+    fragment = tool_call_message("parkade_search", output)
+
+    assert "Parkade engineering work" in fragment
+    assert "parkade_search:" in fragment
+
+
 def test_successful_file_read_is_not_echoed_to_live_display():
     arguments = json.dumps({
         "ops": [{"key": "read", "op": "read", "path": "notes.txt"}]
@@ -475,7 +491,7 @@ def test_replayed_plain_shell_output_does_not_inherit_clive_color(tmp_path):
     replay_transcript(transcript, color=True, stream=output)
 
     rendered = output.getvalue()
-    assert "\x1b[38;2;220;180;80mfs: shell ok" in rendered
+    assert f"\x1b[{GREY}mfs: shell ok" in rendered
     assert "\x1b[0mplain output\n" in rendered
 
 

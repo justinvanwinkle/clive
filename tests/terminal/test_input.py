@@ -398,7 +398,7 @@ def test_session_accepts_queued_input_while_response_streams():
         os.write(write_descriptor, b"1")
         os.close(write_descriptor)
         output += _read_until(master, b"THIRD")
-        os.write(master, b"exit\r")
+        os.write(master, b"/exit\r")
         return_code = process.wait(timeout=5)
         output += _read_remaining(master)
     finally:
@@ -888,7 +888,7 @@ def test_restart_redraws_the_journal_with_current_rendering():
         assert "recent journal" in terminal.visible_lines()
         assert "/restart" not in terminal.visible_lines()
 
-        terminal.write(b"exit\r")
+        terminal.write(b"/exit\r")
         assert terminal.wait() == 0
     finally:
         terminal.close()
@@ -931,7 +931,7 @@ def test_streaming_jsonl_table_rerenders_in_place():
 
         os.write(write_descriptor, b"1")
         terminal.settle()
-        terminal.write(b"exit\r")
+        terminal.write(b"/exit\r")
         assert terminal.wait() == 0
     finally:
         with suppress(OSError):
@@ -1000,19 +1000,19 @@ def test_history_recall_repaints_unformatted_line_as_editor():
     terminal = PtyProcess(_command_session_program(), rows=8, columns=40)
     try:
         terminal.read_until(EDITING_STARTED)
-        terminal.write(b"help\r")
-        terminal.read_until(b"exit   leave Clive")
+        terminal.write(b"/help\r")
+        terminal.read_until(b"/exit    leave Clive")
         terminal.settle()
         terminal.write(b"\x1b[A")
         recalled = (
-            ENTRY_BACKGROUND + ERASE_TO_LINE_END + ENTRY_BACKGROUND + b"help"
+            ENTRY_BACKGROUND + ERASE_TO_LINE_END + ENTRY_BACKGROUND + b"/help"
         )
         terminal.read_until(recalled)
         terminal.settle()
 
-        row = terminal.row_containing("help")
+        row = terminal.row_containing("/help")
         assert terminal.backgrounds(row, 0, 40) == [ENTRY_BACKGROUND_COLOR] * 40
-        assert (terminal.screen.cursor.x, terminal.screen.cursor.y) == (4, row)
+        assert (terminal.screen.cursor.x, terminal.screen.cursor.y) == (5, row)
     finally:
         terminal.close()
 
@@ -1355,7 +1355,7 @@ def test_streamed_model_output_keeps_xml_color_while_editor_is_active():
             for column in range(start, start + len("COLOR"))
         ] == ["123456"] * len("COLOR")
 
-        terminal.write(b"exit\r")
+        terminal.write(b"/exit\r")
         assert terminal.wait() == 0
     finally:
         terminal.close()
@@ -1427,7 +1427,7 @@ def test_control_c_interrupts_local_shell_command_and_keeps_draft():
         lines = terminal.visible_lines()
         assert "END" not in lines
         assert "draft" in lines
-        terminal.write(b"\x15exit\r")
+        terminal.write(b"\x15/exit\r")
         assert terminal.wait() == 0
     finally:
         terminal.close()

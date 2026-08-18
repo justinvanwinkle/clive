@@ -13,6 +13,7 @@ from clive.providers.http import HttpError
 from clive.session.loop import AiSession
 from clive.session.loop import execute_line
 from clive.session.loop import HELP
+from clive.session.loop import NewSessionRequested
 from clive.session.loop import RestartRequested
 from clive.session.loop import run_session
 from clive.tools.server import BuiltinToolServer
@@ -143,7 +144,7 @@ def test_tool_round_runs_and_feeds_result_back(session_runner, tmp_path):
     )
 
     output, conversation, prefix = session_runner(
-        "make it\nexit\n", model, tool_client=ToolClient(server), color=True
+        "make it\n/exit\n", model, tool_client=ToolClient(server), color=True
     )
 
     assert (tmp_path / "made.txt").read_text() == "hello\n"
@@ -166,7 +167,7 @@ def test_stream_failure_returns_to_prompt(session_runner):
             return fail()
 
     output, conversation, _ = session_runner(
-        "first\nsecond\nexit\n", Flaky(("<response>ok</response>",))
+        "first\nsecond\n/exit\n", Flaky(("<response>ok</response>",))
     )
 
     assert "request failed" in output
@@ -179,7 +180,7 @@ def test_authentication_failure_returns_to_prompt(session_runner):
             message = "sign in"
             raise NotAuthenticated(message)
 
-    output, _, _ = session_runner("question\nexit\n", SignedOut())
+    output, _, _ = session_runner("question\n/exit\n", SignedOut())
 
     assert "sign in" in output
 
@@ -208,13 +209,40 @@ def test_restart_signal_has_no_output(monkeypatch, tmp_path):
     assert output.getvalue() == ""
 
 
+def test_new_session_signal_has_no_output(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "stdin", io.StringIO("/new\n"))
+    output = io.StringIO()
+    with (
+        (tmp_path / "prefix.log").open("w+b") as prefix,
+        redirect_stdout(output),
+        pytest.raises(NewSessionRequested),
+    ):
+        run_session(
+            io.StringIO(),
+            prefix,
+            io.StringIO(),
+            io.StringIO(),
+            FakeModel(),
+            tmp_path,
+            "codex",
+            "model",
+            quiet=True,
+            color=False,
+        )
+
+    assert output.getvalue() == ""
+
+
 @pytest.mark.parametrize(
     ("line", "expected"),
     [
         ("hello", (True, ())),
-        ("help", (True, HELP)),
-        ("clear", (True, ("\x1b[2J\x1b[H",))),
-        ("exit", (False, ())),
+        ("/help", (True, HELP)),
+        ("/clear", (True, ("\x1b[2J\x1b[H",))),
+        ("/exit", (False, ())),
+        ("help", (True, ())),
+        ("clear", (True, ())),
+        ("exit", (True, ())),
     ],
 )
 def test_builtin_commands(line, expected):
@@ -224,7 +252,7 @@ def test_builtin_commands(line, expected):
 def test_conversation_prefix_is_byte_exact(session_runner):
     model = FakeModel(("<response>first</response>",))
 
-    _, conversation, prefix = session_runner("caf\u00e9\nexit\n", model)
+    _, conversation, prefix = session_runner("caf\u00e9\n/exit\n", model)
 
     assert b"<user>caf\xc3\xa9</user>\n" in prefix
     first_item = json.loads(conversation.splitlines()[0])
@@ -238,7 +266,7 @@ def test_usage_is_written_only_to_meta_by_default(monkeypatch, tmp_path):
         "input_tokens_details": {"cached_tokens": 5, "cache_write_tokens": 1},
     }
     model = FakeModel(("<response>answer</response>",), usage=usage)
-    monkeypatch.setattr(sys, "stdin", io.StringIO("question\nexit\n"))
+    monkeypatch.setattr(sys, "stdin", io.StringIO("question\n/exit\n"))
     meta = io.StringIO()
     with (tmp_path / "prefix.log").open("w+b") as prefix:
         run_session(
@@ -267,7 +295,7 @@ def test_restored_conversation_is_sent_with_next_prompt(monkeypatch, tmp_path):
     output = io.StringIO()
     conversation = io.StringIO()
     prefix_path = tmp_path / "restored.log"
-    monkeypatch.setattr(sys, "stdin", io.StringIO("after\nexit\n"))
+    monkeypatch.setattr(sys, "stdin", io.StringIO("after\n/exit\n"))
     with prefix_path.open("w+b") as prefix, redirect_stdout(output):
         run_session(
             io.StringIO(),
@@ -288,7 +316,7 @@ def test_restored_conversation_is_sent_with_next_prompt(monkeypatch, tmp_path):
 def test_no_color_displays_model_xml_unchanged(session_runner):
     response = "<response>hello &amp; goodbye</response>"
     output, _, _ = session_runner(
-        "question\nexit\n", FakeModel((response,)), color=False
+        "question\n/exit\n", FakeModel((response,)), color=False
     )
     assert response in output
 
@@ -296,7 +324,7 @@ def test_no_color_displays_model_xml_unchanged(session_runner):
 def test_colorized_model_output_has_no_xml_label(session_runner):
     response = ('<response><span color="#A0A0A0">hello</span></response>',)
     output, _, _ = session_runner(
-        "question\nexit\n", FakeModel(response), color=True
+        "question\n/exit\n", FakeModel(response), color=True
     )
     assert "\x1b[" in output
     assert "<response>" not in output
@@ -304,7 +332,7 @@ def test_colorized_model_output_has_no_xml_label(session_runner):
 
 def test_empty_input_does_not_call_model(session_runner):
     model = FakeModel()
-    session_runner("\nexit\n", model)
+    session_runner("\n/exit\n", model)
     assert model.inputs == []
 
 
@@ -318,7 +346,7 @@ def test_named_prefix_routes_to_an_independent_ai(monkeypatch, tmp_path):
         AiSession("reviewer", reviewer, reviewer_log, primary=False),
     ]
     monkeypatch.setattr(
-        sys, "stdin", io.StringIO("reviewer: check this\nexit\n")
+        sys, "stdin", io.StringIO("reviewer: check this\n/exit\n")
     )
     output = io.StringIO()
     with (
@@ -355,7 +383,7 @@ def test_status_lists_primary_and_secondary_ais(monkeypatch, tmp_path):
         AiSession("lead", primary, io.StringIO(), primary=True),
         AiSession("reviewer", reviewer, io.StringIO(), primary=False),
     ]
-    monkeypatch.setattr(sys, "stdin", io.StringIO("status\nexit\n"))
+    monkeypatch.setattr(sys, "stdin", io.StringIO("/status\n/exit\n"))
     output = io.StringIO()
     with (
         (tmp_path / "prefix.log").open("w+b") as prefix,
@@ -452,7 +480,7 @@ def prefix_fragments(prefix_bytes):
 
 def test_every_conversation_item_is_recorded_in_the_prefix_log(session_runner):
     _, conversation, prefix = session_runner(
-        "question\nexit\n", ReasoningModel()
+        "question\n/exit\n", ReasoningModel()
     )
 
     items = [json.loads(line) for line in conversation.splitlines()]
@@ -485,7 +513,7 @@ def test_tool_call_arguments_are_recorded_in_the_prefix_log(
     )
 
     _, _, prefix = session_runner(
-        "make it\nexit\n", model, tool_client=ToolClient(server)
+        "make it\n/exit\n", model, tool_client=ToolClient(server)
     )
 
     text = prefix.decode()
@@ -497,7 +525,7 @@ def test_tool_call_arguments_are_recorded_in_the_prefix_log(
 def test_tool_call_without_client_stops_after_first_response(session_runner):
     model = ToolModel()
     output, _, prefix = session_runner(
-        "question\nexit\n", model, tool_client=None
+        "question\n/exit\n", model, tool_client=None
     )
     assert '<call name="fs">' in output
     assert b'<call name="fs">' in prefix

@@ -7,7 +7,7 @@ Status: IMPLEMENTED
 - Codex API and OAuth defaults live under `[codex]` and `[codex.oauth]` in
   `clive/default.toml`. The merged `[codex]` section is passed to the Codex
   adapter, and only its `[oauth]` subsection is passed to authentication.
-- `login` starts OpenAI's browser authorization flow with Proof Key for Code
+- `/login` starts OpenAI's browser authorization flow with Proof Key for Code
   Exchange (PKCE) for a ChatGPT subscription.
 - Clive starts a temporary callback server on `localhost:1455`, prints the
   authorization URL, and attempts to open it in the default browser. OpenAI
@@ -23,8 +23,8 @@ Status: IMPLEMENTED
 - The credential directory and file are readable only by their owner.
 - Clive refreshes an access token before making a request when it expires in
   less than 60 seconds. A successful refresh replaces the stored credentials.
-- `logout` deletes stored credentials.
-- `status` reports whether Clive is signed in. It never prints a token.
+- `/logout` deletes stored credentials.
+- `/status` reports whether Clive is signed in. It never prints a token.
 
 ## Responses API
 
@@ -71,7 +71,7 @@ Status: IMPLEMENTED
   written to `conversation.jsonl` produces one, including the reasoning and
   function-call items that carry no displayable response text. The Session
   Records section of the shell interface specification states that contract.
-- If no credentials exist, ordinary input tells the user to run `login` and
+- If no credentials exist, ordinary input tells the user to run `/login` and
   makes no API request.
 - HTTP failures and malformed event streams fail visibly; Clive does not
   replace them with plausible model output.

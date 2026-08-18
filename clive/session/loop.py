@@ -25,6 +25,7 @@ from clive.session.rendering import command_output_message
 from clive.session.rendering import command_output_reference
 from clive.session.rendering import display_xml
 from clive.session.rendering import GREEN
+from clive.session.rendering import LIGHT_GREY
 from clive.session.rendering import output_item_fragment
 from clive.session.rendering import print_header
 from clive.session.rendering import prompt
@@ -36,7 +37,6 @@ from clive.session.rendering import style
 from clive.session.rendering import tool_call_display_message
 from clive.session.rendering import tool_call_message
 from clive.session.rendering import usage_meta_message
-from clive.session.rendering import YELLOW
 from clive.terminal.carpet import WaitIndicator
 from clive.terminal.input import InputStopped
 from clive.terminal.input import raw_terminal_input
@@ -50,18 +50,23 @@ log = logging.getLogger(__name__)
 
 HELP = (
     "Commands:",
-    "  help   show this help",
-    "  clear  clear the transcript",
-    "  login  sign in to the active provider",
-    "  logout sign out of the active provider",
-    "  status show active-provider authentication status",
+    "  /help    show this help",
+    "  /clear   clear the terminal",
+    "  /new     start a new session",
+    "  /login   sign in to the active provider",
+    "  /logout  sign out of the active provider",
+    "  /status  show active-provider authentication status",
     "  !CMD   run a shell command",
     "  /restart restart Clive in place",
-    "  exit   leave Clive",
+    "  /exit    leave Clive",
 )
 
 
 class RestartRequested(Exception):
+    pass
+
+
+class NewSessionRequested(Exception):
     pass
 
 
@@ -233,6 +238,7 @@ def _run_interactive_session(
     failures = []
     end_input = object()
     restart_input = object()
+    new_input = object()
 
     def abandon_request():
         """Report whether there was work in flight to abandon."""
@@ -256,6 +262,8 @@ def _run_interactive_session(
             raise EOFError
         if value is restart_input:
             raise RestartRequested
+        if value is new_input:
+            raise NewSessionRequested
         busy.set()
         renderer.commit_submission()
         return value
@@ -311,9 +319,12 @@ def _run_interactive_session(
                     abandon_request()
                     input_lines.put(end_input)
                     break
-                if line.strip() == "/restart":
+                if line.strip() in {"/new", "/restart"}:
                     renderer.discard_submission()
-                    input_lines.put(restart_input)
+                    signal = (
+                        new_input if line.strip() == "/new" else restart_input
+                    )
+                    input_lines.put(signal)
                     break
                 if line:
                     add_history(line)
@@ -415,6 +426,9 @@ def _run_session_loop(
         if command == "/restart":
             log.info("restart requested")
             raise RestartRequested
+        if command == "/new":
+            log.info("new session requested")
+            raise NewSessionRequested
         if line and record_history:
             add_history(line)
         if _handle_command(command, primary_ai, ai_sessions, color):
@@ -472,7 +486,7 @@ def _run_session_loop(
         if compaction is not None and "error" in compaction:
             log.error("compaction installation failed: %s", compaction["error"])
             message = f"compaction failed: {compaction['error']}"
-            print(style(message, YELLOW, color))
+            print(style(message, LIGHT_GREY, color))
         if not routed_line:
             continue
         if not ai.primary:
@@ -498,34 +512,34 @@ def _run_session_loop(
             ai.start_compaction(request_items, usage["input_tokens"])
         except StreamInterrupted, RequestCancelled:
             log.info("turn interrupted ai=%s", ai.name)
-            print(style("interrupted", YELLOW, color))
+            print(style("interrupted", LIGHT_GREY, color))
         except NotAuthenticated as error:
             log.warning("authentication required ai=%s: %s", ai.name, error)
-            print(style(str(error), YELLOW, color))
+            print(style(str(error), LIGHT_GREY, color))
         except (HttpError, HTTPException, OSError) as error:
             log.exception("request failed ai=%s", ai.name)
-            print(style(f"request failed: {error}", YELLOW, color))
+            print(style(f"request failed: {error}", LIGHT_GREY, color))
         finally:
             _signal_renderer("end_waiting")
 
 
 def _handle_command(command, primary_ai, ai_sessions, color):
     auth = primary_ai.model_client.auth
-    if command == "login":
+    if command == "/login":
         try:
             _login(auth, color)
         except AuthenticationUnavailable as error:
-            print(style(str(error), YELLOW, color))
+            print(style(str(error), LIGHT_GREY, color))
         return True
-    if command == "logout":
+    if command == "/logout":
         try:
             auth.logout()
         except AuthenticationUnavailable as error:
-            print(style(str(error), YELLOW, color))
+            print(style(str(error), LIGHT_GREY, color))
         else:
-            print(style("Signed out.", YELLOW, color))
+            print(style("Signed out.", LIGHT_GREY, color))
         return True
-    if command != "status":
+    if command != "/status":
         return False
     for ai in ai_sessions:
         ai_auth = ai.model_client.auth
@@ -537,7 +551,7 @@ def _handle_command(command, primary_ai, ai_sessions, color):
             f"{ai.name}{marker} {ai.model_client.provider}/"
             f"{ai.model_client.model}: {status}"
         )
-        status_color = GREEN if ai_auth.is_authenticated else YELLOW
+        status_color = GREEN if ai_auth.is_authenticated else LIGHT_GREY
         print(style(text, status_color, color))
     return True
 
@@ -674,11 +688,11 @@ def execute_line(line):
     command = line.strip()
     if not command:
         return True, ()
-    if command == "clear":
+    if command == "/clear":
         return True, ("\x1b[2J\x1b[H",)
-    if command == "exit":
+    if command == "/exit":
         return False, ()
-    if command == "help":
+    if command == "/help":
         return True, HELP
     return True, ()
 

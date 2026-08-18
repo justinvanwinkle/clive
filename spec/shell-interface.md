@@ -140,6 +140,9 @@ panels.
   mode, Clive incrementally parses the fragments and renders their text and
   presentation elements. In no-color mode, it displays the original XML
   fragments unchanged and does not parse them.
+- Clive runtime messages and warnings use light grey rather than yellow unless
+  an explicit `<span>` supplies another color. Command output is exempt: it
+  preserves the command's own terminal colors exactly.
 - Model output is untrusted, so rendering degrades instead of failing. A
   `<span>` with a missing or invalid color renders with its parent style.
   Invalid `<table>` content (or a table the terminal cannot fit) falls back to
@@ -271,6 +274,23 @@ panels.
 - `!COMMAND` runs `COMMAND` through `zsh`. Its standard output and
   standard error are merged in emitted order, displayed in the terminal as they
   arrive, and appended to `shell.log` in the session directory.
+- Commands receive a pseudo-terminal for standard output and standard error,
+  so terminal-aware programs apply the user's automatic color and formatting
+  settings. Standard input is `/dev/null`, preventing a child from competing
+  with Clive's input reader. Clive copies terminal dimensions to the
+  pseudo-terminal and updates them while the command runs.
+- Commands run with `PAGER=cat`. A configured formatter such as Git's `delta`
+  still runs and sees a terminal, but cannot launch an interactive pager that
+  would wait for input Clive deliberately does not give it.
+- Clive consumes terminal color and device-attribute queries emitted into the
+  isolated pseudo-terminal. They are protocol requests rather than visible
+  output, and forwarding unanswered queries later would make the real terminal
+  send replies into Clive's input stream.
+- Each command starts in its own process group. Completion, timeout, or
+  interruption closes the pseudo-terminal and terminates descendants left in
+  that group; interruption escalates to `SIGKILL` after a short grace period.
+  Clive always waits for the direct child before returning, so it does not
+  leave a zombie or a live direct child behind.
 - A command a user typed and a command the model asked for record their output
   the same way. Standard output and standard error are merged as the process
   runs, preserving their observable order rather than splitting streams that
@@ -385,12 +405,18 @@ panels.
   warning treatment.
 - Enter submits a non-empty line. Enter on an empty line only advances the
   terminal and does not call the model.
-- `help` displays the available commands.
-- `clear` clears the transcript.
-- `login` authenticates the active subscription provider. Codex owns its OAuth
+- Every built-in command starts with `/`; the corresponding unprefixed text is
+  ordinary model input.
+- `/help` displays the available commands.
+- `/clear` clears the terminal display without changing the session transcript
+  or provider conversation.
+- `/new` closes the current session and replaces Clive with a fresh process
+  using the same arguments except for any resume option. The new process creates
+  a new session directory and starts with empty conversations.
+- `/login` authenticates the active subscription provider. Codex owns its OAuth
   flow; Anthropic subscription mode delegates to `claude auth login`. Anthropic
   API-key mode reports that browser login is unavailable.
-- `logout` removes credentials for the active subscription provider. Anthropic
+- `/logout` removes credentials for the active subscription provider. Anthropic
   subscription mode delegates to `claude auth logout`; API-key mode cannot
   remove an environment-provided key.
 - `[ai].primary_name` names the primary AI backed by the existing top-level
@@ -402,9 +428,9 @@ panels.
   of a configured AI followed by `:` goes to that AI with the prefix removed.
   A secondary response is preceded by a journaled `NAME:` label. Requests stay
   serialized, and only the primary AI receives tools in this first stage.
-- `status` lists every configured AI with its primary designation, provider,
-  model, and authentication state. `login` and `logout` continue to operate on
-  the primary AI.
+- `/status` lists every configured AI with its primary designation, provider,
+  model, and authentication state. `/login` and `/logout` continue to operate
+  on the primary AI.
 - `/restart` discards its input line, closes the current session resources,
   restores terminal state, and replaces the process with the original command
   and arguments. The restarted process suppresses its startup header once,
@@ -429,8 +455,9 @@ panels.
   retires the recorded conversation to `conversation.<provider>.jsonl`, starts
   a new conversation, and prints a notice naming the provider change. Input
   history is restored either way.
-- `!COMMAND` runs a shell command.
-- `exit` exits Clive.
+- `!COMMAND` runs a shell command. It retains its shell prefix and is not a
+  built-in command.
+- `/exit` exits Clive.
 - Ctrl-C clears the current input buffer and keeps the editor active. Escape
   cancels the current input line.
 - The editor supports the standard Readline-style Emacs editing keys: Ctrl-A,

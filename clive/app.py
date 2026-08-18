@@ -43,12 +43,13 @@ from clive.session.history import restore_restart_history
 from clive.session.history import retire_conversation
 from clive.session.history import save_restart_history
 from clive.session.loop import AiSession
+from clive.session.loop import NewSessionRequested
 from clive.session.loop import RestartRequested
 from clive.session.loop import run_session
 from clive.session.rendering import content_digest
+from clive.session.rendering import LIGHT_GREY
 from clive.session.rendering import style
 from clive.session.rendering import tail_meta_log
-from clive.session.rendering import YELLOW
 from clive.terminal.output import filtered_terminal_output
 from clive.terminal.output import UrxvtOutputFilter
 from clive.terminal.screen import TerminalScreen
@@ -376,9 +377,9 @@ def _run_leased_session(
             f"tools disabled: the {config.provider} provider does not "
             "support them"
         )
-        print(style(notice, YELLOW, color))
+        print(style(notice, LIGHT_GREY, color))
     if switch_notice is not None:
-        print(style(switch_notice, YELLOW, color))
+        print(style(switch_notice, LIGHT_GREY, color))
     try:
         with (
             model_client,
@@ -471,6 +472,8 @@ def _run_leased_session(
         _restart_process(
             session_directory, config.provider, lock_descriptor=lease.fileno()
         )
+    except NewSessionRequested:
+        _new_process()
     save_restart_history(session_directory, config.provider)
     return session_directory
 
@@ -1045,6 +1048,10 @@ def _session_code(session_directory):
 
 
 def _resume_command(arguments, code):
+    return shlex.join([*_without_resume(arguments), "-r", code])
+
+
+def _without_resume(arguments):
     command = []
     skip = False
     for argument in arguments:
@@ -1057,7 +1064,12 @@ def _resume_command(arguments, code):
         if argument.startswith("--resume="):
             continue
         command.append(argument)
-    return shlex.join([*command, "-r", code])
+    return command
+
+
+def _new_process():
+    arguments = _without_resume(sys.argv)
+    os.execvpe(arguments[0], arguments, os.environ)
 
 
 def _restart_process(
