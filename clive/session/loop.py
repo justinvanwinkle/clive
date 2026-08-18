@@ -13,6 +13,7 @@ from clive.constants import CYAN
 from clive.providers.http import Cancellation
 from clive.providers.http import HttpError
 from clive.providers.http import RequestCancelled
+from clive.session.compaction import BackgroundCompaction
 from clive.session.history import add_history
 from clive.session.history import ALREADY_STREAMED
 from clive.session.history import append_interaction
@@ -73,6 +74,7 @@ class AiSession:
         *,
         primary,
         tool_client=None,
+        compaction_target_tokens=None,
     ):
         self.name = name
         self.model_client = model_client
@@ -80,6 +82,29 @@ class AiSession:
         self.conversation = list(conversation)
         self.primary = primary
         self.tool_client = tool_client
+        self.compaction = (
+            None
+            if compaction_target_tokens is None
+            else BackgroundCompaction(
+                model_client, conversation_log, compaction_target_tokens
+            )
+        )
+
+    def install_compaction(self):
+        if self.compaction is None:
+            return None
+        return self.compaction.install(self.conversation)
+
+    def start_compaction(self, request_items, input_tokens):
+        if self.compaction is None:
+            return False
+        return self.compaction.start(
+            self.conversation, request_items, input_tokens
+        )
+
+    def close(self):
+        if self.compaction is not None:
+            self.compaction.close()
 
 
 def _display_raw(text):
@@ -417,6 +442,10 @@ def _run_session_loop(
         if output_lines or not command:
             continue
         ai, routed_line = _route_ai(line, primary_ai, ai_by_name)
+        compaction = ai.install_compaction()
+        if compaction is not None and "error" in compaction:
+            message = f"compaction failed: {compaction['error']}"
+            print(style(message, YELLOW, color))
         if not routed_line:
             continue
         if not ai.primary:
@@ -425,7 +454,7 @@ def _run_session_loop(
             display_xml(label, color)
         _signal_renderer("begin_waiting")
         try:
-            _run_turn(
+            usage, request_items = _run_turn(
                 routed_line,
                 ai.model_client,
                 ai.tool_client,
@@ -439,6 +468,7 @@ def _run_session_loop(
                 cancel=cancel,
                 shell_cancel=shell_cancel,
             )
+            ai.start_compaction(request_items, usage["input_tokens"])
         except StreamInterrupted, RequestCancelled:
             print(style("interrupted", YELLOW, color))
         except NotAuthenticated as error:
@@ -508,8 +538,9 @@ def _run_turn(
 ):
     user_message = f"<user>{escape(line)}</user>"
     user_item = message_item("user", user_message)
+    request_items = [*conversation, user_item]
     response = _request_response(
-        model_client, tool_client, [*conversation, user_item], cancel
+        model_client, tool_client, request_items, cancel
     )
     append_interaction(
         conversation_log, conversation, prefix_log, user_item, user_message
@@ -540,7 +571,7 @@ def _run_turn(
             if item.get("type") == "function_call"
         ]
         if not calls or tool_client is None:
-            return
+            return completed_response["usage"], request_items
         rounds += 1
         over_budget = rounds > max_tool_rounds
         for call in calls:
@@ -573,13 +604,14 @@ def _run_turn(
                     base_directory=session_directory,
                 )
         if over_budget:
-            return
+            return completed_response["usage"], request_items
         if cancel is not None and cancel.is_cancelled:
             # Tool results are already recorded, so the turn ends with a
             # consistent conversation rather than an unanswered request.
             raise StreamInterrupted
+        request_items = list(conversation)
         response = _request_response(
-            model_client, tool_client, conversation, cancel
+            model_client, tool_client, request_items, cancel
         )
 
 

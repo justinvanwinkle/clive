@@ -156,6 +156,76 @@ def test_user_config_recursively_overrides_defaults(tmp_path):
     assert not conf.display.color
 
 
+def test_project_config_overrides_user_and_packaged_defaults(tmp_path):
+    user_path = tmp_path / "user" / "clive.toml"
+    user_path.parent.mkdir()
+    user_path.write_text(
+        '[codex]\nmodel = "user-model"\n'
+        "[tools]\nmax_rounds = 12\n"
+    )
+    project_path = tmp_path / "project" / ".clive" / ".clive.toml"
+    project_path.parent.mkdir(parents=True)
+    project_path.write_text(
+        '[codex]\nmodel = "project-model"\n'
+        "[tools]\nenabled = false\n"
+    )
+
+    conf = config_view(load_config(user_path, workspace=tmp_path / "project"))
+
+    assert conf.codex.model == "project-model"
+    assert conf.tools.max_rounds == 12
+    assert not conf.tools.enabled
+    assert [Path(item["path"]).name for item in conf.startup_files[:3]] == [
+        "default.toml",
+        "clive.toml",
+        ".clive.toml",
+    ]
+
+
+def test_mcp_definitions_merge_by_name_across_config_layers(tmp_path):
+    user_path = tmp_path / "user.toml"
+    user_path.write_text(
+        "[mcps.files]\n"
+        'type = "local"\n'
+        'command = ["mcp-files", "--stdio"]\n'
+        "enabled = true\n"
+        "timeout_seconds = 30\n"
+    )
+    project_path = tmp_path / ".clive" / ".clive.toml"
+    project_path.parent.mkdir()
+    project_path.write_text(
+        "[mcps.files]\nenabled = false\n"
+        "[mcps.docs]\n"
+        'type = "remote"\n'
+        'url = "https://example.test/mcp"\n'
+        'headers = { Authorization = "Bearer token" }\n'
+        "enabled = true\n"
+        "timeout_seconds = 20\n"
+    )
+
+    conf = config_view(load_config(user_path, workspace=tmp_path))
+
+    assert not conf.mcps.files.enabled
+    assert conf.mcps.files.command == ["mcp-files", "--stdio"]
+    assert conf.mcps.docs.type == "remote"
+    assert conf.mcps.docs.headers["Authorization"] == "Bearer token"
+
+
+def test_project_relative_paths_resolve_from_project_config(tmp_path):
+    project_path = tmp_path / ".clive" / ".clive.toml"
+    project_path.parent.mkdir()
+    (project_path.parent / "prompt.md").write_text("Project prompt.\n")
+    project_path.write_text(
+        'session_root = "sessions"\n'
+        'system_prompt_file = "prompt.md"\n'
+    )
+
+    conf = config_view(load_config(None, workspace=tmp_path))
+
+    assert conf.session_root == project_path.parent / "sessions"
+    assert conf.system_prompt == "Project prompt.\n"
+
+
 def test_config_accepts_named_secondary_ais(tmp_path):
     path = tmp_path / "clive.toml"
     path.write_text(
@@ -500,6 +570,16 @@ def test_user_config_selects_anthropic_provider(tmp_path):
     assert conf.provider == "anthropic"
     assert conf.anthropic.model == "claude-opus"
     assert conf.anthropic.max_tokens == 32_000
+
+
+def test_compaction_target_must_be_positive(tmp_path):
+    path = tmp_path / "clive.toml"
+    path.write_text("[compaction]\ntarget_tokens = 0\n")
+
+    with pytest.raises(
+        ValueError, match=r"compaction\.target_tokens must be positive"
+    ):
+        load_config(path)
 
 
 def test_absolute_session_root_remains_absolute(tmp_path):

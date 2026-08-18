@@ -11,7 +11,9 @@ from clive.session.history import load_conversation
 from clive.session.history import restore_history
 from clive.session.history import restore_restart_history
 from clive.session.history import retire_conversation
+from clive.session.history import roll_conversation
 from clive.session.history import save_restart_history
+from clive.session.history import write_jsonl
 
 
 @pytest.fixture(autouse=True)
@@ -72,6 +74,22 @@ def test_retire_conversation_names_provider(tmp_path):
 
     assert not conversation.exists()
     assert (tmp_path / "conversation.codex.jsonl").read_text() == "record\n"
+
+
+def test_roll_conversation_archives_and_replaces_active_context(tmp_path):
+    path = tmp_path / "conversation.jsonl"
+    path.write_text('{"old":1}\n')
+    replacement = [{"summary": 1}, {"recent": 2}]
+
+    with path.open("a+", encoding="utf-8") as log:
+        archive = roll_conversation(log, replacement)
+        write_jsonl(log, {"after": 3})
+
+    assert archive == str(tmp_path / "conversation.0001.jsonl")
+    assert (tmp_path / "conversation.0001.jsonl").read_text() == (
+        '{"old":1}\n'
+    )
+    assert load_conversation(path) == [*replacement, {"after": 3}]
 
 
 def test_restart_history_round_trips_input_and_provider(tmp_path):

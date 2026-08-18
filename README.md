@@ -17,7 +17,8 @@ thread behind a queue, and never rely on an operation being atomic.
 Clive loads user configuration from
 `$XDG_CONFIG_HOME/clive/clive.toml`. If `XDG_CONFIG_HOME` is unset, empty, or
 relative, the path is `~/.config/clive/clive.toml`. The file is optional and its
-values recursively override `clive/default.toml`.
+values recursively override `clive/default.toml`. Project configuration at
+`./.clive/.clive.toml` is then merged over both layers.
 
 Pass `--config PATH` to load a different user configuration file instead.
 

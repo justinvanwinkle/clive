@@ -1,5 +1,6 @@
 import json
 import os
+import tempfile
 
 from clive.constants import CONVERSATION_LOG_FILENAME
 
@@ -65,6 +66,50 @@ def write_jsonl(log, value):
 def load_conversation(conversation_path):
     with conversation_path.open(encoding="utf-8") as conversation_log:
         return [json.loads(line) for line in conversation_log if line.strip()]
+
+
+def roll_conversation(conversation_log, items):
+    """Archive the active wire context and replace it with `items`."""
+    conversation_log.flush()
+    path = os.fspath(conversation_log.name)
+    stem, suffix = os.path.splitext(path)
+    directory = os.path.dirname(path) or "."
+    descriptor, temporary = tempfile.mkstemp(
+        prefix=f".{os.path.basename(stem)}.", suffix=suffix, dir=directory
+    )
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as replacement:
+            for item in items:
+                replacement.write(
+                    f"{json.dumps(item, separators=(',', ':'))}\n"
+                )
+            replacement.flush()
+            os.fsync(replacement.fileno())
+        archive = _archive_conversation(path, stem, suffix)
+        os.replace(temporary, path)
+        with open(path, "a", encoding="utf-8") as active_log:
+            os.dup2(active_log.fileno(), conversation_log.fileno())
+        conversation_log.seek(0, os.SEEK_END)
+        return archive
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def _archive_conversation(path, stem, suffix):
+    sequence = 1
+    while True:
+        archive = f"{stem}.{sequence:04d}{suffix}"
+        try:
+            with open(archive, "xb") as archive_log:
+                with open(path, "rb") as active_log:
+                    archive_log.write(active_log.read())
+                archive_log.flush()
+                os.fsync(archive_log.fileno())
+            break
+        except FileExistsError:
+            sequence += 1
+    return archive
 
 
 def retire_conversation(session_directory, previous_provider):

@@ -31,8 +31,14 @@ max_rounds = 20
 shell_timeout_seconds = 120
 max_shell_output_bytes = 200000
 
+[mcps]
+
 [undo]
 max_bytes = 10485760
+
+[compaction]
+enabled = true
+target_tokens = 100000
 
 [python]
 command = ["ty", "server"]

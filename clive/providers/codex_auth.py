@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import secrets
+import threading
 import time
 from http.server import BaseHTTPRequestHandler
 from http.server import HTTPServer
@@ -91,6 +92,7 @@ class CodexAuth:
     def __init__(self, store, config):
         self._store = store
         self._config = config
+        self._refresh_lock = threading.Lock()
 
     @property
     def is_authenticated(self):
@@ -169,6 +171,10 @@ class CodexAuth:
         return credentials
 
     def valid_credentials(self):
+        with self._refresh_lock:
+            return self._valid_credentials()
+
+    def _valid_credentials(self):
         credentials = self._store.load()
         if credentials is None:
             message = "Not signed in. Run 'login'."

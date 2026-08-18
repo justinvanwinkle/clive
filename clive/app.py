@@ -72,7 +72,10 @@ class Config:
 
     def __init__(self, config_path, workspace, optional):
         self._config_path = config_path
-        self._workspace = workspace
+        self._workspace = Path(workspace).resolve()
+        self._project_config_path = (
+            self._workspace / ".clive" / ".clive.toml"
+        )
         self._optional = optional
         self._settings = None
         self._signatures = None
@@ -88,11 +91,16 @@ class Config:
         return False
 
     def _reload_if_modified(self):
-        signatures = _config_signatures(self._config_path)
+        signatures = _config_signatures(
+            self._config_path, self._project_config_path
+        )
         if self._settings is not None and signatures == self._signatures:
             return
         settings = _load_config_settings(
-            self._config_path, self._workspace, self._optional
+            self._config_path,
+            self._project_config_path,
+            self._workspace,
+            self._optional,
         )
         self._settings = settings
         self._signatures = signatures
@@ -358,6 +366,11 @@ def _run_leased_session(
             for mode in modes:
                 mode_stack.enter_context(mode)
             secondary_sessions = []
+            compaction_target = (
+                config.compaction["target_tokens"]
+                if config.compaction["enabled"]
+                else None
+            )
             for definition, client in zip(
                 (item for item in ai_definitions if not item["primary"]),
                 secondary_clients,
@@ -375,6 +388,7 @@ def _run_leased_session(
                         secondary_log,
                         secondary_conversations[definition["name"]],
                         primary=False,
+                        compaction_target_tokens=compaction_target,
                     )
                 )
             primary_definition = ai_definitions[0]
@@ -386,33 +400,40 @@ def _run_leased_session(
                     conversation,
                     primary=True,
                     tool_client=tool_client,
+                    compaction_target_tokens=compaction_target,
                 ),
                 *secondary_sessions,
             ]
-            run_session(
-                shell_log,
-                prefix_log,
-                meta_log,
-                conversation_log,
-                model_client,
-                session_directory,
-                model_client.provider,
-                model_client.model,
-                quiet=arguments.quiet or restoring,
-                color=color,
-                release=version("clive"),
-                tool_client=tool_client,
-                max_tool_rounds=config.tools["max_rounds"],
-                max_shell_output_bytes=config.tools["max_shell_output_bytes"],
-                initial_conversation=conversation,
-                startup_files=config.startup_files,
-                show_waiting=config.display["waiting_indicator"],
-                waiting_config=config.display.waiting,
-                carpet_id=session_directory.name,
-                terminal_screen=terminal_screen,
-                redraw_journal=restoring,
-                ai_sessions=ai_sessions,
-            )
+            try:
+                run_session(
+                    shell_log,
+                    prefix_log,
+                    meta_log,
+                    conversation_log,
+                    model_client,
+                    session_directory,
+                    model_client.provider,
+                    model_client.model,
+                    quiet=arguments.quiet or restoring,
+                    color=color,
+                    release=version("clive"),
+                    tool_client=tool_client,
+                    max_tool_rounds=config.tools["max_rounds"],
+                    max_shell_output_bytes=(
+                        config.tools["max_shell_output_bytes"]
+                    ),
+                    initial_conversation=conversation,
+                    startup_files=config.startup_files,
+                    show_waiting=config.display["waiting_indicator"],
+                    waiting_config=config.display.waiting,
+                    carpet_id=session_directory.name,
+                    terminal_screen=terminal_screen,
+                    redraw_journal=restoring,
+                    ai_sessions=ai_sessions,
+                )
+            finally:
+                for ai_session in ai_sessions:
+                    ai_session.close()
     except RestartRequested:
         _restart_process(
             session_directory,
@@ -523,13 +544,15 @@ def load_config(config_path, *, workspace=None):
     return Config(config_path, workspace, optional)
 
 
-def _load_config_settings(config_path, workspace, optional):
+def _load_config_settings(
+    config_path, project_config_path, workspace, optional
+):
     package_files = files("clive")
     packaged_config_path = package_files.joinpath("default.toml")
     startup_files = [{"path": str(packaged_config_path), "instructions": False}]
     with packaged_config_path.open("rb") as default_file:
         document = tomllib.load(default_file)
-    overrides = {}
+    sources = {}
     resolved_config_path = None
     if config_path.is_file():
         resolved_config_path = config_path
@@ -540,16 +563,31 @@ def _load_config_settings(config_path, workspace, optional):
         with resolved_config_path.open("rb") as config_file:
             overrides = tomllib.load(config_file)
         document = _merge_config(document, overrides)
+        _record_config_sources(sources, overrides, resolved_config_path)
     elif not optional:
         raise FileNotFoundError(config_path)
+    if (
+        project_config_path != resolved_config_path
+        and project_config_path.is_file()
+    ):
+        startup_files.append({
+            "path": str(project_config_path),
+            "instructions": False,
+        })
+        with project_config_path.open("rb") as project_file:
+            project_overrides = tomllib.load(project_file)
+        document = _merge_config(document, project_overrides)
+        _record_config_sources(
+            sources, project_overrides, project_config_path
+        )
     prompt_file = document["system_prompt_file"]
-    if resolved_config_path is None or "system_prompt_file" not in overrides:
+    prompt_source = sources.get(("system_prompt_file",))
+    if prompt_source is None:
         prompt_path = package_files.joinpath(prompt_file)
     else:
         prompt_path = Path(prompt_file).expanduser()
         if not prompt_path.is_absolute():
-            assert resolved_config_path is not None
-            prompt_path = resolved_config_path.parent / prompt_path
+            prompt_path = prompt_source.parent / prompt_path
         prompt_path = prompt_path.resolve()
     system_prompt = prompt_path.read_text(encoding="utf-8")
     startup_files.append({
@@ -571,8 +609,12 @@ def _load_config_settings(config_path, workspace, optional):
         message = f"unsupported provider {provider!r}"
         raise ValueError(message)
     _validate_ai_config(document)
+    _validate_mcp_config(document)
+    if document["compaction"]["target_tokens"] <= 0:
+        message = "compaction.target_tokens must be positive"
+        raise ValueError(message)
     session_root = _configured_session_root(
-        document["session_root"], resolved_config_path
+        document["session_root"], sources.get(("session_root",))
     )
     document["session_root"] = session_root
     document["system_prompt"] = system_prompt
@@ -680,9 +722,21 @@ def _prepare_ai_registry(session_directory, definitions, restarted):
     return conversations
 
 
-def _config_signatures(config_path):
+def _config_signatures(config_path, project_config_path):
     packaged = Path(str(files("clive").joinpath("default.toml")))
-    return (_file_signature(packaged), _file_signature(config_path))
+    return (
+        _file_signature(packaged),
+        _file_signature(config_path),
+        _file_signature(project_config_path),
+    )
+
+
+def _record_config_sources(sources, document, path, prefix=()):
+    for key, value in document.items():
+        location = (*prefix, key)
+        sources[location] = path
+        if isinstance(value, dict):
+            _record_config_sources(sources, value, path, location)
 
 
 def _file_signature(path):
@@ -779,12 +833,116 @@ def _merge_config(defaults, overrides, path=()):
             message = f"unknown configuration key: {location}"
             raise ValueError(message)
         default = defaults[key]
+        if path == () and key == "mcps":
+            if not isinstance(value, dict):
+                _require_config_type(default, value, (key,))
+            merged[key] = _merge_mcp_definitions(default, value)
+            continue
         if isinstance(default, dict) and isinstance(value, dict):
             merged[key] = _merge_config(default, value, (*path, key))
         else:
             _require_config_type(default, value, (*path, key))
             merged[key] = value
     return merged
+
+
+def _merge_mcp_definitions(defaults, overrides):
+    merged = {name: dict(value) for name, value in defaults.items()}
+    for name, value in overrides.items():
+        if not isinstance(value, dict):
+            message = f"mcps.{name} must be a table"
+            raise TypeError(message)
+        existing = merged.get(name, {})
+        merged[name] = _merge_dynamic_table(existing, value)
+    return merged
+
+
+def _merge_dynamic_table(defaults, overrides):
+    merged = dict(defaults)
+    for key, value in overrides.items():
+        default = defaults.get(key)
+        if isinstance(default, dict) and isinstance(value, dict):
+            merged[key] = _merge_dynamic_table(default, value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _validate_mcp_config(document):
+    common = {"type", "enabled", "timeout_seconds"}
+    fields = {
+        "local": common | {"command", "environment", "cwd"},
+        "remote": common | {"url", "headers"},
+    }
+    required = {
+        "local": common | {"command"},
+        "remote": common | {"url"},
+    }
+    for name, server in document["mcps"].items():
+        location = f"mcps.{name}"
+        server_type = server.get("type")
+        if server_type not in fields:
+            message = f"{location}.type must be 'local' or 'remote'"
+            raise ValueError(message)
+        missing = required[server_type] - server.keys()
+        if missing:
+            names = ", ".join(sorted(missing))
+            message = f"{location} is missing: {names}"
+            raise ValueError(message)
+        unknown = server.keys() - fields[server_type]
+        if unknown:
+            key = min(unknown)
+            message = f"unknown configuration key: {location}.{key}"
+            raise ValueError(message)
+        _require_mcp_type(server, location, "enabled", bool)
+        _require_mcp_type(server, location, "timeout_seconds", int)
+        if server["timeout_seconds"] <= 0:
+            message = f"{location}.timeout_seconds must be positive"
+            raise ValueError(message)
+        if server_type == "local":
+            _require_string_list(server, location, "command")
+            if "cwd" in server:
+                _require_mcp_type(server, location, "cwd", str)
+            if "environment" in server:
+                _require_string_table(server, location, "environment")
+        else:
+            _require_mcp_type(server, location, "url", str)
+            if "headers" in server:
+                _require_string_table(server, location, "headers")
+
+
+def _require_mcp_type(server, location, key, expected):
+    value = server[key]
+    if type(value) is expected:
+        return
+    message = (
+        f"{location}.{key} must be {expected.__name__}, "
+        f"got {type(value).__name__}"
+    )
+    raise TypeError(message)
+
+
+def _require_string_list(server, location, key):
+    value = server[key]
+    if (
+        isinstance(value, list)
+        and value
+        and all(isinstance(item, str) for item in value)
+    ):
+        return
+    message = f"{location}.{key} must be a non-empty string array"
+    raise TypeError(message)
+
+
+def _require_string_table(server, location, key):
+    value = server[key]
+    if isinstance(value, dict) and all(
+        isinstance(name, str) and isinstance(item, str)
+        for name, item in value.items()
+    ):
+        return
+    message = f"{location}.{key} must be a string table"
+    raise TypeError(message)
 
 
 def _require_config_type(default, value, path):

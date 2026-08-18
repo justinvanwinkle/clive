@@ -145,15 +145,23 @@ panels.
   including text buffered for an open table or diff.
 - Interactive input has no prompt marker. Every row in the active text-entry
   area has a very dark grey (`#181818`) background.
-- Clive loads packaged defaults from `clive/default.toml`, then recursively
-  merges the user configuration at `$XDG_CONFIG_HOME/clive/clive.toml` over
-  those defaults. When `XDG_CONFIG_HOME` is unset, empty, or relative, Clive
-  uses `~/.config/clive/clive.toml`. A missing user file is allowed.
+- Clive loads packaged defaults from `clive/default.toml`, recursively merges
+  the user configuration at `$XDG_CONFIG_HOME/clive/clive.toml`, then merges
+  the project configuration at `./.clive/.clive.toml`. Later layers override
+  earlier layers. When `XDG_CONFIG_HOME` is unset, empty, or relative, Clive
+  uses `~/.config/clive/clive.toml`. Missing user and project files are allowed.
 - `--config PATH` loads `PATH` instead of the default user configuration. A user
   file can override any default key without repeating sibling keys.
-- The packaged defaults define the complete configuration schema. A user file
+- The packaged defaults define the complete configuration schema. A config file
   containing an unknown key or changing a value's TOML type is rejected. Array
-  element types must also match the packaged default.
+  element types must also match the packaged default. The `[mcps]` table is the
+  exception for names: each child table dynamically names an MCP server and is
+  recursively merged by that name across configuration layers.
+- Each `[mcps.NAME]` entry requires `type`, `enabled`, and a positive
+  `timeout_seconds`. A local entry has type `local` and requires a non-empty
+  string-array `command`; it may have a `cwd` and string-table `environment`.
+  A remote entry has type `remote` and requires a string `url`; it may have a
+  string-table `headers`. MCP transport and tool integration are `PLANNED`.
 - The configuration key `session_root` sets the directory under which Clive
   stores session output. A relative path is relative to the configuration file,
   a path beginning with `~/` is relative to the user's home directory, and an
@@ -168,9 +176,26 @@ panels.
 - Random IDs use only the uppercase alphabet `ABCDEFGHJKMNPRSTUVWXYZ`, which
   excludes ambiguous letters and all digits.
 - Each session directory contains `conversation.jsonl`, the primary AI's
-  canonical append-only sequence of provider-shaped conversation items sent on
-  later interactions. A secondary AI has the same independent record in
+  current self-contained sequence of provider-shaped conversation items sent
+  on later interactions. A secondary AI has the same independent record in
   `conversation.NAME.jsonl`.
+- `[compaction].target_tokens` defaults to 100000. After a provider reports an
+  input size at least twice that target, Clive snapshots that AI's context and
+  generates a summary on a background thread while later interactions continue
+  against the existing context. It estimates the fixed system-prompt, startup
+  instruction, and tool-schema cost from reported usage, then retains enough
+  recent wire items for the replacement context to start near 75 percent of
+  the target after allowing 8000 tokens for the summary.
+- A completed summary is installed between turns. Interactions appended after
+  its snapshot are preserved after the summary and retained tail. The previous
+  active wire file is archived as `conversation.0001.jsonl`, incrementing the
+  number for later compactions; secondary AI archives retain their name, as in
+  `conversation.NAME.0001.jsonl`. The active file is atomically replaced by the
+  summary, retained tail, and post-snapshot interactions, so it remains
+  independently loadable on restart. `prefix.log` remains one continuous full
+  transcript.
+- Summary generation is cancelled at shutdown. A failed summary leaves the
+  active context and wire file unchanged and reports a warning on the next turn.
 - Each session directory contains `ais.json`, which records the configured AI
   names, primary designation, providers, models, and conversation filenames.
 - Each session directory also contains `prefix.log`, a semantic XML transcript
@@ -420,6 +445,9 @@ hold different content:
 - Every item appended to any AI conversation file has a corresponding fragment
   in `prefix.log`. Nothing reaches a provider without appearing in the
   transcript.
+- A synthetic compaction summary is the sole exception: it replaces transcript
+  history already present in `prefix.log` and exists only in the new active wire
+  context. It is not displayed or appended to the human transcript.
 - Fragments appear in the order Clive records them. Response and reasoning text
   is written to `prefix.log` as it streams, so a fragment for an item of the
   same response that streamed nothing, such as a reasoning item carrying only

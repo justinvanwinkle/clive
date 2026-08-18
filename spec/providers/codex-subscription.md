@@ -61,9 +61,11 @@ Status: IMPLEMENTED
 - Requests include encrypted reasoning content so stateless replay can preserve
   every model output item required by later turns.
 - Every request sends the complete ordered item sequence from
-  `conversation.jsonl` plus the new user item. Existing items are never edited,
-  merged, split, normalized, or reordered, so prior user-message cache
-  breakpoints remain structurally identical.
+  the active `conversation.jsonl` plus the new user item. Existing items within
+  one active context generation are never edited, merged, split, normalized,
+  or reordered, so prior user-message cache breakpoints remain structurally
+  identical. Background compaction may atomically roll that file to a numbered
+  archive and begin a new self-contained generation with a synthetic summary.
 - `prefix.log` separately records the human-readable XML stream without terminal
   color escapes and places a newline after every complete fragment. Every item
   written to `conversation.jsonl` produces one, including the reasoning and

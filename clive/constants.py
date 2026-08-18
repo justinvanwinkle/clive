@@ -23,6 +23,17 @@ DEFAULT_BACKGROUND = "\x1b[49m"
 REDRAW_TERMINAL = "\x1b[3J\x1b[2J\x1b[H"
 BRIGHTEST_CHANNEL = 255
 
+COMPACTION_TRIGGER_MULTIPLIER = 2
+COMPACTION_RETAINED_MULTIPLIER = 0.75
+COMPACTION_SUMMARY_RESERVE_TOKENS = 8000
+TOKEN_ESTIMATE_CHARACTERS = 4
+COMPACTION_PROMPT = (
+    "Summarize the conversation for an agent that will continue the work. "
+    "Preserve goals, constraints, completed work, current work, decisions, "
+    "next steps, critical facts, and files read or modified. Be concise but "
+    "self-contained."
+)
+
 CTRL_C = "\x03"
 CTRL_D = "\x04"
 CTRL_Z = "\x1a"
