@@ -648,6 +648,10 @@ def test_streaming_style_resets_do_not_remove_editor_background():
         os.close(write_descriptor)
         terminal.read_until(b"SECOND")
         terminal.read_until(colored_second_input, occurrences=redraw_count + 1)
+        # The renderer can immediately erase an intermediate redraw while
+        # processing the remaining streamed output, then draw the editor in
+        # its final position. Assert only after that output batch settles.
+        terminal.settle()
 
         row = terminal.row_containing("two")
         assert terminal.backgrounds(row, 0, 30) == [ENTRY_BACKGROUND_COLOR] * 30
