@@ -13,6 +13,11 @@ from clive.providers.anthropic import ClaudeSubscriptionAuth
 from clive.providers.meridian import MeridianEndpoint
 
 
+class FakeClaudeSubscriptionAuth:
+    def request_headers(self):
+        return {"x-api-key": "unused"}
+
+
 @pytest.fixture
 def messages_server():
     received = {}
@@ -210,7 +215,7 @@ def test_subscription_request_uses_meridian_session(messages_server):
     endpoint, received = messages_server
     gateway = MeridianEndpoint(endpoint, ["missing-meridian"], 1)
     client = Anthropic(
-        ClaudeSubscriptionAuth(["claude"]),
+        FakeClaudeSubscriptionAuth(),
         {"endpoint": "unused", "model": "test-model", "max_tokens": 4096},
         "system prompt",
         session_id="ABCDEFGH",
