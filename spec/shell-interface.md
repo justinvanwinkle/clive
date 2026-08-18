@@ -329,6 +329,11 @@ panels.
   exposed when multiline input scrolls the normal terminal.
 - Shift-Return inserts a newline in the editor. Pasted newlines remain editable
   and never submit individual lines.
+- Bracketed paste accepts an empty payload and payloads of at least 500,000
+  characters without truncation. NUL and other unbound, non-printable control
+  characters are ignored rather than entering the text buffer. Malformed or
+  incomplete UTF-8 input is replaced with the Unicode replacement character
+  instead of terminating the editor.
 - Ctrl-J inserts a newline on every supported terminal. Option-Return also
   inserts a newline when the terminal encodes it as Escape followed by Return.
 - Plain Return commits the complete editor buffer, leaves its text in place,

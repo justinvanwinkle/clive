@@ -1013,13 +1013,16 @@ def _decode_character(descriptor, first_byte):
     first = first_byte[0]
     if first < 0x80:
         return first_byte.decode()
-    if first < 0xE0:
+    if 0xC2 <= first < 0xE0:
         remaining = 1
-    elif first < 0xF0:
+    elif 0xE0 <= first < 0xF0:
         remaining = 2
-    else:
+    elif 0xF0 <= first <= 0xF4:
         remaining = 3
-    return (first_byte + os.read(descriptor, remaining)).decode("utf-8")
+    else:
+        return "\ufffd"
+    value = first_byte + os.read(descriptor, remaining)
+    return value.decode("utf-8", errors="replace")
 
 
 def _decode_extended_key(sequence):
