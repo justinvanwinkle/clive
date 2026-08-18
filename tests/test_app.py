@@ -211,7 +211,10 @@ def test_claude_instructions_are_fallback_only(tmp_path):
 def test_session_directory_has_unambiguous_identifier(tmp_path):
     directory = create_session_directory(tmp_path)
 
-    assert re.fullmatch(r"[ABCDEFGHJKMNPRSTUVWXYZ]{8}_session", directory.name)
+    assert re.fullmatch(
+        r"\d{8}T\d{4}Z_[ABCDEFGHJKMNPRSTUVWXYZ]{8}_session",
+        directory.name,
+    )
 
 
 def test_main_uses_configured_session_root_and_tracks_startup(

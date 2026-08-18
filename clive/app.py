@@ -5,6 +5,8 @@ import tempfile
 import tomllib
 from contextlib import ExitStack
 from contextlib import suppress
+from datetime import datetime
+from datetime import timezone
 from importlib.metadata import version
 from importlib.resources import files
 from pathlib import Path
@@ -13,6 +15,7 @@ from clive.constants import ANTHROPIC_PROVIDER
 from clive.constants import CONVERSATION_LOG_FILENAME
 from clive.constants import ID_ALPHABET
 from clive.constants import ID_LENGTH
+from clive.constants import SESSION_TIMESTAMP_FORMAT
 from clive.constants import SUPPORTED_PROVIDERS
 from clive.editing.undo import UndoManager
 from clive.modes.go import GoMode
@@ -456,8 +459,10 @@ def _require_config_type(default, value, path):
 
 def create_session_directory(session_root):
     session_root.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now(timezone.utc).strftime(SESSION_TIMESTAMP_FORMAT)
     while True:
-        session_directory = session_root / f"{_random_id()}_session"
+        name = f"{timestamp}_{_random_id()}_session"
+        session_directory = session_root / name
         try:
             session_directory.mkdir()
         except FileExistsError:

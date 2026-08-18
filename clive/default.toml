@@ -11,7 +11,7 @@ cyan = "#56B6C2"
 
 [display.waiting]
 baseline_rgb = [0, 0, 0]
-revival_seconds = 900
+revival_seconds = 1800
 quiet_seconds = 0.5
 frame_seconds = 0.016666666666666666
 packet_width = 0.055555555555555556

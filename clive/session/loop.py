@@ -40,6 +40,7 @@ from clive.terminal.input import read_input
 from clive.terminal.input import TerminalRenderer
 from clive.tools.shell import DEFAULT_MAX_SHELL_OUTPUT_BYTES
 from clive.tools.shell import run_shell_command
+from clive.tools.shell import ShellCancellation
 
 HELP = (
     "Commands:",
@@ -151,6 +152,7 @@ def _run_interactive_session(
     ready = threading.Event()
     busy = threading.Event()
     cancel = Cancellation()
+    shell_cancel = ShellCancellation()
     failures = []
     end_input = object()
     restart_input = object()
@@ -160,6 +162,7 @@ def _run_interactive_session(
         if not busy.is_set():
             return False
         cancel.cancel()
+        shell_cancel.cancel()
         return True
 
     def queued_input(_prompt_text):
@@ -169,6 +172,7 @@ def _run_interactive_session(
         # keeps an interrupt raised the instant a line was submitted.
         busy.clear()
         cancel.reset()
+        shell_cancel.reset()
         ready.set()
         value = input_lines.get()
         if value is end_input:
@@ -194,6 +198,7 @@ def _run_interactive_session(
                 read_line=queued_input,
                 record_history=False,
                 cancel=cancel,
+                shell_cancel=shell_cancel,
             )
         except BaseException as error:
             failures.append(error)
@@ -270,6 +275,7 @@ def _run_session_loop(
     initial_conversation=(),
     startup_files=(),
     cancel=None,
+    shell_cancel=None,
     terminal_screen=None,
 ):
     del terminal_screen
@@ -314,6 +320,7 @@ def _run_session_loop(
                 session_directory,
                 max_output_bytes=max_shell_output_bytes,
                 emit=_display_raw,
+                cancel=shell_cancel,
             )
             # The output was displayed as it arrived; the transcript
             # names the file so a replay shows those same bytes.
@@ -351,6 +358,7 @@ def _run_session_loop(
                 color=color,
                 max_tool_rounds=max_tool_rounds,
                 cancel=cancel,
+                shell_cancel=shell_cancel,
             )
         except StreamInterrupted, RequestCancelled:
             print(style("interrupted", YELLOW, color))
@@ -398,6 +406,7 @@ def _run_turn(
     color,
     max_tool_rounds,
     cancel=None,
+    shell_cancel=None,
 ):
     user_message = f"<user>{escape(line)}</user>"
     user_item = message_item("user", user_message)
@@ -440,7 +449,9 @@ def _run_turn(
             output_text = (
                 "tool round limit reached"
                 if over_budget
-                else tool_client.call(call["name"], call["arguments"])
+                else tool_client.call(
+                    call["name"], call["arguments"], cancel=shell_cancel
+                )
             )
             fragment = tool_call_message(call["name"], output_text)
             append_interaction(

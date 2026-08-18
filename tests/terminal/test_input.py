@@ -1323,6 +1323,29 @@ def test_draft_remains_editable_during_long_shell_output():
         terminal.close()
 
 
+def test_control_c_interrupts_local_shell_command_and_keeps_draft():
+    terminal = PtyProcess(_command_session_program(), rows=8, columns=50)
+    command = b"!printf 'START\\n'; sleep 30; printf 'END\\n'\r"
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(command)
+        terminal.read_until(b"START")
+        terminal.write(b"draft")
+        terminal.read_until(b"draft\x1b[0m")
+
+        terminal.write(b"\x03")
+        terminal.read_until(b"Command output written")
+        terminal.settle()
+
+        lines = terminal.visible_lines()
+        assert "END" not in lines
+        assert "draft" in lines
+        terminal.write(b"\x15exit\r")
+        assert terminal.wait() == 0
+    finally:
+        terminal.close()
+
+
 def test_resize_reflows_editor_without_losing_text_or_background():
     program = (
         "from clive.terminal.input import read_input\n"

@@ -1,5 +1,9 @@
+import os
 import secrets
+import signal
 import subprocess
+import threading
+from contextlib import suppress
 from pathlib import Path
 
 from clive.constants import ID_ALPHABET
@@ -7,6 +11,49 @@ from clive.constants import ID_LENGTH
 
 DEFAULT_SHELL_TIMEOUT_SECONDS = 120
 DEFAULT_MAX_SHELL_OUTPUT_BYTES = 200_000
+
+
+class ShellCancellation:
+    """Lets the input thread interrupt the active local command."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._process = None
+        self._cancelled = False
+
+    @property
+    def is_cancelled(self):
+        with self._lock:
+            return self._cancelled
+
+    def cancel(self):
+        with self._lock:
+            self._cancelled = True
+            process = self._process
+        if process is not None:
+            self._interrupt(process)
+
+    def attach(self, process):
+        with self._lock:
+            self._process = process
+            cancelled = self._cancelled
+        if cancelled:
+            self._interrupt(process)
+
+    def detach(self, process):
+        with self._lock:
+            if self._process is process:
+                self._process = None
+
+    def reset(self):
+        with self._lock:
+            self._process = None
+            self._cancelled = False
+
+    @staticmethod
+    def _interrupt(process):
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGINT)
 
 
 def new_output_path(directory):
@@ -55,7 +102,7 @@ class ShellExecutor:
         self._timeout_seconds = timeout_seconds
         self._max_output_bytes = max_output_bytes
 
-    def execute(self, key, command):
+    def execute(self, key, command, cancel=None):
         if (
             not isinstance(command, list)
             or not command
@@ -66,32 +113,45 @@ class ShellExecutor:
                 "status": "error",
                 "reason": "shell needs a non-empty string argument list",
             }
-        try:
-            completed = subprocess.run(
-                command,
-                cwd=self._root,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                check=False,
-                timeout=self._timeout_seconds,
-            )
-        except subprocess.TimeoutExpired as expired:
-            output = expired.stdout or ""
-            if isinstance(output, bytes):
-                output = output.decode("utf-8", errors="replace")
+        with subprocess.Popen(
+            command,
+            cwd=self._root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=True,
+        ) as process:
+            if cancel is not None:
+                cancel.attach(process)
+            try:
+                output, _ = process.communicate(timeout=self._timeout_seconds)
+            except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                output, _ = process.communicate()
+                return {
+                    "key": key,
+                    "status": "timeout",
+                    "reason": (
+                        f"command exceeded {self._timeout_seconds} seconds"
+                    ),
+                    **self._recorded(output),
+                }
+            finally:
+                if cancel is not None:
+                    cancel.detach(process)
+        if cancel is not None and cancel.is_cancelled:
             return {
                 "key": key,
-                "status": "timeout",
-                "reason": (f"command exceeded {self._timeout_seconds} seconds"),
+                "status": "interrupted",
                 **self._recorded(output),
             }
-        status = "ok" if completed.returncode == 0 else "failed"
+        status = "ok" if process.returncode == 0 else "failed"
         return {
             "key": key,
             "status": status,
-            "exit_code": completed.returncode,
-            **self._recorded(completed.stdout),
+            "exit_code": process.returncode,
+            **self._recorded(output),
         }
 
     def _recorded(self, output):
@@ -118,6 +178,7 @@ def run_shell_command(
     *,
     max_output_bytes=DEFAULT_MAX_SHELL_OUTPUT_BYTES,
     emit,
+    cancel=None,
 ):
     """Run a command the user typed, displaying output as it arrives.
 
@@ -134,19 +195,26 @@ def run_shell_command(
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            start_new_session=True,
         ) as process:
-            assert process.stdout is not None
-            for output_line in process.stdout:
-                output_log.write(output_line)
-                output_log.flush()
-                shell_log.write(output_line)
-                shell_log.flush()
-                written = _display_within_budget(
-                    emit, output_line, written, max_output_bytes
-                )
-            truncated = written > max_output_bytes
-            displayed = max_output_bytes if truncated else written
-            return process.wait(), output_path, displayed, truncated
+            if cancel is not None:
+                cancel.attach(process)
+            try:
+                assert process.stdout is not None
+                for output_line in process.stdout:
+                    output_log.write(output_line)
+                    output_log.flush()
+                    shell_log.write(output_line)
+                    shell_log.flush()
+                    written = _display_within_budget(
+                        emit, output_line, written, max_output_bytes
+                    )
+                truncated = written > max_output_bytes
+                displayed = max_output_bytes if truncated else written
+                return process.wait(), output_path, displayed, truncated
+            finally:
+                if cancel is not None:
+                    cancel.detach(process)
 
 
 def _display_within_budget(emit, line, written, max_output_bytes):

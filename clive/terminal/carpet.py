@@ -33,9 +33,8 @@ class WaitIndicator:
     silent, and disappears as soon as anything is displayed. It returns
     whenever the display stays quiet for longer than the quiet period,
     which is what distinguishes a model still thinking from one that has
-    stopped. The packet's clock starts at the first wait and never
-    resets, so whenever the strip shows it is at the phase continuous
-    time has reached, not restarted per turn.
+    stopped. The packet's phase is anchored to wall-clock time, so it
+    survives process and session restarts without state to restore.
     """
 
     def __init__(self, config):
@@ -43,17 +42,14 @@ class WaitIndicator:
         self._carpet = None
         self._armed = False
         self._last_activity = None
-        self._started = None
 
     @property
     def is_armed(self):
         return self._armed
 
-    def begin(self, moment):
+    def begin(self):
         self._armed = True
         self._last_activity = None
-        if self._started is None:
-            self._started = moment
 
     def note_activity(self, moment):
         self._last_activity = moment
@@ -73,10 +69,10 @@ class WaitIndicator:
     def frame_seconds(self):
         return self._config.frame_seconds
 
-    def row(self, moment, width):
+    def row(self, wall_time, width):
         if self._carpet is None or self._carpet.width != width:
             self._carpet = Carpet(width, self._config)
-        return self._carpet.row(moment - self._started)
+        return self._carpet.row(wall_time)
 
 
 class Carpet:

@@ -1,5 +1,6 @@
 import json
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ from clive.modes.python import PythonMode
 from clive.tools.server import BuiltinToolServer
 from clive.tools.server import ToolClient
 from clive.tools.shell import DEFAULT_SHELL_TIMEOUT_SECONDS
+from clive.tools.shell import ShellCancellation
 
 
 def make_server(root, undo_manager, output_directory=None, **options):
@@ -184,6 +186,43 @@ def test_shell_command_times_out_with_partial_output(tmp_path):
     assert result["status"] == "timeout"
     assert "0.2" in result["reason"]
     assert "early" in result["output"]
+
+
+def test_shell_command_can_be_interrupted_and_stops_the_batch(workspace):
+    _, _, client = workspace
+    cancel = ShellCancellation()
+    result = []
+
+    def call():
+        output = client.call(
+            "fs",
+            json.dumps({
+                "ops": [
+                    {"key": "s1", "op": "shell", "command": ["sleep", "60"]},
+                    {"key": "s2", "op": "shell", "command": ["false"]},
+                ]
+            }),
+            cancel=cancel,
+        )
+        result.extend(json.loads(output)["results"])
+
+    thread = threading.Thread(target=call)
+    thread.start()
+    cancel.cancel()
+    thread.join(timeout=2)
+
+    assert not thread.is_alive()
+    assert result == [
+        {
+            "key": "s1",
+            "status": "interrupted",
+            "output": "",
+            "truncated": False,
+            "output_path": result[0]["output_path"],
+            "displayed_bytes": 0,
+            "max_output_bytes": 200_000,
+        }
+    ]
 
 
 def test_shell_output_is_truncated_with_a_visible_marker(tmp_path):

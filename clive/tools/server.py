@@ -153,7 +153,7 @@ class BuiltinToolServer:
     def subscribe(self, mode):
         self._mode_router.register(mode)
 
-    def handle_request(self, request):
+    def handle_request(self, request, cancel=None):
         response = {"jsonrpc": "2.0", "id": request.get("id")}
         method = request["method"]
         if method == "initialize":
@@ -183,7 +183,7 @@ class BuiltinToolServer:
                 ]
             }
         elif method == "tools/call":
-            response["result"] = self._call_tool(request["params"])
+            response["result"] = self._call_tool(request["params"], cancel)
         else:
             response["error"] = {
                 "code": -32601,
@@ -191,7 +191,7 @@ class BuiltinToolServer:
             }
         return response
 
-    def _call_tool(self, params):
+    def _call_tool(self, params, cancel):
         name = params["name"]
         if name in {"read_screen", "tty_info"}:
             return self._call_terminal_tool(name, params.get("arguments"))
@@ -206,7 +206,11 @@ class BuiltinToolServer:
         if not all(isinstance(op, dict) for op in ops):
             return _argument_error("every operation must be an object")
         changes = []
-        results = [self._execute(op, changes) for op in ops]
+        results = []
+        for op in ops:
+            results.append(self._execute(op, changes, cancel))
+            if cancel is not None and cancel.is_cancelled:
+                break
         if changes:
             self._add_diagnostics(results, changes)
         payload = {"execution": "sequential", "results": results}
@@ -225,7 +229,7 @@ class BuiltinToolServer:
             payload = self._terminal_screen.read(arguments)
         return _tool_text(json.dumps(payload))
 
-    def _execute(self, op, changes):
+    def _execute(self, op, changes, cancel):
         key = op.get("key")
         if not isinstance(key, str) or not key:
             return {
@@ -237,7 +241,7 @@ class BuiltinToolServer:
             return {"key": key, "status": "error", "reason": "duplicate key"}
         self._used_keys.add(key)
         try:
-            return self._dispatch(key, op, changes)
+            return self._dispatch(key, op, changes, cancel)
         except (OSError, ValueError, ModeError) as error:
             return {
                 "key": key,
@@ -245,7 +249,7 @@ class BuiltinToolServer:
                 "reason": f"{type(error).__name__}: {error}",
             }
 
-    def _dispatch(self, key, op, changes):
+    def _dispatch(self, key, op, changes, cancel):
         action = op.get("op")
         if action == "read":
             return self._mode_router.read(key, op.get("path"))
@@ -256,7 +260,7 @@ class BuiltinToolServer:
         if action == "diagnostics":
             return self._diagnostics(key, op.get("path"))
         if action == "shell":
-            return self._shell.execute(key, op.get("command"))
+            return self._shell.execute(key, op.get("command"), cancel)
         return {
             "key": key,
             "status": "error",
@@ -331,7 +335,7 @@ class ToolClient:
             for tool in self._tools
         ]
 
-    def call(self, name, arguments_text):
+    def call(self, name, arguments_text, cancel=None):
         try:
             arguments = json.loads(arguments_text)
         except ValueError as error:
@@ -339,7 +343,7 @@ class ToolClient:
                 "error": f"arguments are not valid JSON: {error}"
             })
         result = self._request(
-            "tools/call", {"name": name, "arguments": arguments}
+            "tools/call", {"name": name, "arguments": arguments}, cancel
         )
         parts = [
             content["text"]
@@ -348,7 +352,7 @@ class ToolClient:
         ]
         return "\n".join(parts)
 
-    def _request(self, method, params):
+    def _request(self, method, params, cancel=None):
         self._next_id += 1
         request = {
             "jsonrpc": "2.0",
@@ -358,7 +362,7 @@ class ToolClient:
         }
         wire_request = json.loads(json.dumps(request))
         response = json.loads(
-            json.dumps(self._server.handle_request(wire_request))
+            json.dumps(self._server.handle_request(wire_request, cancel))
         )
         if "error" in response:
             message = response["error"]["message"]

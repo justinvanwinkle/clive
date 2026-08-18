@@ -68,9 +68,9 @@ panels.
   is drawn only in cell background colors, so it is not drawn at all when
   color output is inactive, and a cell with no packet in it takes the
   terminal's own background rather than a color of its own, so the strip
-  clears the row it occupies instead of tinting it. The packet's clock runs
-  from the session's first wait and never resets, so the strip always shows
-  the phase continuous time has reached rather than restarting each turn.
+  clears the row it occupies instead of tinting it. The packet's phase is
+  derived from wall-clock time, so it continues across turns, sessions, and
+  process restarts without resetting or requiring journaled animation state.
 - `[display].waiting_indicator` turns the strip off. It is display only: it
   never enters `prefix.log`, `conversation.jsonl`, or a replay, because it
   reports on the session rather than belonging to it.
@@ -143,7 +143,9 @@ panels.
   `$XDG_RUNTIME_DIR`. On systems that do not define `XDG_RUNTIME_DIR`, Clive uses
   the operating system's temporary directory.
 - At startup Clive creates a new session directory named
-  `{8-character-id}_session` under the session root.
+  `{UTC-YYYYMMDDTHHMMZ}_{8-character-id}_session` under the session root. The
+  minute-precision UTC prefix sorts lexically in chronological order; the
+  random identifier distinguishes sessions created during the same minute.
 - Random IDs use only the uppercase alphabet `ABCDEFGHJKMNPRSTUVWXYZ`, which
   excludes ambiguous letters and all digits.
 - Each session directory contains `conversation.jsonl`, the canonical
@@ -296,9 +298,13 @@ panels.
 - `exit` exits Clive.
 - Ctrl-C clears the current input buffer and keeps the editor active. Escape
   cancels the current input line.
-- While a request is in flight, Ctrl-C and Escape instead abandon it, and the
-  input buffer is left untouched. Clive stops displaying the response, reports
-  `interrupted`, and returns to the prompt.
+- While a request, local `!COMMAND`, or model-requested shell operation is in
+  flight, Ctrl-C and Escape instead abandon it, and the input buffer is left
+  untouched. Clive stops displaying an abandoned response, reports
+  `interrupted`, and returns to the prompt. An abandoned command receives
+  SIGINT as a process group, retains its partial output in the normal command
+  records, and returns to the prompt. Remaining operations in the same `fs`
+  batch are not run.
 - Abandoning takes effect immediately rather than waiting for the model. Clive
   shuts down the request's connection, so the server stops producing the rest
   of the response. This holds at every stage: a request that has been sent but

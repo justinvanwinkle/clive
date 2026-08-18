@@ -196,7 +196,7 @@ class TerminalRenderer:
     def _begin_waiting(self):
         waiting = self._waiting
         assert waiting is not None
-        waiting.begin(time.monotonic())
+        waiting.begin()
         self._draw_snapshot()
 
     def _end_waiting(self):
@@ -431,7 +431,7 @@ class TerminalRenderer:
         # would otherwise show through wherever the packet is absent.
         self._write("\x1b[0m")
         self._put_cap("el", b"\x1b[K")
-        self._write(waiting.row(moment, columns))
+        self._write(waiting.row(time.time(), columns))
         self._write("\x1b[0m\r\n")
         return 1
 
