@@ -21,7 +21,11 @@ from clive.constants import DELETE_BACKWARD
 from clive.constants import EOF_KEY
 from clive.constants import ESCAPE
 from clive.constants import ESCAPE_KEY
+from clive.constants import STARTUP_ANIMATION_FRAMES
+from clive.constants import STARTUP_ANIMATION_FRAME_SECONDS
 from clive.session.history import history_values
+from clive.terminal.startup import startup_row
+from clive.terminal.startup import settled_startup_row
 
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _MAX_OUTPUT_BATCH_CHARS = 4096
@@ -147,6 +151,9 @@ class TerminalRenderer:
 
     def flush(self):
         self._send(("flush",), wait=True)
+
+    def show_startup(self):
+        self._send(("show_startup",), wait=True)
 
     def close(self):
         if self._is_closed:
@@ -290,6 +297,11 @@ class TerminalRenderer:
         name = command[0]
         completed = command[-1]
         should_close = False
+        if name == "show_startup":
+            self._show_startup()
+            if completed is not None:
+                completed.set()
+            return False
         self._write(_SYNCHRONIZED_OUTPUT_START)
         try:
             if name == "write":
@@ -328,6 +340,30 @@ class TerminalRenderer:
         if completed is not None:
             completed.set()
         return should_close
+
+    def _show_startup(self):
+        columns = shutil.get_terminal_size().columns
+        denominator = max(1, STARTUP_ANIMATION_FRAMES - 1)
+        self._put_cap("civis", b"\x1b[?25l")
+        try:
+            for frame in range(STARTUP_ANIMATION_FRAMES):
+                progress = frame / denominator
+                self._write(_SYNCHRONIZED_OUTPUT_START)
+                self._write("\r")
+                self._put_cap("el", b"\x1b[K")
+                self._write(startup_row(columns, progress))
+                self._write(_SYNCHRONIZED_OUTPUT_END)
+                time.sleep(STARTUP_ANIMATION_FRAME_SECONDS)
+            self._write(_SYNCHRONIZED_OUTPUT_START)
+            self._write("\r")
+            self._put_cap("el", b"\x1b[K")
+            self._write(settled_startup_row(columns))
+            self._write(_SYNCHRONIZED_OUTPUT_END)
+            self._write("\x1b[0m\r\n")
+            self._output_column = 0
+            self._output_wrap_pending = False
+        finally:
+            self._put_cap("cnorm", b"\x1b[?25h")
 
     def _start_editing(self, prompt):
         self._prompt = prompt

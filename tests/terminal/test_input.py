@@ -1047,17 +1047,20 @@ def test_carriage_return_shell_output_overwrites_without_cursor_drift():
 
 def test_startup_header_lines_begin_at_column_zero_in_raw_mode():
     terminal = PtyProcess(
-        _command_session_program(quiet=False), rows=10, columns=80
+        _command_session_program(quiet=False, show_startup=True),
+        rows=10,
+        columns=80,
     )
     try:
         terminal.read_until(EDITING_STARTED)
         terminal.settle()
 
         lines = [line for line in terminal.visible_lines() if line]
-        assert lines[0] == "CLIVE / 0.1.0"
-        assert lines[1] == "  model    test / test"
-        assert lines[2] == "  auth     signed in"
-        assert lines[3].startswith("  session  /")
+        assert lines[0].strip() == "STARTED"
+        assert lines[1] == "CLIVE / 0.1.0"
+        assert lines[2] == "  model    test / test"
+        assert lines[3] == "  auth     signed in"
+        assert lines[4].startswith("  session  /")
     finally:
         terminal.close()
 
@@ -1563,7 +1566,7 @@ with tempfile.TemporaryDirectory() as directory:
 """
 
 
-def _command_session_program(*, quiet=True):
+def _command_session_program(*, quiet=True, show_startup=False):
     return f"""
 import io
 import tempfile
@@ -1597,6 +1600,7 @@ with tempfile.TemporaryDirectory() as directory:
             "test",
             quiet={quiet!r},
             color=True,
+            show_startup={show_startup!r},
             show_waiting=False,
     )
 """
