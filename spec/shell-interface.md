@@ -327,6 +327,10 @@ panels.
   case-insensitive prefix. No match or an ambiguous prefix is an argument
   error. Resume restores each AI conversation and input history, suppresses the
   startup header, and redraws the journal through the current rendering code.
+- A process holds an advisory lock in `.session.lock` for its entire session,
+  including across `/restart`. Resuming a session already locked by another
+  process is rejected. Clive never copies a live session because its files may
+  be changing and therefore cannot provide a consistent snapshot.
 - On a normal interactive exit, Clive prints `Resume with:` followed by a
   shell-quoted copy of its complete current argument vector with any existing
   resume option replaced by `-r` and the session's full eight-letter ID.

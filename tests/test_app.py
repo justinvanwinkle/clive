@@ -12,12 +12,15 @@ import pytest
 
 from clive.app import _find_session_directory
 from clive.app import _resume_command
+from clive.app import _resume_session_lease
 from clive.app import Config
 from clive.app import ConfigView
 from clive.app import create_session_directory
 from clive.app import load_config
 from clive.app import main
 from clive.app import require_free_threading
+from clive.app import SessionInUseError
+from clive.app import SessionLease
 from clive.session import rendering
 from clive.session.rendering import content_digest
 
@@ -283,6 +286,26 @@ def test_resume_command_preserves_arguments_and_replaces_old_code():
         "'/opt/clive bin/clive' --config '/home/user/my config.toml' "
         "--shitbox -r ABCDEFGH"
     )
+
+
+def test_active_session_resume_is_rejected_without_copying(tmp_path):
+    source = tmp_path / "20260818T0100Z_ABCDEFGH_session"
+    source.mkdir()
+    (source / "prefix.log").write_text("<response>history</response>\n")
+
+    with SessionLease.acquire(source):
+        with pytest.raises(SessionInUseError, match="already active"):
+            _resume_session_lease(source, None)
+
+    assert list(tmp_path.iterdir()) == [source]
+
+
+def test_inactive_session_resume_locks_original_without_copy(tmp_path):
+    source = tmp_path / "20260818T0100Z_ABCDEFGH_session"
+    source.mkdir()
+
+    with _resume_session_lease(source, None):
+        assert (source / ".session.lock").is_file()
 
 
 def test_main_uses_configured_session_root_and_tracks_startup(

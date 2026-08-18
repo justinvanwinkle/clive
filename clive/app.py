@@ -1,3 +1,4 @@
+import fcntl
 import json
 import os
 import re
@@ -20,6 +21,7 @@ from clive.constants import ANTHROPIC_PROVIDER
 from clive.constants import CONVERSATION_LOG_FILENAME
 from clive.constants import ID_ALPHABET
 from clive.constants import ID_LENGTH
+from clive.constants import SESSION_LOCK_FILENAME
 from clive.constants import SESSION_TIMESTAMP_FORMAT
 from clive.constants import SUPPORTED_PROVIDERS
 from clive.editing.undo import UndoManager
@@ -53,10 +55,16 @@ from clive.tools.server import ToolClient
 
 _RESTARTED_ENV = "_CLIVE_RESTARTED"
 _RESTART_SESSION_ENV = "_CLIVE_RESTART_SESSION"
+_SESSION_LOCK_ENV = "_CLIVE_SESSION_LOCK_FD"
 _AI_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*\Z")
 _SESSION_DIRECTORY = re.compile(
     rf"\d{{8}}T\d{{4}}Z_([{ID_ALPHABET}]{{{ID_LENGTH}}})_session\Z"
 )
+
+
+def _preserve_descriptor(descriptor):
+    inheritable = True
+    os.set_inheritable(descriptor, inheritable)
 
 
 class Config:
@@ -88,6 +96,74 @@ class Config:
         )
         self._settings = settings
         self._signatures = signatures
+
+
+class SessionInUseError(Exception):
+    pass
+
+
+class SessionLease:
+    """Own the advisory lock for one live session directory."""
+
+    def __init__(self, session_directory, lock_file):
+        self.session_directory = session_directory
+        self._lock_file = lock_file
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, _error_type, _error, _traceback):
+        self.close()
+        return False
+
+    @classmethod
+    def acquire(cls, session_directory):
+        lease = cls.try_acquire(session_directory)
+        if lease is None:
+            message = f"session is already active: {session_directory}"
+            raise SessionInUseError(message)
+        return lease
+
+    @classmethod
+    def try_acquire(cls, session_directory):
+        lock_path = session_directory / SESSION_LOCK_FILENAME
+        lock_file = lock_path.open("a+b")
+        try:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lock_file.close()
+            return None
+        _preserve_descriptor(lock_file.fileno())
+        return cls(session_directory, lock_file)
+
+    @classmethod
+    def inherit(cls, session_directory, descriptor_text):
+        try:
+            descriptor = int(descriptor_text)
+            lock_status = os.fstat(descriptor)
+            path_status = (session_directory / SESSION_LOCK_FILENAME).stat()
+        except (OSError, TypeError, ValueError) as error:
+            message = "invalid inherited session lock"
+            raise RuntimeError(message) from error
+        if (lock_status.st_dev, lock_status.st_ino) != (
+            path_status.st_dev,
+            path_status.st_ino,
+        ):
+            message = "inherited session lock does not match the session"
+            raise RuntimeError(message)
+        lock_file = os.fdopen(descriptor, "a+b", closefd=True)
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _preserve_descriptor(lock_file.fileno())
+        return cls(session_directory, lock_file)
+
+    def fileno(self):
+        return self._lock_file.fileno()
+
+    def close(self):
+        if self._lock_file.closed:
+            return
+        fcntl.flock(self._lock_file.fileno(), fcntl.LOCK_UN)
+        self._lock_file.close()
 
 
 class ConfigView:
@@ -130,6 +206,7 @@ def main():
     require_free_threading()
     restarted = os.environ.pop(_RESTARTED_ENV, None) == "1"
     restarted_session = os.environ.pop(_RESTART_SESSION_ENV, None)
+    inherited_lock = os.environ.pop(_SESSION_LOCK_ENV, None)
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--config", type=Path, help="path to a TOML configuration file"
@@ -176,23 +253,59 @@ def main():
                 except ValueError as error:
                     parser.error(str(error))
             restoring = restarted or restarted_session is not None
-            session_directory = _run_configured(
-                arguments,
-                config,
-                restoring,
-                restarted_session,
-            )
-            save_restart_history(session_directory, config.provider)
+            try:
+                session_directory = _run_configured(
+                    arguments,
+                    config,
+                    restoring,
+                    restarted_session,
+                    inherited_lock,
+                )
+            except SessionInUseError as error:
+                parser.error(str(error))
             if sys.stdin.isatty() and sys.stdout.isatty():
                 code = _session_code(session_directory)
                 print(f"Resume with: {_resume_command(sys.argv, code)}")
             return
 
 
-def _run_configured(arguments, config, restoring, restarted_session):
-    session_directory, conversation, switch_notice = _restore_session(
-        config, restarted_session
-    )
+def _run_configured(
+    arguments, config, restoring, restarted_session, inherited_lock=None
+):
+    if restarted_session is None:
+        session_directory = create_session_directory(config.session_root)
+        lease = SessionLease.acquire(session_directory)
+        conversation = []
+        switch_notice = None
+    else:
+        session_directory = Path(restarted_session)
+        lease = _resume_session_lease(
+            session_directory, inherited_lock
+        )
+        conversation, switch_notice = _restore_session(
+            config, session_directory
+        )
+    with lease:
+        return _run_leased_session(
+            arguments,
+            config,
+            restoring,
+            session_directory,
+            conversation,
+            switch_notice,
+            lease,
+        )
+
+
+def _run_leased_session(
+    arguments,
+    config,
+    restoring,
+    session_directory,
+    conversation,
+    switch_notice,
+    lease,
+):
     model_client = _create_model_client(
         config, session_directory.name.removesuffix("_session")
     )
@@ -301,14 +414,16 @@ def _run_configured(arguments, config, restoring, restarted_session):
                 ai_sessions=ai_sessions,
             )
     except RestartRequested:
-        _restart_process(session_directory, config.provider)
+        _restart_process(
+            session_directory,
+            config.provider,
+            lock_descriptor=lease.fileno(),
+        )
+    save_restart_history(session_directory, config.provider)
     return session_directory
 
 
-def _restore_session(config, restarted_session):
-    if restarted_session is None:
-        return create_session_directory(config.session_root), [], None
-    session_directory = Path(restarted_session)
+def _restore_session(config, session_directory):
     previous_provider = restore_restart_history(session_directory)
     if previous_provider is None:
         previous_provider = _registered_primary_provider(session_directory)
@@ -316,13 +431,13 @@ def _restore_session(config, restarted_session):
         conversation = load_conversation(
             session_directory / CONVERSATION_LOG_FILENAME
         )
-        return session_directory, conversation, None
+        return conversation, None
     retire_conversation(session_directory, previous_provider)
     notice = (
         f"provider changed from {previous_provider} to {config.provider}; "
         "starting a new conversation"
     )
-    return session_directory, [], notice
+    return [], notice
 
 
 def _registered_primary_provider(session_directory):
@@ -735,6 +850,12 @@ def _find_session_directory(session_root, code):
     return matches[0]
 
 
+def _resume_session_lease(session_directory, inherited_lock):
+    if inherited_lock is not None:
+        return SessionLease.inherit(session_directory, inherited_lock)
+    return SessionLease.acquire(session_directory)
+
+
 def _session_code(session_directory):
     match = _SESSION_DIRECTORY.fullmatch(session_directory.name)
     if match is None:
@@ -759,12 +880,17 @@ def _resume_command(arguments, code):
     return shlex.join([*command, "-r", code])
 
 
-def _restart_process(session_directory=None, provider=None):
+def _restart_process(
+    session_directory=None, provider=None, *, lock_descriptor=None
+):
     environment = {**os.environ, _RESTARTED_ENV: "1"}
     if session_directory is not None:
         session_directory = Path(session_directory)
         save_restart_history(session_directory, provider)
         environment[_RESTART_SESSION_ENV] = str(session_directory)
+    if lock_descriptor is not None:
+        _preserve_descriptor(lock_descriptor)
+        environment[_SESSION_LOCK_ENV] = str(lock_descriptor)
     os.execvpe(sys.argv[0], sys.argv, environment)
 
 
