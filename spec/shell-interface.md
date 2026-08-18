@@ -29,6 +29,13 @@ panels.
   with the Clive version, current provider and model, authentication status,
   and session directory. The title and values use color when color output is
   active; labels stay visually secondary.
+- Every interactive color session begins with a one-row `STARTED` animation,
+  including a session resumed by `/restart` and a quiet session. Two red
+  scanner lights move inward from the terminal edges at 60 frames per second,
+  leave progressively dimmer outward trails, and meet beside the centered
+  label. Once they meet, the label and lights turn gray; that completed frame
+  remains in the transcript above the input prompt. Noninteractive and
+  no-color sessions do not draw the animation.
 - Startup writes a `<clive>` fragment to `prefix.log` listing every startup
   source file that was read: packaged defaults, the user configuration when
   present, the selected system prompt, and the selected repository instruction
