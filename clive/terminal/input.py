@@ -1119,7 +1119,22 @@ def _decode_extended_key(sequence):
     )
     if modified_arrow is not None:
         return modified_arrow
+    modified_key = _decode_modify_other_keys(sequence)
+    if modified_key is not None:
+        return modified_key
     return _decode_csi_u_key(sequence)
+
+
+def _decode_modify_other_keys(sequence):
+    if not sequence.startswith(b"[27;") or not sequence.endswith(b"~"):
+        return None
+    fields = sequence[1:-1].split(b";")
+    try:
+        modifiers = int(fields[1]) - 1
+        codepoint = int(fields[2])
+    except IndexError, ValueError:
+        return None
+    return _decode_modified_codepoint(codepoint, modifiers)
 
 
 def _decode_csi_u_key(sequence):
@@ -1133,6 +1148,10 @@ def _decode_csi_u_key(sequence):
         return ESCAPE_KEY
     if codepoint == 13 and modifiers & 1:
         return "SHIFT_RETURN"
+    return _decode_modified_codepoint(codepoint, modifiers)
+
+
+def _decode_modified_codepoint(codepoint, modifiers):
     if modifiers & 4 and 64 <= codepoint <= 127:
         return chr(codepoint & 0x1F)
     try:

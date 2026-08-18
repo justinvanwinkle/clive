@@ -473,9 +473,9 @@ panels.
   Ctrl-W, Meta-Backspace, and Meta-D delete characters or words; Ctrl-K and
   Ctrl-U kill to an edge; Ctrl-Y yanks the most recently killed text; Ctrl-T
   transposes characters; Meta-C, Meta-L, and Meta-U change word case; and
-  Ctrl-L clears and redraws the screen. Alt-modified keys work with both legacy
-  Escape-prefixed input and enhanced CSI-u keyboard reporting. Alt-Left and
-  Alt-Right move by word as well.
+  Ctrl-L clears and redraws the screen. Alt-modified keys work with legacy
+  Escape-prefixed input, enhanced CSI-u keyboard reporting, and xterm
+  `modifyOtherKeys` reporting. Alt-Left and Alt-Right move by word as well.
 - Ctrl-R starts an incremental reverse substring search of input history. Text
   already in the editor seeds the query; otherwise the empty query initially
   selects the latest history entry and typing after Ctrl-R builds the query.

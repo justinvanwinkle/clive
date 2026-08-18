@@ -331,6 +331,7 @@ def test_csi_u_control_sequence_is_handled_instead_of_inserted():
         (b"abc\x14\r", "acb"),
         (b"ONE two\x01\x1bl\x1bu\r", "one TWO"),
         (b"one two\x1b[98;3uX\r", "one Xtwo"),
+        (b"one two\x1b[27;3;98~X\r", "one Xtwo"),
     ],
 )
 def test_readline_editing_shortcuts(keys, expected):
