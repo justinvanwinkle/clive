@@ -265,7 +265,6 @@ def _run_configured(arguments, config, restarted, restarted_session):
                 max_shell_output_bytes=config.tools["max_shell_output_bytes"],
                 initial_conversation=conversation,
                 startup_files=config.startup_files,
-                show_startup=True,
                 show_waiting=config.display["waiting_indicator"],
                 waiting_config=config.display.waiting,
                 carpet_id=session_directory.name,

@@ -29,13 +29,6 @@ panels.
   with the Clive version, current provider and model, authentication status,
   and session directory. The title and values use color when color output is
   active; labels stay visually secondary.
-- Every interactive color session begins with a one-row `STARTED` animation,
-  including a session resumed by `/restart` and a quiet session. Two red
-  scanner lights move inward from the terminal edges at 60 frames per second,
-  leave progressively dimmer outward trails, and meet beside the centered
-  label. Once they meet, the label and lights turn gray; that completed frame
-  remains in the transcript above the input prompt. Noninteractive and
-  no-color sessions do not draw the animation.
 - Startup writes a `<clive>` fragment to `prefix.log` listing every startup
   source file that was read: packaged defaults, the user configuration when
   present, the selected system prompt, and the selected repository instruction
@@ -398,6 +391,9 @@ hold different content:
 - Replaying `prefix.log` reproduces what the session displayed. Prompt editing
   is excluded, since the editor owns the prompt area and its keystrokes are not
   session content, as are the timings of a display that repaints.
+- Replay renders each top-level journal fragment independently. Malformed XML
+  in one response therefore degrades only that response, as it did live, and
+  does not expose the XML or remove styling from every later journal entry.
 - A replay therefore needs the session directory, not the transcript alone.
   `<command-output>` names a file beside the transcript rather than embedding
   megabytes of terminal bytes in it, so a transcript copied away from its

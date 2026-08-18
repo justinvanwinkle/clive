@@ -24,7 +24,6 @@ operations, appending text and repainting earlier text, and callers must
 apply them in order.
 """
 
-import codecs
 import hashlib
 import json
 import os
@@ -81,6 +80,9 @@ CODE_THEME = "one-dark"
 HIGHLIGHT_BATCH_DIVISOR = 24
 
 _STYLE_PATTERN = re.compile(r"\x1b\[([0-9;]*)m")
+_JOURNAL_ROOT = re.compile(
+    r"(?m)^<(response|reasoning|call|clive|user|command-output)\b"
+)
 
 # Give up waiting for a closing marker past this many characters and
 # emit the text literally, so a stray marker cannot stall streaming.
@@ -1165,21 +1167,46 @@ def tail_meta_log(meta_path):
 def replay_transcript(meta_path, color, stream):
     """Render one complete journal through the current display code."""
     remaining = meta_path.stat().st_size
-    decoder = codecs.getincrementaldecoder("utf-8")("replace")
-    with (
-        _XmlTerminalFilter(
+    with meta_path.open("rb") as meta_log:
+        document = meta_log.read(remaining).decode("utf-8", errors="replace")
+    for fragment in _journal_fragments(document):
+        with _XmlTerminalFilter(
             color=color,
             base_directory=meta_path.parent,
             stream=stream,
-        ) as terminal_filter,
-        meta_path.open("rb") as meta_log,
-    ):
-        while remaining:
-            data = meta_log.read(min(65536, remaining))
-            if not data:
-                break
-            remaining -= len(data)
-            terminal_filter.feed(decoder.decode(data, final=not remaining))
+        ) as terminal_filter:
+            terminal_filter.feed(fragment)
+
+
+def _journal_fragments(document):
+    """Recover top-level records even after one contains malformed XML."""
+    offset = 0
+    while offset < len(document):
+        match = _JOURNAL_ROOT.search(document, offset)
+        if match is None:
+            if document[offset:]:
+                yield document[offset:]
+            return
+        if match.start() > offset and document[offset : match.start()].strip():
+            yield document[offset : match.start()]
+        name = match.group(1)
+        if name == "command-output":
+            marker = "/>"
+        else:
+            marker = f"</{name}>"
+        end = document.find(marker, match.end())
+        if end < 0:
+            following = _JOURNAL_ROOT.search(document, match.end())
+            if following is None:
+                yield document[match.start() :]
+                return
+            end = following.start()
+        else:
+            end += len(marker)
+            if document[end : end + 1] == "\n":
+                end += 1
+        yield document[match.start() : end]
+        offset = end
 
 
 def _tail_transcript(meta_path):

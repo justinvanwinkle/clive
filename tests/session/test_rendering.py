@@ -775,3 +775,19 @@ def test_replay_transcript_uses_current_rendering(tmp_path):
 
     assert strip_ansi(output.getvalue()) == "recent\n"
     assert f"\x1b[0;1;{GREY}mrecent" in output.getvalue()
+
+
+def test_replay_recovers_after_a_malformed_response(tmp_path):
+    transcript = tmp_path / "prefix.log"
+    transcript.write_text(
+        "<response>value < 0</response>\n"
+        '<response><span color="#123456">later</span></response>\n'
+    )
+    output = io.StringIO()
+
+    replay_transcript(transcript, color=True, stream=output)
+
+    rendered = output.getvalue()
+    assert "<response>value < 0</response>" in strip_ansi(rendered)
+    assert "<span" not in strip_ansi(rendered)
+    assert "\x1b[0;38;2;18;52;86mlater" in rendered
