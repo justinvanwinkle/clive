@@ -995,6 +995,9 @@ def _tool_diff_fragment(results):
     document = "".join(diffs)
     details = []
     for result in results:
+        command_output = _command_result_reference(result)
+        if command_output is not None:
+            details.append(command_output)
         for file in result.get("files", ()):
             if file.get("status") not in {"failed", "conflict"}:
                 continue
@@ -1003,6 +1006,8 @@ def _tool_diff_fragment(results):
             details.append(escape(legal_xml_text(detail)))
         details.extend(_diagnostic_fragments(result))
         if result.get("diff"):
+            continue
+        if command_output is not None:
             continue
         payload = next(
             (

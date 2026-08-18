@@ -507,6 +507,34 @@ def test_tool_output_prefers_semantic_diff():
     )
 
 
+def test_diff_batch_preserves_shell_output_reference(tmp_path):
+    output_path = tmp_path / "command_outputs" / "AAAAAAAA_output.log"
+    output_path.parent.mkdir()
+    output_path.write_text(COLORED_OUTPUT)
+    output = json.dumps({
+        "results": [
+            {"key": "patch", "status": "applied", "diff": "--- a\n+++ b\n"},
+            {
+                "key": "tests",
+                "status": "ok",
+                "output": COLORED_OUTPUT,
+                "output_path": str(output_path),
+                "displayed_bytes": len(COLORED_OUTPUT.encode()),
+                "max_output_bytes": 200_000,
+            },
+        ]
+    })
+
+    fragment = tool_call_message("fs", output)
+
+    assert "\x1b" not in fragment
+    assert "\ufffd" not in fragment
+    assert (
+        '<command-output path="command_outputs/AAAAAAAA_output.log"'
+        in fragment
+    )
+
+
 PATCH_DIAGNOSTIC = {
     "path": "/w/probe.py",
     "range": {

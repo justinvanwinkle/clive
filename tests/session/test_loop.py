@@ -174,6 +174,28 @@ def test_stream_failure_returns_to_prompt(session_runner):
     assert "<user>second</user>" in conversation
 
 
+def test_unclassified_turn_failure_returns_to_prompt(session_runner):
+    class Flaky(FakeModel):
+        def stream_response(self, input_items, tools=None, cancel=None):
+            if self.inputs:
+                return super().stream_response(input_items)
+            self.inputs.append(input_items)
+
+            def fail():
+                yield from ()
+                message = "response failed: server is overloaded"
+                raise RuntimeError(message)
+
+            return fail()
+
+    output, conversation, _ = session_runner(
+        "first\nsecond\n/exit\n", Flaky(("<response>ok</response>",))
+    )
+
+    assert "turn failed: response failed: server is overloaded" in output
+    assert "<user>second</user>" in conversation
+
+
 def test_authentication_failure_returns_to_prompt(session_runner):
     class SignedOut(FakeModel):
         def stream_response(self, input_items, tools=None, cancel=None):

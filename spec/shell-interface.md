@@ -361,11 +361,13 @@ panels.
 - Model requests never overlap. A queued input starts only after the preceding
   response and all of its tool rounds complete, so each request includes the
   complete preceding conversation.
-- A failed exchange returns to the prompt instead of ending the session. HTTP
-  errors, network failures, and authentication failures at any point in a turn
-  (including tool rounds) display a warning and leave the prompt active. Text
-  the model streamed before the failure is not recorded as a response; already
-  completed tool calls and their results remain in the conversation.
+- A failed exchange returns to the prompt instead of ending the session. Any
+  ordinary exception at the turn boundary, including HTTP errors, network
+  failures, provider-reported failures, authentication failures, and tool
+  errors, displays a warning and leaves the prompt active. Process-control
+  exceptions still propagate. Text the model streamed before the failure is
+  not recorded as a response; already completed tool calls and their results
+  remain in the conversation.
 - Tool calls display their status followed by readable shell output, file
   content, diffs, or error reasons. Successful file mutations are stored in
   `prefix.log` as a `<diff>` element containing only an escaped standard
@@ -474,6 +476,10 @@ panels.
   Ctrl-L clears and redraws the screen. Alt-modified keys work with both legacy
   Escape-prefixed input and enhanced CSI-u keyboard reporting. Alt-Left and
   Alt-Right move by word as well.
+- Ctrl-R starts an incremental reverse substring search of input history. Text
+  already in the editor seeds the query; otherwise typing after Ctrl-R builds
+  it. Another Ctrl-R selects the next older match. Backspace broadens the
+  query, and any other editing or submission key accepts the displayed match.
 - Ctrl-Z suspends Clive with normal Unix job control. Before stopping, Clive
   removes its active editor and restores the terminal settings it inherited.
   After `fg` resumes it, Clive re-enters raw input and enhanced-keyboard modes,

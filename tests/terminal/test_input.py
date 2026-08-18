@@ -335,6 +335,33 @@ def test_readline_editing_shortcuts(keys, expected):
     assert f"RESULT={expected!r}".encode() in output
 
 
+def test_control_r_incrementally_searches_history():
+    return_code, output = _run_editor(
+        b"\x12beta\r", history=("alpha", "first beta", "new beta")
+    )
+
+    assert return_code == 0, output.decode(errors="replace")
+    assert b"RESULT='new beta'" in output
+
+
+def test_repeated_control_r_selects_an_older_match():
+    return_code, output = _run_editor(
+        b"\x12beta\x12\r", history=("alpha", "first beta", "new beta")
+    )
+
+    assert return_code == 0, output.decode(errors="replace")
+    assert b"RESULT='first beta'" in output
+
+
+def test_existing_input_seeds_control_r_search():
+    return_code, output = _run_editor(
+        b"needle\x12\r", history=("old needle", "other", "new needle")
+    )
+
+    assert return_code == 0, output.decode(errors="replace")
+    assert b"RESULT='new needle'" in output
+
+
 @pytest.mark.parametrize("newline", [b"\n", b"\x1b\r"])
 def test_legacy_terminal_newline_fallbacks(newline):
     return_code, output = _run_editor(b"first" + newline + b"second\r")
@@ -1481,9 +1508,11 @@ def test_resize_reflows_editor_without_losing_text_or_background():
         terminal.close()
 
 
-def _run_editor(keys):
+def _run_editor(keys, *, history=()):
     program = (
+        "from clive.session.history import restore_history\n"
         "from clive.terminal.input import read_input\n"
+        f"restore_history({history!r})\n"
         'value = read_input("\\x01\\x1b[48;2;24;24;24m\\x02")\n'
         "print(f'RESULT={value!r}')\n"
     )

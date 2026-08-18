@@ -519,6 +519,12 @@ def _run_session_loop(
         except (HttpError, HTTPException, OSError) as error:
             log.exception("request failed ai=%s", ai.name)
             print(style(f"request failed: {error}", LIGHT_GREY, color))
+        except Exception as error:
+            # Provider streams and tool clients can report failures using
+            # their own exception types. A failed turn must not tear down the
+            # interactive session merely because Clive did not classify one.
+            log.exception("turn failed ai=%s", ai.name)
+            print(style(f"turn failed: {error}", LIGHT_GREY, color))
         finally:
             _signal_renderer("end_waiting")
 

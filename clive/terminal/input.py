@@ -683,6 +683,8 @@ class TerminalEditor:
         self._terminal_input = terminal_input
         self._interrupt = interrupt
         self._kill_buffer = ""
+        self._reverse_search_query = None
+        self._reverse_search_index = len(history_values())
 
     def _abandon_request(self):
         """Spend the keypress on a request in flight, if there is one.
@@ -752,6 +754,21 @@ class TerminalEditor:
             self._is_pasting = False
             self._render()
             return None
+        if key == "\x12" and not self._is_pasting:
+            self._reverse_search()
+            return None
+        if self._reverse_search_query is not None:
+            if key in {BACKSPACE, DELETE_BACKWARD}:
+                self._reverse_search_query = self._reverse_search_query[:-1]
+                self._show_reverse_search_match(len(history_values()))
+                return None
+            if isinstance(key, str) and (key.isprintable() or key == "\t"):
+                self._reverse_search_query += key
+                self._show_reverse_search_match(
+                    self._reverse_search_index + 1
+                )
+                return None
+            self._reverse_search_query = None
         if key == "SHIFT_RETURN":
             self._insert("\n")
             return None
@@ -977,6 +994,33 @@ class TerminalEditor:
             self._draft if next_index == len(history) else history[next_index]
         )
         self._characters = list(value)
+        self._cursor = len(self._characters)
+        self._render()
+
+    def _reverse_search(self):
+        if self._reverse_search_query is None:
+            draft = "".join(self._characters)
+            self._draft = draft
+            self._reverse_search_query = draft
+            self._reverse_search_index = len(history_values())
+            if draft:
+                self._show_reverse_search_match(self._reverse_search_index)
+            return
+        self._show_reverse_search_match(self._reverse_search_index)
+
+    def _show_reverse_search_match(self, start):
+        history = history_values()
+        query = self._reverse_search_query
+        assert query is not None
+        for index in range(min(start, len(history)) - 1, -1, -1):
+            if query in history[index]:
+                self._reverse_search_index = index
+                self._history_index = index
+                self._characters = list(history[index])
+                self._cursor = len(self._characters)
+                self._render()
+                return
+        self._characters = list(query)
         self._cursor = len(self._characters)
         self._render()
 
