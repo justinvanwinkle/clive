@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from clive.app import _find_session_directory
+from clive.app import _resume_command
 from clive.app import Config
 from clive.app import ConfigView
 from clive.app import create_session_directory
@@ -251,6 +253,38 @@ def test_session_directory_has_unambiguous_identifier(tmp_path):
     )
 
 
+def test_short_code_finds_one_existing_session(tmp_path):
+    first = tmp_path / "20260818T0100Z_ABCDEFGH_session"
+    second = tmp_path / "20260818T0200Z_ZYXWVUTS_session"
+    first.mkdir()
+    second.mkdir()
+
+    assert _find_session_directory(tmp_path, "abc") == first
+
+
+def test_ambiguous_resume_code_is_rejected(tmp_path):
+    (tmp_path / "20260818T0100Z_ABCDEFGH_session").mkdir()
+    (tmp_path / "20260818T0200Z_ABCPRSTU_session").mkdir()
+
+    with pytest.raises(ValueError, match="ambiguous"):
+        _find_session_directory(tmp_path, "abc")
+
+
+def test_resume_command_preserves_arguments_and_replaces_old_code():
+    arguments = [
+        "/opt/clive bin/clive",
+        "--config",
+        "/home/user/my config.toml",
+        "--resume=OLD",
+        "--shitbox",
+    ]
+
+    assert _resume_command(arguments, "ABCDEFGH") == (
+        "'/opt/clive bin/clive' --config '/home/user/my config.toml' "
+        "--shitbox -r ABCDEFGH"
+    )
+
+
 def test_main_uses_configured_session_root_and_tracks_startup(
     tmp_path, monkeypatch, capsys
 ):
@@ -301,6 +335,28 @@ def test_main_creates_ai_registry_and_secondary_conversation(
     assert [item["name"] for item in registry] == ["primary", "reviewer"]
     assert registry[1]["model"] == "review-model"
     assert (directory / "conversation.reviewer.jsonl").is_file()
+
+
+def test_main_resumes_existing_session_by_short_code(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "clive.toml"
+    path.write_text('session_root = "sessions"\n')
+    monkeypatch.setattr(sys, "argv", ["clive", "--config", str(path)])
+    monkeypatch.setattr(sys, "stdin", io.StringIO("exit\n"))
+    main()
+    directory = next((tmp_path / "sessions").iterdir())
+    code = directory.name.split("_")[1]
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["clive", "--config", str(path), "-r", code[:3]],
+    )
+    monkeypatch.setattr(sys, "stdin", io.StringIO("exit\n"))
+    main()
+
+    assert list((tmp_path / "sessions").iterdir()) == [directory]
 
 
 def test_main_rejects_removed_verbose_flag(monkeypatch):

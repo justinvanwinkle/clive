@@ -36,7 +36,8 @@ panels.
   labeled `included in model instructions`, and carry a digest of the bytes
   sent. The fragment also lists the tool names offered to the model with a
   digest of their schemas. This audit fragment is not displayed during startup
-  and is not added to provider conversation history.
+  and is not added to provider conversation history. It is audit metadata, so
+  restart redraw does not display it.
 - Clive records response-usage metadata as JSON message items containing XML in
   `meta.jsonl` inside the session directory. Metadata is never written to
   terminal output, `conversation.jsonl`, or `prefix.log`.
@@ -321,6 +322,14 @@ panels.
   the terminal display and scrollback, and redraws `prefix.log` through the
   current rendering code. This lets rendering changes take effect without
   changing the active conversation.
+- `-r CODE` and `--resume CODE` resume the unique session under the configured
+  `session_root` whose eight-letter session ID starts with the given
+  case-insensitive prefix. No match or an ambiguous prefix is an argument
+  error. Resume restores each AI conversation and input history, suppresses the
+  startup header, and redraws the journal through the current rendering code.
+- On a normal interactive exit, Clive prints `Resume with:` followed by a
+  shell-quoted copy of its complete current argument vector with any existing
+  resume option replaced by `-r` and the session's full eight-letter ID.
 - Conversation items use the active provider's wire format, so a restart that
   resumes under a different configured provider cannot reuse them. Clive
   retires the recorded conversation to `conversation.<provider>.jsonl`, starts

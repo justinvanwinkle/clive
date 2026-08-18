@@ -2,6 +2,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import sys
 import tempfile
 import tomllib
@@ -53,6 +54,9 @@ from clive.tools.server import ToolClient
 _RESTARTED_ENV = "_CLIVE_RESTARTED"
 _RESTART_SESSION_ENV = "_CLIVE_RESTART_SESSION"
 _AI_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*\Z")
+_SESSION_DIRECTORY = re.compile(
+    rf"\d{{8}}T\d{{4}}Z_([{ID_ALPHABET}]{{{ID_LENGTH}}})_session\Z"
+)
 
 
 class Config:
@@ -134,6 +138,12 @@ def main():
         "-q", "--quiet", action="store_true", help="suppress startup state"
     )
     parser.add_argument(
+        "-r",
+        "--resume",
+        metavar="CODE",
+        help="resume the session whose short ID starts with CODE",
+    )
+    parser.add_argument(
         "--shitbox",
         action="store_true",
         help="use URxvt-compatible terminal output",
@@ -149,19 +159,37 @@ def main():
     )
     with context:
         if arguments.command == "tail":
+            if arguments.resume is not None:
+                parser.error("--resume cannot be used with tail")
             if arguments.file is None:
                 parser.error("tail requires a file")
             with suppress(KeyboardInterrupt):
                 tail_meta_log(arguments.file.expanduser())
-            return None
+            return
         config_owner = load_config(arguments.config)
         with config_owner as config:
-            return _run_configured(
-                arguments, config, restarted, restarted_session
+            if arguments.resume is not None:
+                try:
+                    restarted_session = _find_session_directory(
+                        config.session_root, arguments.resume
+                    )
+                except ValueError as error:
+                    parser.error(str(error))
+            restoring = restarted or restarted_session is not None
+            session_directory = _run_configured(
+                arguments,
+                config,
+                restoring,
+                restarted_session,
             )
+            save_restart_history(session_directory, config.provider)
+            if sys.stdin.isatty() and sys.stdout.isatty():
+                code = _session_code(session_directory)
+                print(f"Resume with: {_resume_command(sys.argv, code)}")
+            return
 
 
-def _run_configured(arguments, config, restarted, restarted_session):
+def _run_configured(arguments, config, restoring, restarted_session):
     session_directory, conversation, switch_notice = _restore_session(
         config, restarted_session
     )
@@ -180,7 +208,7 @@ def _run_configured(arguments, config, restarted, restarted_session):
         if not item["primary"]
     ]
     secondary_conversations = _prepare_ai_registry(
-        session_directory, ai_definitions, restarted
+        session_directory, ai_definitions, restoring
     )
     terminal_screen = TerminalScreen()
     tool_client, modes = _compose_tools(
@@ -257,7 +285,7 @@ def _run_configured(arguments, config, restarted, restarted_session):
                 session_directory,
                 model_client.provider,
                 model_client.model,
-                quiet=arguments.quiet or restarted,
+                quiet=arguments.quiet or restoring,
                 color=color,
                 release=version("clive"),
                 tool_client=tool_client,
@@ -269,11 +297,12 @@ def _run_configured(arguments, config, restarted, restarted_session):
                 waiting_config=config.display.waiting,
                 carpet_id=session_directory.name,
                 terminal_screen=terminal_screen,
-                redraw_journal=restarted,
+                redraw_journal=restoring,
                 ai_sessions=ai_sessions,
             )
     except RestartRequested:
         _restart_process(session_directory, config.provider)
+    return session_directory
 
 
 def _restore_session(config, restarted_session):
@@ -281,6 +310,8 @@ def _restore_session(config, restarted_session):
         return create_session_directory(config.session_root), [], None
     session_directory = Path(restarted_session)
     previous_provider = restore_restart_history(session_directory)
+    if previous_provider is None:
+        previous_provider = _registered_primary_provider(session_directory)
     if previous_provider in (None, config.provider):
         conversation = load_conversation(
             session_directory / CONVERSATION_LOG_FILENAME
@@ -292,6 +323,26 @@ def _restore_session(config, restarted_session):
         "starting a new conversation"
     )
     return session_directory, [], notice
+
+
+def _registered_primary_provider(session_directory):
+    path = session_directory / AI_REGISTRY_FILENAME
+    if not path.is_file():
+        return None
+    records = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(records, list):
+        return None
+    primary = next(
+        (
+            item
+            for item in records
+            if isinstance(item, dict) and item.get("primary") is True
+        ),
+        None,
+    )
+    if primary is None or not isinstance(primary.get("provider"), str):
+        return None
+    return primary["provider"]
 
 
 def _compose_tools(config, model_client, session_directory, terminal_screen):
@@ -656,6 +707,56 @@ def create_session_directory(session_root):
         except FileExistsError:
             continue
         return session_directory
+
+
+def _find_session_directory(session_root, code):
+    code = code.upper()
+    if not 1 <= len(code) <= ID_LENGTH or any(
+        character not in ID_ALPHABET for character in code
+    ):
+        message = "resume code must use 1 to 8 session-ID letters"
+        raise ValueError(message)
+    matches = []
+    if session_root.is_dir():
+        for path in session_root.iterdir():
+            match = _SESSION_DIRECTORY.fullmatch(path.name)
+            if (
+                path.is_dir()
+                and match is not None
+                and match.group(1).startswith(code)
+            ):
+                matches.append(path)
+    if not matches:
+        message = f"no session matches {code}"
+        raise ValueError(message)
+    if len(matches) > 1:
+        message = f"session code {code} is ambiguous; provide more letters"
+        raise ValueError(message)
+    return matches[0]
+
+
+def _session_code(session_directory):
+    match = _SESSION_DIRECTORY.fullmatch(session_directory.name)
+    if match is None:
+        message = f"invalid session directory name: {session_directory.name}"
+        raise ValueError(message)
+    return match.group(1)
+
+
+def _resume_command(arguments, code):
+    command = []
+    skip = False
+    for argument in arguments:
+        if skip:
+            skip = False
+            continue
+        if argument in {"-r", "--resume"}:
+            skip = True
+            continue
+        if argument.startswith("--resume="):
+            continue
+        command.append(argument)
+    return shlex.join([*command, "-r", code])
 
 
 def _restart_process(session_directory=None, provider=None):

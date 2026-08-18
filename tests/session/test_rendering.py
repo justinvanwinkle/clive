@@ -777,6 +777,25 @@ def test_replay_transcript_uses_current_rendering(tmp_path):
     assert f"\x1b[0;1;{GREY}mrecent" in output.getvalue()
 
 
+@pytest.mark.parametrize(
+    "audit",
+    [
+        '<clive display="false">Startup files read:\ndefault.toml</clive>\n',
+        "<clive>Startup files read:\ndefault.toml</clive>\n",
+    ],
+)
+def test_replay_hides_startup_audit_fragments(tmp_path, audit):
+    transcript = tmp_path / "prefix.log"
+    transcript.write_text(audit + "<response>visible</response>\n")
+    output = io.StringIO()
+
+    replay_transcript(transcript, color=True, stream=output)
+
+    rendered = strip_ansi(output.getvalue())
+    assert "Startup files read" not in rendered
+    assert rendered == "visible\n"
+
+
 def test_replay_recovers_after_a_malformed_response(tmp_path):
     transcript = tmp_path / "prefix.log"
     transcript.write_text(

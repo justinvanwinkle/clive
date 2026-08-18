@@ -129,7 +129,6 @@ class _XmlTerminalFilter:
             self.close()
         else:
             self._finish_output()
-
     def feed(self, fragment):
         if not self._color or self._degraded:
             self._write_raw(fragment)
@@ -1170,12 +1169,21 @@ def replay_transcript(meta_path, color, stream):
     with meta_path.open("rb") as meta_log:
         document = meta_log.read(remaining).decode("utf-8", errors="replace")
     for fragment in _journal_fragments(document):
+        if _hidden_journal_fragment(fragment):
+            continue
         with _XmlTerminalFilter(
             color=color,
             base_directory=meta_path.parent,
             stream=stream,
         ) as terminal_filter:
             terminal_filter.feed(fragment)
+
+
+def _hidden_journal_fragment(fragment):
+    return fragment.startswith((
+        '<clive display="false">',
+        "<clive>Startup files read:",
+    ))
 
 
 def _journal_fragments(document):
@@ -1349,7 +1357,7 @@ def startup_files_message(startup_files, tools):
         digest = content_digest(schema.encode("utf-8"))
         lines.append(f"Tools offered: {names} ({digest})")
     text = legal_xml_text("\n".join(lines))
-    return f"<clive>{escape(text)}</clive>"
+    return f'<clive display="false">{escape(text)}</clive>'
 
 
 def print_header(
