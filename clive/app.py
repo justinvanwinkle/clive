@@ -195,6 +195,7 @@ def _run_configured(arguments, config, restarted, restarted_session):
                 initial_conversation=conversation,
                 startup_files=config.startup_files,
                 show_waiting=config.display["waiting_indicator"],
+                waiting_config=config.display.waiting,
                 terminal_screen=terminal_screen,
             )
     except RestartRequested:
@@ -258,6 +259,8 @@ def _compose_tools(config, model_client, session_directory, terminal_screen):
         gopls_version=config.go["gopls_version"],
         install_timeout_seconds=config.go["install_timeout_seconds"],
         request_timeout_seconds=config.go["request_timeout_seconds"],
+        build_progress_seconds=config.go.build_progress_seconds,
+        termination_timeout_seconds=config.go.termination_timeout_seconds,
     )
     tool_server.subscribe(python_mode)
     tool_server.subscribe(typescript_mode)

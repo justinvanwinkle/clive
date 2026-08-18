@@ -9,8 +9,6 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
-from clive.constants import GOPLS_BUILD_PROGRESS_SECONDS
-from clive.constants import GOPLS_TERMINATION_TIMEOUT_SECONDS
 from clive.modes.lsp import LspError
 from clive.modes.managed import acquire_lock
 from clive.modes.managed import architecture
@@ -21,7 +19,15 @@ _GOPLS_MODULE = "golang.org/x/tools/gopls"
 
 
 class GoToolEnvironment:
-    def __init__(self, cache_root, version, *, install_timeout_seconds):
+    def __init__(
+        self,
+        cache_root,
+        version,
+        *,
+        install_timeout_seconds,
+        build_progress_seconds,
+        termination_timeout_seconds,
+    ):
         self._version = version
         system = platform.system().lower() or "unknown"
         machine_architecture = architecture(platform.machine()) or "unknown"
@@ -34,6 +40,8 @@ class GoToolEnvironment:
         self._executable = environment / "gopls"
         self._lock_path = environment / "install.lock"
         self._install_timeout_seconds = install_timeout_seconds
+        self._build_progress_seconds = build_progress_seconds
+        self._termination_timeout_seconds = termination_timeout_seconds
 
     def command(self):
         self._ensure()
@@ -59,6 +67,8 @@ class GoToolEnvironment:
                 self._executable,
                 self._version,
                 remaining_seconds(deadline, "gopls"),
+                self._build_progress_seconds,
+                self._termination_timeout_seconds,
             )
             print("Managed gopls installed.", flush=True)
 
@@ -78,7 +88,9 @@ def _require_supported_platform():
     raise LspError(message)
 
 
-def _install_gopls(go, target, version, timeout):
+def _install_gopls(
+    go, target, version, timeout, progress_seconds, termination_timeout
+):
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as directory:
         directory = Path(directory)
@@ -105,13 +117,13 @@ def _install_gopls(go, target, version, timeout):
             while process.poll() is None:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    _terminate(process, GOPLS_TERMINATION_TIMEOUT_SECONDS)
+                    _terminate(process, termination_timeout)
                     message = f"gopls install exceeded {timeout} seconds"
                     raise LspError(message)
                 with suppress(subprocess.TimeoutExpired):
                     process.wait(timeout=min(1, remaining))
                 now = time.monotonic()
-                if now - reported >= GOPLS_BUILD_PROGRESS_SECONDS:
+                if now - reported >= progress_seconds:
                     print(
                         f"Building gopls for {int(now - started)}s...",
                         flush=True,

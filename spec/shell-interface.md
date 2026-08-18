@@ -35,8 +35,8 @@ panels.
   file when present. System-prompt and repository-instruction entries are
   labeled `included in model instructions`, and carry a digest of the bytes
   sent. The fragment also lists the tool names offered to the model with a
-  digest of their schemas. It displays after the identity block unless startup
-  output is quiet and is not added to provider conversation history.
+  digest of their schemas. This audit fragment is not displayed during startup
+  and is not added to provider conversation history.
 - Clive records response-usage metadata as JSON message items containing XML in
   `meta.jsonl` inside the session directory. Metadata is never written to
   terminal output, `conversation.jsonl`, or `prefix.log`.
@@ -68,7 +68,9 @@ panels.
   is drawn only in cell background colors, so it is not drawn at all when
   color output is inactive, and a cell with no packet in it takes the
   terminal's own background rather than a color of its own, so the strip
-  clears the row it occupies instead of tinting it.
+  clears the row it occupies instead of tinting it. The packet's clock runs
+  from the session's first wait and never resets, so the strip always shows
+  the phase continuous time has reached rather than restarting each turn.
 - `[display].waiting_indicator` turns the strip off. It is display only: it
   never enters `prefix.log`, `conversation.jsonl`, or a replay, because it
   reports on the session rather than belonging to it.
@@ -233,6 +235,9 @@ panels.
   colored changed rows. Deleted files display a count instead of their full
   contents. `conversation.jsonl` and later model requests retain the exact
   structured tool result.
+- A successful `fs` read is not echoed to the live terminal. The tool call
+  already identifies the file being read, while the complete result remains in
+  the conversation and transcript. Failed reads remain visible.
 - A model-requested shell operation accepts a non-empty argument list and
   executes it directly without a shell. When shell syntax is needed, the model
   requests `zsh` explicitly with an argument list such as

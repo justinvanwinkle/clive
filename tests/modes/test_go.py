@@ -16,6 +16,8 @@ def make_mode(tmp_path):
         gopls_version="test",
         install_timeout_seconds=1,
         request_timeout_seconds=1,
+        build_progress_seconds=5,
+        termination_timeout_seconds=5,
     )
     return mode, journal_path
 

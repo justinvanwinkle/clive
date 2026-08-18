@@ -14,12 +14,16 @@ class GoMode(LspMode):
         gopls_version,
         install_timeout_seconds,
         request_timeout_seconds,
+        build_progress_seconds,
+        termination_timeout_seconds,
     ):
         if command is None:
             environment = GoToolEnvironment(
                 go_cache_root(),
                 gopls_version,
                 install_timeout_seconds=install_timeout_seconds,
+                build_progress_seconds=build_progress_seconds,
+                termination_timeout_seconds=termination_timeout_seconds,
             )
             command = environment.command
         super().__init__(

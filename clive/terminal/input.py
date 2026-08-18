@@ -19,7 +19,6 @@ from clive.constants import DELETE_BACKWARD
 from clive.constants import EOF_KEY
 from clive.constants import ESCAPE
 from clive.constants import ESCAPE_KEY
-from clive.constants import WAIT_FRAME_SECONDS
 from clive.session.history import history_values
 
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -215,7 +214,7 @@ class TerminalRenderer:
         """
         if self._waiting is None or not self._waiting.is_armed:
             return None
-        return WAIT_FRAME_SECONDS
+        return self._waiting.frame_seconds
 
     def _advance_waiting(self):
         self._write(_SYNCHRONIZED_OUTPUT_START)

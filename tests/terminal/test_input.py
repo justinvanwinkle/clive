@@ -1847,6 +1847,7 @@ import os
 import tempfile
 from pathlib import Path
 
+from clive.app import load_config
 from clive.session.loop import run_session as _run_session
 
 
@@ -1885,6 +1886,9 @@ class Model:
 
 with tempfile.TemporaryDirectory() as directory:
     session_directory = Path(directory)
+    config = load_config(None)
+    with config as conf:
+        waiting_config = conf.display.waiting
     with (session_directory / "prefix.log").open("w+b") as prefix_log:
         _run_session(
             io.StringIO(),
@@ -1898,6 +1902,7 @@ with tempfile.TemporaryDirectory() as directory:
             quiet=True,
             color=True,
             show_waiting=False,
+            waiting_config=waiting_config,
         )
 """
 

@@ -25,7 +25,14 @@ def test_install_gopls_builds_pinned_module_and_atomically_publishes(tmp_path):
     go, arguments = fake_go(tmp_path)
     target = tmp_path / "runtime" / "gopls"
 
-    _install_gopls(go, target, "0.23.0", timeout=1)
+    _install_gopls(
+        go,
+        target,
+        "0.23.0",
+        timeout=1,
+        progress_seconds=5,
+        termination_timeout=5,
+    )
 
     assert arguments.read_text().splitlines() == [
         "install",
@@ -48,7 +55,11 @@ def test_missing_go_toolchain_fails_only_when_gopls_is_requested(
 ):
     monkeypatch.setenv("PATH", "")
     environment = GoToolEnvironment(
-        tmp_path, "0.23.0", install_timeout_seconds=1
+        tmp_path,
+        "0.23.0",
+        install_timeout_seconds=1,
+        build_progress_seconds=5,
+        termination_timeout_seconds=5,
     )
 
     with pytest.raises(LspError, match="Go toolchain is required"):

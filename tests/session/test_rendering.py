@@ -14,6 +14,7 @@ from clive.session.rendering import MarkdownStyler
 from clive.session.rendering import print_header
 from clive.session.rendering import render_jsonl_records
 from clive.session.rendering import render_meta_fragments
+from clive.session.rendering import tool_call_display_message
 from clive.session.rendering import tool_call_message
 from clive.session.rendering import usage_meta_message
 
@@ -378,6 +379,46 @@ def test_tool_output_formats_payloads_and_escapes_xml():
     assert tool_call_message("fs", output) == (
         "<clive>fs: list ok\n&lt;two&gt; &amp; three</clive>"
     )
+
+
+def test_successful_file_read_is_not_echoed_to_live_display():
+    arguments = json.dumps({
+        "ops": [{"key": "read", "op": "read", "path": "notes.txt"}]
+    })
+    output = json.dumps({
+        "results": [
+            {
+                "key": "read",
+                "status": "ok",
+                "path": "notes.txt",
+                "content": "alpha\nbeta\n",
+            }
+        ]
+    })
+
+    assert tool_call_display_message("fs", arguments, output) is None
+    assert "alpha\nbeta" in tool_call_message("fs", output)
+
+
+def test_failed_file_read_remains_visible():
+    arguments = json.dumps({
+        "ops": [{"key": "read", "op": "read", "path": "missing.txt"}]
+    })
+    output = json.dumps({
+        "results": [
+            {
+                "key": "read",
+                "status": "failed",
+                "path": "missing.txt",
+                "reason": "file is missing",
+            }
+        ]
+    })
+
+    fragment = tool_call_display_message("fs", arguments, output)
+
+    assert fragment is not None
+    assert "file is missing" in fragment
 
 
 def test_shell_tool_output_replays_from_its_reference(tmp_path, capsys):

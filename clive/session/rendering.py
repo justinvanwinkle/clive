@@ -931,6 +931,42 @@ def tool_call_message(name, output_text):
     return f"<clive>{text}</clive>"
 
 
+def tool_call_display_message(name, arguments, output_text):
+    """Render a tool result without echoing successful file reads.
+
+    The complete result still goes into the transcript and conversation.
+    The call already identifies every requested read, so repeating the file
+    contents in the live terminal adds noise without adding status context.
+    """
+    if name != "fs":
+        return tool_call_message(name, output_text)
+    try:
+        operations = json.loads(arguments)["ops"]
+        payload = json.loads(output_text)
+        results = payload["results"]
+    except KeyError, TypeError, ValueError:
+        return tool_call_message(name, output_text)
+    read_keys = {
+        operation["key"]
+        for operation in operations
+        if operation.get("op") == "read"
+    }
+    successful = {"ok", "unchanged", "changed"}
+    visible = [
+        result
+        for result in results
+        if result.get("key") not in read_keys
+        or result.get("status") not in successful
+    ]
+    if len(visible) == len(results):
+        return tool_call_message(name, output_text)
+    if not visible:
+        return None
+    filtered = dict(payload)
+    filtered["results"] = visible
+    return tool_call_message(name, json.dumps(filtered))
+
+
 def _tool_results(output_text):
     try:
         return json.loads(output_text)["results"]

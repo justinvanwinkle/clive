@@ -9,9 +9,6 @@ from xml.sax.saxutils import escape
 from clive.auth import AuthenticationUnavailable
 from clive.auth import NotAuthenticated
 from clive.constants import CYAN
-from clive.constants import PACKET_BASELINE_RGB
-from clive.constants import WAIT_QUIET_SECONDS
-from clive.constants import WAIT_REVIVAL_SECONDS
 from clive.providers.http import Cancellation
 from clive.providers.http import HttpError
 from clive.providers.http import RequestCancelled
@@ -32,6 +29,7 @@ from clive.session.rendering import startup_files_message
 from clive.session.rendering import stream_response
 from clive.session.rendering import StreamInterrupted
 from clive.session.rendering import style
+from clive.session.rendering import tool_call_display_message
 from clive.session.rendering import tool_call_message
 from clive.session.rendering import usage_meta_message
 from clive.session.rendering import YELLOW
@@ -97,6 +95,7 @@ def run_session(
     startup_files=(),
     terminal_screen=None,
     show_waiting=True,
+    waiting_config=None,
 ):
     runner = _run_session_loop
     extra = {}
@@ -104,6 +103,7 @@ def run_session(
         runner = _run_interactive_session
         # Only the interactive renderer can draw a waiting strip.
         extra["show_waiting"] = show_waiting
+        extra["waiting_config"] = waiting_config
     return runner(
         shell_log,
         prefix_log,
@@ -138,14 +138,11 @@ def _run_interactive_session(
     **options,
 ):
     waiting = None
+    waiting_config = options.pop("waiting_config")
     if options.pop("show_waiting") and options["color"]:
         # The strip is drawn entirely in background color, so it has no
         # meaning without color and is simply not drawn.
-        waiting = WaitIndicator(
-            PACKET_BASELINE_RGB,
-            revival_seconds=WAIT_REVIVAL_SECONDS,
-            quiet_seconds=WAIT_QUIET_SECONDS,
-        )
+        waiting = WaitIndicator(waiting_config)
     renderer = TerminalRenderer(
         terminal_screen=options.pop("terminal_screen", None), waiting=waiting
     )
@@ -290,8 +287,6 @@ def _run_session_loop(
     startup_message = startup_files_message(startup_files, tools)
     if startup_message is not None:
         append_prefix_fragment(prefix_log, startup_message)
-        if not quiet:
-            display_xml(startup_message, color)
     while True:
         try:
             line = (
@@ -459,7 +454,15 @@ def _run_turn(
                 },
                 fragment,
             )
-            display_xml(fragment, color, base_directory=session_directory)
+            display_fragment = tool_call_display_message(
+                call["name"], call["arguments"], output_text
+            )
+            if display_fragment is not None:
+                display_xml(
+                    display_fragment,
+                    color,
+                    base_directory=session_directory,
+                )
         if over_budget:
             return
         if cancel is not None and cancel.is_cancelled:

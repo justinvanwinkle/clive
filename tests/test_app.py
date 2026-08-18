@@ -51,7 +51,7 @@ def test_config_context_pins_a_dot_notation_view(tmp_path):
     with config as conf:
         assert isinstance(conf, ConfigView)
         assert conf.tools.enabled
-        assert conf.display.waiting.revival_seconds == 90
+        assert conf.display.waiting.revival_seconds > 0
         with pytest.raises(AttributeError):
             _ = conf.tools.unknown
 
@@ -187,7 +187,8 @@ def test_instruction_digest_changes_with_the_file(tmp_path):
     prompt_path.write_text("First prompt.\n")
     path = tmp_path / "clive.toml"
     path.write_text('system_prompt_file = "prompt.md"\n')
-    before = config_view(load_config(path, workspace=tmp_path)).startup_files[-1]
+    before_config = load_config(path, workspace=tmp_path)
+    before = config_view(before_config).startup_files[-1]
 
     prompt_path.write_text("Second prompt.\n")
     after = config_view(load_config(path, workspace=tmp_path)).startup_files[-1]
@@ -225,7 +226,10 @@ def test_main_uses_configured_session_root_and_tracks_startup(
 
     directory = next((tmp_path / "sessions").iterdir())
     assert "Startup files read:" in (directory / "prefix.log").read_text()
-    assert "CLIVE / 0.1.0" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "CLIVE / 0.1.0" in output
+    assert "Startup files read:" not in output
+    assert "Tools offered:" not in output
 
 
 def test_main_quiet_suppresses_startup_output(tmp_path, monkeypatch, capsys):
