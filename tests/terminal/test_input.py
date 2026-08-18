@@ -315,6 +315,26 @@ def test_csi_u_control_sequence_is_handled_instead_of_inserted():
     assert b"97;5u" not in output
 
 
+@pytest.mark.parametrize(
+    ("keys", "expected"),
+    [
+        (b"abc\x02X\r", "abXc"),
+        (b"one two\x1bbX\r", "one Xtwo"),
+        (b"one two\x17\r", "one "),
+        (b"one two\x17\x19\r", "one two"),
+        (b"one two\x1bb\x1bd\r", "one "),
+        (b"abc\x14\r", "acb"),
+        (b"ONE two\x01\x1bl\x1bu\r", "one TWO"),
+        (b"one two\x1b[98;3uX\r", "one Xtwo"),
+    ],
+)
+def test_readline_editing_shortcuts(keys, expected):
+    return_code, output = _run_editor(keys)
+
+    assert return_code == 0, output.decode(errors="replace")
+    assert f"RESULT={expected!r}".encode() in output
+
+
 @pytest.mark.parametrize("newline", [b"\n", b"\x1b\r"])
 def test_legacy_terminal_newline_fallbacks(newline):
     return_code, output = _run_editor(b"first" + newline + b"second\r")

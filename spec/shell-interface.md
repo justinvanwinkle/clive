@@ -316,6 +316,15 @@ panels.
 - `exit` exits Clive.
 - Ctrl-C clears the current input buffer and keeps the editor active. Escape
   cancels the current input line.
+- The editor supports the standard Readline-style Emacs editing keys: Ctrl-A,
+  Ctrl-B, Ctrl-E, and Ctrl-F move by character or to a line edge; Meta-B and
+  Meta-F move by word; Ctrl-P and Ctrl-N navigate history; Ctrl-H, Ctrl-D,
+  Ctrl-W, Meta-Backspace, and Meta-D delete characters or words; Ctrl-K and
+  Ctrl-U kill to an edge; Ctrl-Y yanks the most recently killed text; Ctrl-T
+  transposes characters; Meta-C, Meta-L, and Meta-U change word case; and
+  Ctrl-L clears and redraws the screen. Alt-modified keys work with both legacy
+  Escape-prefixed input and enhanced CSI-u keyboard reporting. Alt-Left and
+  Alt-Right move by word as well.
 - Ctrl-Z suspends Clive with normal Unix job control. Before stopping, Clive
   removes its active editor and restores the terminal settings it inherited.
   After `fg` resumes it, Clive re-enters raw input and enhanced-keyboard modes,
