@@ -1,4 +1,5 @@
 import queue
+import shutil
 import sys
 import threading
 import webbrowser
@@ -97,6 +98,7 @@ def run_session(
     terminal_screen=None,
     show_waiting=True,
     waiting_config=None,
+    carpet_id=None,
 ):
     runner = _run_session_loop
     extra = {}
@@ -105,6 +107,7 @@ def run_session(
         # Only the interactive renderer can draw a waiting strip.
         extra["show_waiting"] = show_waiting
         extra["waiting_config"] = waiting_config
+        extra["carpet_id"] = carpet_id
     return runner(
         shell_log,
         prefix_log,
@@ -140,10 +143,15 @@ def _run_interactive_session(
 ):
     waiting = None
     waiting_config = options.pop("waiting_config")
+    carpet_id = options.pop("carpet_id")
     if options.pop("show_waiting") and options["color"]:
         # The strip is drawn entirely in background color, so it has no
         # meaning without color and is simply not drawn.
-        waiting = WaitIndicator(waiting_config)
+        waiting = WaitIndicator(
+            waiting_config,
+            carpet_id,
+            initial_width=shutil.get_terminal_size().columns,
+        )
     renderer = TerminalRenderer(
         terminal_screen=options.pop("terminal_screen", None), waiting=waiting
     )
@@ -229,6 +237,7 @@ def _run_interactive_session(
                 except KeyboardInterrupt:
                     continue
                 except EOFError:
+                    abandon_request()
                     input_lines.put(end_input)
                     break
                 if line.strip() == "/restart":
@@ -250,6 +259,8 @@ def _run_interactive_session(
             input_lines.put(end_input)
             worker.join()
         renderer.close()
+        if waiting is not None:
+            waiting.close()
     if failures:
         raise failures[0]
 

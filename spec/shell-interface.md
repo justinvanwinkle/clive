@@ -71,6 +71,18 @@ panels.
   clears the row it occupies instead of tinting it. The packet's phase is
   derived from wall-clock time, so it continues across turns, sessions, and
   process restarts without resetting or requiring journaled animation state.
+- Colored interactive sessions cooperate through
+  `$XDG_CACHE_HOME/clive/carpet.sqlite3`, falling back to
+  `~/.cache/clive/carpet.sqlite3` when the XDG value is unavailable. Sessions
+  join in creation order and contribute their terminal width to one shared
+  one-dimensional box without adding another packet. Each process independently
+  replays timestamped join, resize, and leave events, computes the common state
+  from wall-clock time, and renders only its own segment. A join appends empty
+  space; a resize inserts or removes space at that segment's right edge; a
+  leave excises that segment and joins the surviving sides. Processes heartbeat
+  while active and periodically refresh their position, so crashed sessions are
+  eventually removed. Any coordination or simulation error silently and
+  permanently falls back to the existing single-window carpet for that process.
 - `[display].waiting_indicator` turns the strip off. It is display only: it
   never enters `prefix.log`, `conversation.jsonl`, or a replay, because it
   reports on the session rather than belonging to it.
@@ -320,7 +332,9 @@ panels.
   completed tool results stay recorded, and the abandoned response is not.
   Abandoning during a tool round ends the turn instead of sending the next
   request.
-- Ctrl-D exits when the terminal reports end-of-file.
+- Ctrl-D exits when the terminal reports end-of-file. If work is in flight,
+  Clive first abandons it, including interrupting an active child process
+  group, and waits for that work to stop before exiting.
 
 ## Session Records
 

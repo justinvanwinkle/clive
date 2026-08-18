@@ -1346,6 +1346,23 @@ def test_control_c_interrupts_local_shell_command_and_keeps_draft():
         terminal.close()
 
 
+def test_control_d_exits_and_interrupts_local_shell_command():
+    terminal = PtyProcess(_command_session_program(), rows=8, columns=50)
+    command = b"!printf 'START\\n'; sleep 30; printf 'END\\n'\r"
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(command)
+        terminal.read_until(b"START")
+
+        terminal.write(b"\x04")
+        assert terminal.wait() == 0
+
+        lines = terminal.visible_lines()
+        assert "END" not in lines
+    finally:
+        terminal.close()
+
+
 def test_resize_reflows_editor_without_losing_text_or_background():
     program = (
         "from clive.terminal.input import read_input\n"

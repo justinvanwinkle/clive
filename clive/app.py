@@ -6,7 +6,7 @@ import tomllib
 from contextlib import ExitStack
 from contextlib import suppress
 from datetime import datetime
-from datetime import timezone
+from datetime import UTC
 from importlib.metadata import version
 from importlib.resources import files
 from pathlib import Path
@@ -199,6 +199,7 @@ def _run_configured(arguments, config, restarted, restarted_session):
                 startup_files=config.startup_files,
                 show_waiting=config.display["waiting_indicator"],
                 waiting_config=config.display.waiting,
+                carpet_id=session_directory.name,
                 terminal_screen=terminal_screen,
             )
     except RestartRequested:
@@ -459,7 +460,7 @@ def _require_config_type(default, value, path):
 
 def create_session_directory(session_root):
     session_root.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now(timezone.utc).strftime(SESSION_TIMESTAMP_FORMAT)
+    timestamp = datetime.now(UTC).strftime(SESSION_TIMESTAMP_FORMAT)
     while True:
         name = f"{timestamp}_{_random_id()}_session"
         session_directory = session_root / name
