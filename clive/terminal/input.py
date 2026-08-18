@@ -17,7 +17,9 @@ from contextlib import contextmanager
 from clive.constants import BACKSPACE
 from clive.constants import CTRL_C
 from clive.constants import CTRL_D
+from clive.constants import CTRL_R
 from clive.constants import CTRL_Z
+from clive.constants import CYAN
 from clive.constants import DELETE_BACKWARD
 from clive.constants import EOF_KEY
 from clive.constants import ESCAPE
@@ -31,6 +33,10 @@ _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _MAX_OUTPUT_BATCH_CHARS = 4096
 _SYNCHRONIZED_OUTPUT_START = "\x1b[?2026h"
 _SYNCHRONIZED_OUTPUT_END = "\x1b[?2026l"
+_REVERSE_SEARCH_PREFIX = "(reverse-search) "
+_REVERSE_SEARCH_NO_MATCH = "[no match]"
+_REVERSE_SEARCH_MATCH_START = f"\x1b[{CYAN}m"
+_REVERSE_SEARCH_MATCH_END = "\x1b[39m"
 
 
 class InputStopped(Exception):
@@ -685,6 +691,7 @@ class TerminalEditor:
         self._kill_buffer = ""
         self._reverse_search_query = None
         self._reverse_search_index = len(history_values())
+        self._reverse_search_has_match = False
 
     def _abandon_request(self):
         """Spend the keypress on a request in flight, if there is one.
@@ -754,19 +761,27 @@ class TerminalEditor:
             self._is_pasting = False
             self._render()
             return None
-        if key == "\x12" and not self._is_pasting:
+        if key == CTRL_R and not self._is_pasting:
             self._reverse_search()
             return None
         if self._reverse_search_query is not None:
             if key in {BACKSPACE, DELETE_BACKWARD}:
                 self._reverse_search_query = self._reverse_search_query[:-1]
-                self._show_reverse_search_match(len(history_values()))
+                if not self._show_reverse_search_match(len(history_values())):
+                    self._show_reverse_search_query()
                 return None
-            if isinstance(key, str) and (key.isprintable() or key == "\t"):
+            is_text = (
+                isinstance(key, str)
+                and len(key) == 1
+                and (key.isprintable() or key == "\t")
+            )
+            if is_text:
                 self._reverse_search_query += key
-                self._show_reverse_search_match(
+                found = self._show_reverse_search_match(
                     self._reverse_search_index + 1
                 )
+                if not found:
+                    self._show_reverse_search_query()
                 return None
             self._reverse_search_query = None
         if key == "SHIFT_RETURN":
@@ -1003,9 +1018,13 @@ class TerminalEditor:
             self._draft = draft
             self._reverse_search_query = draft
             self._reverse_search_index = len(history_values())
-            if draft:
-                self._show_reverse_search_match(self._reverse_search_index)
+            if not self._show_reverse_search_match(
+                self._reverse_search_index
+            ):
+                self._show_reverse_search_query()
             return
+        # Exhausting older matches leaves the oldest match selected. Losing
+        # it in favor of the bare query makes another Ctrl-R destructive.
         self._show_reverse_search_match(self._reverse_search_index)
 
     def _show_reverse_search_match(self, start):
@@ -1018,8 +1037,16 @@ class TerminalEditor:
                 self._history_index = index
                 self._characters = list(history[index])
                 self._cursor = len(self._characters)
+                self._reverse_search_has_match = True
                 self._render()
-                return
+                return True
+
+        return False
+
+    def _show_reverse_search_query(self):
+        query = self._reverse_search_query
+        assert query is not None
+        self._reverse_search_has_match = False
         self._characters = list(query)
         self._cursor = len(self._characters)
         self._render()
@@ -1038,6 +1065,18 @@ class TerminalEditor:
 
     def _render(self):
         text = "".join(self._characters)
+        query = self._reverse_search_query
+        if query is not None:
+            result = _REVERSE_SEARCH_NO_MATCH
+            if self._reverse_search_has_match:
+                result = (
+                    f"{_REVERSE_SEARCH_MATCH_START}{text}"
+                    f"{_REVERSE_SEARCH_MATCH_END}"
+                )
+            text = f"{_REVERSE_SEARCH_PREFIX}{query}: {result}"
+            cursor = len(_REVERSE_SEARCH_PREFIX) + len(query)
+            self._renderer.render(text, cursor)
+            return
         self._renderer.render(text, self._cursor)
 
 
@@ -1114,7 +1153,7 @@ def _is_word_character(character):
 def _screen_position(text, columns, prompt_columns):
     row = 0
     column = prompt_columns
-    for character in text:
+    for character in _ANSI_ESCAPE.sub("", text):
         if character == "\n":
             row += 1
             column = 0
@@ -1130,7 +1169,15 @@ def _screen_position(text, columns, prompt_columns):
 def _visual_lines(text, columns):
     lines = [""]
     column = 0
-    for character in text:
+    index = 0
+    while index < len(text):
+        escape_match = _ANSI_ESCAPE.match(text, index)
+        if escape_match is not None:
+            lines[-1] += escape_match.group()
+            index = escape_match.end()
+            continue
+        character = text[index]
+        index += 1
         if character == "\n":
             lines.append("")
             column = 0

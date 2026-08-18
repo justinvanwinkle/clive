@@ -36,7 +36,12 @@ Status: IMPLEMENTED
   that `fs` operations run sequentially.
 - The default prompt directs the tool workflow: read files before patching
   them, act on diagnostics attached to results, verify edits with a shell
-  command when one exists, and prefer batched `fs` calls.
+  command when one exists, prefer batched `fs` calls, and use the separate
+  `run` tool rather than treating command execution as a file operation.
+- The default prompt prohibits running a check whose outcome is already known
+  from current diagnostics or another authoritative result. It directs the
+  model to fix known blockers before running verification that can add
+  information.
 - The default prompt states that tool rounds within one user request are
   limited, that over-limit calls return "tool round limit reached", and that
   the model must then report progress instead of retrying.

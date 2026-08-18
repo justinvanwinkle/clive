@@ -8,6 +8,7 @@ import pytest
 
 from clive.session.rendering import _highlight_batch
 from clive.session.rendering import _XmlTerminalFilter
+from clive.session.rendering import call_message
 from clive.session.rendering import command_output_reference
 from clive.session.rendering import display_xml
 from clive.session.rendering import MarkdownStyler
@@ -395,7 +396,43 @@ def test_non_fs_json_results_are_rendered_as_tool_output():
     fragment = tool_call_message("parkade_search", output)
 
     assert "Parkade engineering work" in fragment
-    assert "parkade_search:" in fragment
+    assert "parkade_search" in fragment
+    assert "results:" in fragment
+    assert '"title"' not in fragment
+
+
+def test_tool_calls_render_structured_arguments_without_json(capsys):
+    arguments = json.dumps({
+        "ops": [
+            {"key": "read", "op": "read", "path": "notes.txt"},
+            {
+                "key": "change",
+                "op": "patch",
+                "document": (
+                    "*** Begin Patch\n*** Update File: notes.txt\n"
+                    "*** End Patch"
+                ),
+            },
+        ]
+    })
+
+    display_xml(call_message("fs", arguments), color=True)
+
+    rendered = strip_ansi(capsys.readouterr().out)
+    assert rendered == (
+        "fs\n  read: read notes.txt\n  change: patch notes.txt\n"
+    )
+    assert '"ops"' not in rendered
+
+
+def test_run_call_renders_as_a_shell_quoted_command(capsys):
+    arguments = json.dumps({"command": ["git", "diff", "two words"]})
+
+    display_xml(call_message("run", arguments), color=True)
+
+    assert strip_ansi(capsys.readouterr().out) == (
+        "run git diff 'two words'\n"
+    )
 
 
 def test_successful_file_read_is_not_echoed_to_live_display():
@@ -443,19 +480,16 @@ def test_shell_tool_output_replays_from_its_reference(tmp_path, capsys):
     output_path.parent.mkdir()
     output_path.write_text(COLORED_OUTPUT)
     output = json.dumps({
-        "results": [
-            {
-                "key": "shell",
-                "status": "ok",
-                "output": COLORED_OUTPUT,
-                "output_path": str(output_path),
-                "displayed_bytes": len(COLORED_OUTPUT.encode()),
-                "max_output_bytes": 200_000,
-            }
-        ]
+        "key": "run",
+        "status": "ok",
+        "exit_code": 0,
+        "output": COLORED_OUTPUT,
+        "output_path": str(output_path),
+        "displayed_bytes": len(COLORED_OUTPUT.encode()),
+        "max_output_bytes": 200_000,
     })
 
-    fragment = tool_call_message("fs", output)
+    fragment = tool_call_message("run", output)
 
     assert "\x1b" not in fragment
     assert (
@@ -463,6 +497,7 @@ def test_shell_tool_output_replays_from_its_reference(tmp_path, capsys):
         in fragment
     )
     assert 'max-bytes="200000"' in fragment
+    assert "run: ok (exit 0)" in fragment
     display_xml(fragment, color=True, base_directory=tmp_path)
     rendered = capsys.readouterr().out
     assert COLORED_OUTPUT in rendered

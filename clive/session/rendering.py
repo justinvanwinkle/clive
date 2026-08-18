@@ -28,6 +28,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -802,10 +803,89 @@ def _styled_characters(text):
 
 
 def _call_display(name, arguments):
-    compact = " ".join(arguments.split())
-    if len(compact) > CALL_DISPLAY_LIMIT:
-        compact = f"{compact[:CALL_DISPLAY_LIMIT]}..."
-    return f"{name} {compact}\n" if compact else f"{name}\n"
+    try:
+        values = json.loads(arguments)
+    except ValueError:
+        text = " ".join(arguments.split())
+        return _limited_call_display(f"{name} {text}".rstrip())
+    if name == "run" and isinstance(values, dict):
+        command = values.get("command")
+        if isinstance(command, list) and all(
+            isinstance(argument, str) for argument in command
+        ):
+            return _limited_call_display(f"run {shlex.join(command)}")
+    if name == "fs" and isinstance(values, dict):
+        operations = values.get("ops")
+        if isinstance(operations, list):
+            lines = ["fs"]
+            lines.extend(_fs_operation_display(op) for op in operations)
+            return _limited_call_display("\n".join(lines))
+    readable = _readable_value(values)
+    text = f"{name}\n{readable}" if readable else name
+    return _limited_call_display(text)
+
+
+def _limited_call_display(text):
+    if len(text) > CALL_DISPLAY_LIMIT:
+        text = f"{text[:CALL_DISPLAY_LIMIT]}..."
+    return f"{text}\n"
+
+
+def _fs_operation_display(operation):
+    if not isinstance(operation, dict):
+        return f"  {_scalar_text(operation)}"
+    key = operation.get("key", "?")
+    action = operation.get("op", "?")
+    detail = ""
+    if action in {"read", "diagnostics"}:
+        detail = _scalar_text(operation.get("path"))
+    elif action == "undo":
+        detail = _scalar_text(operation.get("of"))
+    elif action == "patch":
+        document = operation.get("document")
+        if isinstance(document, str):
+            paths = re.findall(
+                r"(?m)^\*\*\* (?:Add|Update|Delete) File: (.+)$", document
+            )
+            detail = ", ".join(paths)
+    suffix = f" {detail}" if detail else ""
+    return f"  {key}: {action}{suffix}"
+
+
+def _readable_value(value, indent=0):
+    prefix = " " * indent
+    if isinstance(value, dict):
+        lines = []
+        for key, item in value.items():
+            if isinstance(item, dict | list):
+                lines.append(f"{prefix}{key}:")
+                lines.append(_readable_value(item, indent + 2))
+            else:
+                lines.append(f"{prefix}{key}: {_scalar_text(item)}")
+        return "\n".join(lines)
+    if isinstance(value, list):
+        lines = []
+        for item in value:
+            if isinstance(item, dict | list):
+                nested = _readable_value(item, indent + 2)
+                lines.append(f"{prefix}-")
+                lines.append(nested)
+            else:
+                lines.append(f"{prefix}- {_scalar_text(item)}")
+        return "\n".join(lines)
+    return f"{prefix}{_scalar_text(value)}"
+
+
+def _scalar_text(value):
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return "null"
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    return str(value)
 
 
 def _leading_blanks(text):
@@ -931,12 +1011,51 @@ def tool_call_message(name, output_text):
     diff_fragment = _tool_diff_fragment(results)
     if diff_fragment is not None:
         return diff_fragment
+    if name == "run":
+        result = _json_object(output_text)
+        if result is not None:
+            return _run_tool_message(result)
+    if name != "fs":
+        readable = _readable_tool_output(output_text)
+        text = escape(legal_xml_text(name))
+        if readable:
+            text += "\n" + escape(legal_xml_text(readable))
+        return f"<clive>{text}</clive>"
     summary = _summarize_tool_output(results, output_text)
     text = escape(legal_xml_text(f"{name}: {summary}"))
     details = _tool_output_details(results)
     if details:
         text = f"{text}\n{details}"
     return f"<clive>{text}</clive>"
+
+
+def _run_tool_message(result):
+    status = _scalar_text(result.get("status"))
+    exit_code = result.get("exit_code")
+    summary = f"run: {status}"
+    if isinstance(exit_code, int):
+        summary += f" (exit {exit_code})"
+    details = _tool_output_details([result])
+    text = escape(legal_xml_text(summary))
+    if details:
+        text += f"\n{details}"
+    return f"<clive>{text}</clive>"
+
+
+def _json_object(text):
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _readable_tool_output(output_text):
+    try:
+        value = json.loads(output_text)
+    except ValueError:
+        return output_text[:400]
+    return _readable_value(value)[:400]
 
 
 def tool_call_display_message(name, arguments, output_text):

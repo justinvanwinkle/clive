@@ -34,11 +34,6 @@ FS_DESCRIPTION = (
     "patch op named by that key.\n"
     "- op 'diagnostics' with path: returns fresh language-server "
     "diagnostics for a supported file.\n"
-    "- op 'shell' with command: runs the string argument list directly "
-    "in the workspace and returns merged output and the exit status. "
-    "Use ['zsh', '-c', SCRIPT] only when shell syntax is required. "
-    "Commands have a time limit and long output is truncated with a "
-    "visible marker.\n"
     "These are the only operations. Operations execute sequentially; "
     "there is no parallel operation. Prefer one batched call over many "
     "small calls."
@@ -63,23 +58,38 @@ FS_INPUT_SCHEMA = {
                             "patch",
                             "undo",
                             "diagnostics",
-                            "shell",
                         ],
                     },
                     "path": {"type": "string"},
                     "document": {"type": "string"},
                     "of": {"type": "string"},
-                    "command": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "minItems": 1,
-                    },
                 },
                 "required": ["key", "op"],
             },
         }
     },
     "required": ["ops"],
+}
+
+RUN_DESCRIPTION = (
+    "Run a non-interactive command directly in the workspace. Pass a "
+    "non-empty string argument list. Use ['zsh', '-c', SCRIPT] only when "
+    "shell syntax is required. Standard output and standard error are merged "
+    "in emitted order. The command has a time limit and long output is "
+    "truncated with a visible marker."
+)
+
+RUN_INPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "command": {
+            "type": "array",
+            "items": {"type": "string"},
+            "minItems": 1,
+        }
+    },
+    "required": ["command"],
+    "additionalProperties": False,
 }
 
 READ_SCREEN_DESCRIPTION = (
@@ -178,6 +188,11 @@ class BuiltinToolServer:
                         "inputSchema": FS_INPUT_SCHEMA,
                     },
                     {
+                        "name": "run",
+                        "description": RUN_DESCRIPTION,
+                        "inputSchema": RUN_INPUT_SCHEMA,
+                    },
+                    {
                         "name": "read_screen",
                         "description": READ_SCREEN_DESCRIPTION,
                         "inputSchema": READ_SCREEN_INPUT_SCHEMA,
@@ -203,6 +218,14 @@ class BuiltinToolServer:
         log.info("tool dispatch starting name=%s", name)
         if name in {"read_screen", "tty_info"}:
             return self._call_terminal_tool(name, params.get("arguments"))
+        if name == "run":
+            arguments = params.get("arguments")
+            if not isinstance(arguments, dict):
+                return _argument_error("arguments must be an object")
+            result = self._shell.execute(
+                "run", arguments.get("command"), cancel
+            )
+            return _tool_text(json.dumps(result))
         if name != "fs":
             return _tool_text(f"unknown tool {name!r}", is_error=True)
         arguments = params.get("arguments")
@@ -285,8 +308,6 @@ class BuiltinToolServer:
             return self._mode_router.undo(key, op.get("of"), changes)
         if action == "diagnostics":
             return self._diagnostics(key, op.get("path"))
-        if action == "shell":
-            return self._shell.execute(key, op.get("command"), cancel)
         return {
             "key": key,
             "status": "error",

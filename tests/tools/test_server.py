@@ -43,6 +43,13 @@ def run_ops(client, *ops):
     return json.loads(output)["results"]
 
 
+def run_command(client, command, cancel=None):
+    output = client.call(
+        "run", json.dumps({"command": command}), cancel=cancel
+    )
+    return json.loads(output)
+
+
 def patch_document(*body_lines):
     parts = ("*** Begin Patch", *body_lines, "*** End Patch")
     return "\n".join(parts)
@@ -53,7 +60,12 @@ def test_responses_tools_lowering_is_stable(workspace):
 
     tools = client.responses_tools()
 
-    assert [tool["name"] for tool in tools] == ["fs", "read_screen", "tty_info"]
+    assert [tool["name"] for tool in tools] == [
+        "fs",
+        "run",
+        "read_screen",
+        "tty_info",
+    ]
     tool = tools[0]
     assert tool["type"] == "function"
     assert tool["name"] == "fs"
@@ -130,17 +142,13 @@ def test_read_reports_missing_and_binary_files(workspace):
     }
 
 
-def test_shell_can_explicitly_use_zsh_and_returns_exit_status(workspace):
+def test_run_can_explicitly_use_zsh_and_returns_exit_status(workspace):
     tmp_path, _, client = workspace
 
-    result = run_ops(
+    result = run_command(
         client,
-        {
-            "key": "s1",
-            "op": "shell",
-            "command": ["zsh", "-c", "print -r -- $ZSH_VERSION; pwd; exit 7"],
-        },
-    )[0]
+        ["zsh", "-c", "print -r -- $ZSH_VERSION; pwd; exit 7"],
+    )
 
     output_lines = result["output"].splitlines()
     assert result["status"] == "failed"
@@ -149,24 +157,23 @@ def test_shell_can_explicitly_use_zsh_and_returns_exit_status(workspace):
     assert output_lines[1] == str(tmp_path)
 
 
-def test_shell_changes_are_visible_to_later_batch_operations(workspace):
+def test_run_changes_are_visible_to_later_fs_operations(workspace):
     _, _, client = workspace
 
+    command_result = run_command(
+        client,
+        ["zsh", "-c", "print -r -- generated > generated.txt"],
+    )
     results = run_ops(
         client,
-        {
-            "key": "s1",
-            "op": "shell",
-            "command": ["zsh", "-c", "print -r -- generated > generated.txt"],
-        },
         {"key": "r1", "op": "read", "path": "generated.txt"},
     )
 
-    assert results[0]["status"] == "ok"
-    assert results[1]["content"] == "generated\n"
+    assert command_result["status"] == "ok"
+    assert results[0]["content"] == "generated\n"
 
 
-def test_shell_command_times_out_with_partial_output(tmp_path):
+def test_run_times_out_with_partial_output(tmp_path):
     server = make_server(
         tmp_path,
         UndoManager(tmp_path / "session" / "undo"),
@@ -174,37 +181,23 @@ def test_shell_command_times_out_with_partial_output(tmp_path):
     )
     client = ToolClient(server)
 
-    result = run_ops(
+    result = run_command(
         client,
-        {
-            "key": "s1",
-            "op": "shell",
-            "command": ["zsh", "-c", "print -r -- early; sleep 5"],
-        },
-    )[0]
+        ["zsh", "-c", "print -r -- early; sleep 5"],
+    )
 
     assert result["status"] == "timeout"
     assert "0.2" in result["reason"]
     assert "early" in result["output"]
 
 
-def test_shell_command_can_be_interrupted_and_stops_the_batch(workspace):
+def test_run_can_be_interrupted(workspace):
     _, _, client = workspace
     cancel = ShellCancellation()
     result = []
 
     def call():
-        output = client.call(
-            "fs",
-            json.dumps({
-                "ops": [
-                    {"key": "s1", "op": "shell", "command": ["sleep", "60"]},
-                    {"key": "s2", "op": "shell", "command": ["false"]},
-                ]
-            }),
-            cancel=cancel,
-        )
-        result.extend(json.loads(output)["results"])
+        result.append(run_command(client, ["sleep", "60"], cancel))
 
     thread = threading.Thread(target=call)
     thread.start()
@@ -214,7 +207,7 @@ def test_shell_command_can_be_interrupted_and_stops_the_batch(workspace):
     assert not thread.is_alive()
     assert result == [
         {
-            "key": "s1",
+            "key": "run",
             "status": "interrupted",
             "output": "",
             "truncated": False,
@@ -225,7 +218,7 @@ def test_shell_command_can_be_interrupted_and_stops_the_batch(workspace):
     ]
 
 
-def test_shell_output_is_truncated_with_a_visible_marker(tmp_path):
+def test_run_output_is_truncated_with_a_visible_marker(tmp_path):
     server = make_server(
         tmp_path,
         UndoManager(tmp_path / "session" / "undo"),
@@ -233,14 +226,10 @@ def test_shell_output_is_truncated_with_a_visible_marker(tmp_path):
     )
     client = ToolClient(server)
 
-    result = run_ops(
+    result = run_command(
         client,
-        {
-            "key": "s1",
-            "op": "shell",
-            "command": ["zsh", "-c", "head -c 1000 /dev/zero | tr '\\0' 'x'"],
-        },
-    )[0]
+        ["zsh", "-c", "head -c 1000 /dev/zero | tr '\\0' 'x'"],
+    )
 
     assert result["status"] == "ok"
     assert result["truncated"] is True
@@ -248,10 +237,10 @@ def test_shell_output_is_truncated_with_a_visible_marker(tmp_path):
     assert "[output truncated at 100 bytes]" in result["output"]
 
 
-def test_shell_requires_string_argument_list(workspace):
+def test_run_requires_string_argument_list(workspace):
     _, _, client = workspace
 
-    result = run_ops(client, {"key": "s1", "op": "shell", "command": None})[0]
+    result = run_command(client, None)
 
     assert result["status"] == "error"
 

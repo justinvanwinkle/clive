@@ -123,6 +123,11 @@ class PtyProcess:
             self.screen.buffer[row][column].bg for column in range(start, end)
         ]
 
+    def foregrounds(self, row, start, end):
+        return [
+            self.screen.buffer[row][column].fg for column in range(start, end)
+        ]
+
     def dark_blank_rows(self):
         rows = []
         for row, line in enumerate(self.visible_lines()):
@@ -344,6 +349,40 @@ def test_control_r_incrementally_searches_history():
     assert b"RESULT='new beta'" in output
 
 
+@pytest.mark.parametrize(
+    ("keys", "expected", "colored_match"),
+    [
+        (b"\x12beta", "(reverse-search) beta: new beta", "new beta"),
+        (b"\x12missing", "(reverse-search) missing: [no match]", None),
+    ],
+)
+def test_control_r_displays_query_and_result(keys, expected, colored_match):
+    _assert_reverse_search_display(
+        keys,
+        expected,
+        history=("alpha", "new beta"),
+        colored_match=colored_match,
+    )
+
+
+def test_control_r_submits_query_when_it_has_no_match():
+    return_code, output = _run_editor(
+        b"\x12missing\r", history=("alpha", "beta")
+    )
+
+    assert return_code == 0, output.decode(errors="replace")
+    assert b"RESULT='missing'" in output
+
+
+def test_control_r_with_empty_query_selects_latest_history():
+    return_code, output = _run_editor(
+        b"\x12\r", history=("alpha", "latest")
+    )
+
+    assert return_code == 0, output.decode(errors="replace")
+    assert b"RESULT='latest'" in output
+
+
 def test_repeated_control_r_selects_an_older_match():
     return_code, output = _run_editor(
         b"\x12beta\x12\r", history=("alpha", "first beta", "new beta")
@@ -351,6 +390,35 @@ def test_repeated_control_r_selects_an_older_match():
 
     assert return_code == 0, output.decode(errors="replace")
     assert b"RESULT='first beta'" in output
+
+
+def test_repeated_control_r_keeps_oldest_match_when_search_is_exhausted():
+    return_code, output = _run_editor(
+        b"\x12beta\x12\x12\r",
+        history=("alpha", "first beta", "new beta"),
+    )
+
+    assert return_code == 0, output.decode(errors="replace")
+    assert b"RESULT='first beta'" in output
+
+
+def test_control_r_backspace_broadens_search_from_latest_history():
+    return_code, output = _run_editor(
+        b"\x12betaz\x7f\r",
+        history=("first beta", "new beta"),
+    )
+
+    assert return_code == 0, output.decode(errors="replace")
+    assert b"RESULT='new beta'" in output
+
+
+def test_editing_key_accepts_control_r_match_before_editing():
+    return_code, output = _run_editor(
+        b"\x12beta\x1b[DX\r", history=("new beta",)
+    )
+
+    assert return_code == 0, output.decode(errors="replace")
+    assert b"RESULT='new betXa'" in output
 
 
 def test_existing_input_seeds_control_r_search():
@@ -1536,6 +1604,34 @@ def _run_editor(keys, *, history=()):
             process.wait(timeout=5)
         os.close(master)
     return return_code, output
+
+
+def _assert_reverse_search_display(
+    keys, expected, *, history, colored_match=None
+):
+    program = (
+        "from clive.session.history import restore_history\n"
+        "from clive.terminal.input import read_input\n"
+        f"restore_history({history!r})\n"
+        'read_input("\\x01\\x1b[48;2;24;24;24m\\x02")\n'
+    )
+    terminal = PtyProcess(program)
+    try:
+        terminal.read_until(EDITING_STARTED)
+        terminal.write(keys)
+        terminal.read_until_screen(
+            lambda: expected in "\n".join(terminal.visible_lines())
+        )
+        if colored_match is not None:
+            row = terminal.row_containing(expected)
+            line = terminal.visible_lines()[row]
+            start = line.index(colored_match)
+            end = start + len(colored_match)
+            assert terminal.foregrounds(row, start, end) == [
+                "56b6c2"
+            ] * len(colored_match)
+    finally:
+        terminal.close()
 
 
 def _streaming_session_program(release_descriptor):

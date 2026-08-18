@@ -379,9 +379,9 @@ panels.
 - A successful `fs` read is not echoed to the live terminal. The tool call
   already identifies the file being read, while the complete result remains in
   the conversation and transcript. Failed reads remain visible.
-- A model-requested shell operation accepts a non-empty argument list and
-  executes it directly without a shell. When shell syntax is needed, the model
-  requests `zsh` explicitly with an argument list such as
+- The model-requested `run` tool accepts a non-empty argument list and executes
+  it directly without a shell. It is separate from the batched `fs` file tool.
+  When shell syntax is needed, the model requests `zsh` explicitly, as in
   `["zsh", "-c", "COMMAND"]`.
 - Shell tool results use the same `<command-output>` file reference as a
   user-entered command. Live display and replay write the referenced output to
@@ -477,22 +477,26 @@ panels.
   Escape-prefixed input and enhanced CSI-u keyboard reporting. Alt-Left and
   Alt-Right move by word as well.
 - Ctrl-R starts an incremental reverse substring search of input history. Text
-  already in the editor seeds the query; otherwise typing after Ctrl-R builds
-  it. Another Ctrl-R selects the next older match. Backspace broadens the
-  query, and any other editing or submission key accepts the displayed match.
+  already in the editor seeds the query; otherwise the empty query initially
+  selects the latest history entry and typing after Ctrl-R builds the query.
+  Another Ctrl-R selects the next older match and leaves the oldest selected
+  after matches are exhausted. Backspace broadens the query from the latest
+  matching entry, and any other editing or submission key accepts the displayed
+  match before applying that key. While search is active, the editor displays
+  both the query and current match, with the match in the accent color, or
+  `[no match]` when none exists.
 - Ctrl-Z suspends Clive with normal Unix job control. Before stopping, Clive
   removes its active editor and restores the terminal settings it inherited.
   After `fg` resumes it, Clive re-enters raw input and enhanced-keyboard modes,
   clears the terminal display and scrollback, redraws `prefix.log` through the
   current rendering code, restores the preserved draft below it, and continues
   any work that was in flight.
-- While a request, local `!COMMAND`, or model-requested shell operation is in
+- While a request, local `!COMMAND`, or model-requested `run` is in
   flight, Ctrl-C and Escape instead abandon it, and the input buffer is left
   untouched. Clive stops displaying an abandoned response, reports
   `interrupted`, and returns to the prompt. An abandoned command receives
   SIGINT as a process group, retains its partial output in the normal command
-  records, and returns to the prompt. Remaining operations in the same `fs`
-  batch are not run.
+  records, and returns to the prompt.
 - Abandoning takes effect immediately rather than waiting for the model. Clive
   shuts down the request's connection, so the server stops producing the rest
   of the response. This holds at every stage: a request that has been sent but
