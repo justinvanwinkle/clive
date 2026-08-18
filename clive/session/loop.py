@@ -118,6 +118,7 @@ def run_session(
     initial_conversation=(),
     startup_files=(),
     terminal_screen=None,
+    show_startup=False,
     show_waiting=True,
     waiting_config=None,
     carpet_id=None,
@@ -128,7 +129,8 @@ def run_session(
     extra = {}
     if sys.stdin.isatty() and sys.stdout.isatty():
         runner = _run_interactive_session
-        # Only the interactive renderer can draw a waiting strip.
+        # Only the interactive renderer can draw terminal animations.
+        extra["show_startup"] = show_startup
         extra["show_waiting"] = show_waiting
         extra["waiting_config"] = waiting_config
         extra["carpet_id"] = carpet_id
@@ -171,6 +173,7 @@ def _run_interactive_session(
     waiting_config = options.pop("waiting_config")
     carpet_id = options.pop("carpet_id")
     redraw_journal = options.pop("redraw_journal")
+    show_startup = options.pop("show_startup")
     if options.pop("show_waiting") and options["color"]:
         # The strip is drawn entirely in background color, so it has no
         # meaning without color and is simply not drawn.
@@ -255,6 +258,8 @@ def _run_interactive_session(
             renderer.start()
             if redraw_journal:
                 renderer.redraw_journal()
+            if show_startup and options["color"]:
+                renderer.show_startup()
             worker.start()
             ready.wait()
             renderer.flush()

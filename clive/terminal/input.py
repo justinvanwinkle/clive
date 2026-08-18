@@ -22,7 +22,11 @@ from clive.constants import EOF_KEY
 from clive.constants import ESCAPE
 from clive.constants import ESCAPE_KEY
 from clive.constants import REDRAW_TERMINAL
+from clive.constants import STARTUP_ANIMATION_FRAME_SECONDS
+from clive.constants import STARTUP_ANIMATION_FRAMES
 from clive.session.history import history_values
+from clive.terminal.startup import settled_startup_row
+from clive.terminal.startup import startup_row
 
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _MAX_OUTPUT_BATCH_CHARS = 4096
@@ -156,6 +160,9 @@ class TerminalRenderer:
     def flush(self):
         self._send(("flush",), wait=True)
 
+    def show_startup(self):
+        self._send(("show_startup",), wait=True)
+
     def close(self):
         if self._is_closed:
             return
@@ -191,6 +198,9 @@ class TerminalRenderer:
 
     def cancel(self):
         self._send(("cancel",), wait=True)
+
+    def clear_screen(self):
+        self._send(("clear_screen",), wait=True)
 
     def suspend(self):
         self._send(("suspend",), wait=True)
@@ -301,6 +311,11 @@ class TerminalRenderer:
         name = command[0]
         completed = command[-1]
         should_close = False
+        if name == "show_startup":
+            self._show_startup()
+            if completed is not None:
+                completed.set()
+            return False
         self._write(_SYNCHRONIZED_OUTPUT_START)
         try:
             if name == "write":
@@ -325,6 +340,14 @@ class TerminalRenderer:
             elif name == "cancel":
                 self._erase_editor()
                 self._stop_editing()
+            elif name == "clear_screen":
+                self._erase_editor()
+                self._write("\x1b[2J\x1b[H")
+                self._output_column = 0
+                self._output_wrap_pending = False
+                self._overlay_cursor_rows = 0
+                self._overlay_is_visible = False
+                self._draw_snapshot()
             elif name == "suspend":
                 self._suspend_editing()
             elif name == "resume":
@@ -341,6 +364,30 @@ class TerminalRenderer:
         if completed is not None:
             completed.set()
         return should_close
+
+    def _show_startup(self):
+        columns = shutil.get_terminal_size().columns
+        denominator = max(1, STARTUP_ANIMATION_FRAMES - 1)
+        self._put_cap("civis", b"\x1b[?25l")
+        try:
+            for frame in range(STARTUP_ANIMATION_FRAMES):
+                progress = frame / denominator
+                self._write(_SYNCHRONIZED_OUTPUT_START)
+                self._write("\r")
+                self._put_cap("el", b"\x1b[K")
+                self._write(startup_row(columns, progress))
+                self._write(_SYNCHRONIZED_OUTPUT_END)
+                time.sleep(STARTUP_ANIMATION_FRAME_SECONDS)
+            self._write(_SYNCHRONIZED_OUTPUT_START)
+            self._write("\r")
+            self._put_cap("el", b"\x1b[K")
+            self._write(settled_startup_row(columns))
+            self._write(_SYNCHRONIZED_OUTPUT_END)
+            self._write("\x1b[0m\r\n")
+            self._output_column = 0
+            self._output_wrap_pending = False
+        finally:
+            self._put_cap("cnorm", b"\x1b[?25h")
 
     def _start_editing(self, prompt):
         self._prompt = prompt
@@ -654,6 +701,7 @@ class TerminalEditor:
         self._stop = stop
         self._terminal_input = terminal_input
         self._interrupt = interrupt
+        self._kill_buffer = ""
 
     def _abandon_request(self):
         """Spend the keypress on a request in flight, if there is one.
@@ -710,7 +758,7 @@ class TerminalEditor:
             b"[H": "HOME",
             b"[F": "END",
             b"[3~": "DELETE",
-        }.get(sequence, _decode_csi_u_key(sequence))
+        }.get(sequence, _decode_extended_key(sequence))
 
     def _handle_key(self, key, terminal_input):
         if key == "STOP":
@@ -781,6 +829,20 @@ class TerminalEditor:
         if key == "DOWN":
             self._move_history(1)
             return None
+        if key == "\x02":
+            self._cursor = max(0, self._cursor - 1)
+            self._render()
+            return None
+        if key == "\x06":
+            self._cursor = min(len(self._characters), self._cursor + 1)
+            self._render()
+            return None
+        if key == "\x10":
+            self._move_history(-1)
+            return None
+        if key == "\x0e":
+            self._move_history(1)
+            return None
         if key in {"HOME", "\x01"}:
             self._cursor = 0
             self._render()
@@ -790,13 +852,53 @@ class TerminalEditor:
             self._render()
             return None
         if key == "\x0b":
-            del self._characters[self._cursor :]
+            self._kill(self._cursor, len(self._characters))
             self._render()
             return None
         if key == "\x15":
-            del self._characters[: self._cursor]
+            self._kill(0, self._cursor)
             self._cursor = 0
             self._render()
+            return None
+        if key == "\x17":
+            start = self._cursor
+            while start and self._characters[start - 1].isspace():
+                start -= 1
+            while start and not self._characters[start - 1].isspace():
+                start -= 1
+            self._kill(start, self._cursor)
+            self._cursor = start
+            self._render()
+            return None
+        if key == "\x19":
+            self._insert(self._kill_buffer)
+            return None
+        if key == "\x14":
+            self._transpose_characters()
+            return None
+        if key == "\x0c":
+            self._renderer.clear_screen()
+            return None
+        if key in {"META-b", "META-LEFT"}:
+            self._cursor = self._word_start(self._cursor)
+            self._render()
+            return None
+        if key in {"META-f", "META-RIGHT"}:
+            self._cursor = self._word_end(self._cursor)
+            self._render()
+            return None
+        if key in {"META-d", "META-DELETE"}:
+            if key == "META-d":
+                end = self._word_end(self._cursor)
+                self._kill(self._cursor, end)
+            else:
+                start = self._word_start(self._cursor)
+                self._kill(start, self._cursor)
+                self._cursor = start
+            self._render()
+            return None
+        if key in {"META-c", "META-l", "META-u"}:
+            self._change_word_case(key)
             return None
         if isinstance(key, str) and (key.isprintable() or key == "\t"):
             self._insert(key, render=not self._is_pasting)
@@ -819,6 +921,67 @@ class TerminalEditor:
         if self._cursor == len(self._characters):
             return
         del self._characters[self._cursor]
+        self._render()
+
+    def _kill(self, start, end):
+        killed = "".join(self._characters[start:end])
+        if killed:
+            self._kill_buffer = killed
+        del self._characters[start:end]
+
+    def _word_start(self, position):
+        while position and not _is_word_character(
+            self._characters[position - 1]
+        ):
+            position -= 1
+        while position and _is_word_character(self._characters[position - 1]):
+            position -= 1
+        return position
+
+    def _word_end(self, position):
+        length = len(self._characters)
+        while position < length and not _is_word_character(
+            self._characters[position]
+        ):
+            position += 1
+        while position < length and _is_word_character(
+            self._characters[position]
+        ):
+            position += 1
+        return position
+
+    def _transpose_characters(self):
+        length = len(self._characters)
+        if length < 2 or not self._cursor:
+            return
+        right = self._cursor if self._cursor < length else self._cursor - 1
+        left = right - 1
+        self._characters[left], self._characters[right] = (
+            self._characters[right],
+            self._characters[left],
+        )
+        self._cursor = min(length, right + 1)
+        self._render()
+
+    def _change_word_case(self, key):
+        start = self._cursor
+        length = len(self._characters)
+        while start < length and not _is_word_character(
+            self._characters[start]
+        ):
+            start += 1
+        end = start
+        while end < length and _is_word_character(self._characters[end]):
+            end += 1
+        word = "".join(self._characters[start:end])
+        if key == "META-c":
+            replacement = word.capitalize()
+        elif key == "META-l":
+            replacement = word.lower()
+        else:
+            replacement = word.upper()
+        self._characters[start:end] = replacement
+        self._cursor = end
         self._render()
 
     def _move_history(self, direction):
@@ -878,6 +1041,21 @@ def _decode_character(descriptor, first_byte):
     return (first_byte + os.read(descriptor, remaining)).decode("utf-8")
 
 
+def _decode_extended_key(sequence):
+    if len(sequence) == 1 and sequence != b"[":
+        character = sequence.decode("latin-1")
+        if character in {"\x08", "\x7f"}:
+            return "META-DELETE"
+        return f"META-{character}"
+    modified_arrow = {
+        b"[1;3D": "META-LEFT",
+        b"[1;3C": "META-RIGHT",
+    }.get(sequence)
+    if modified_arrow is not None:
+        return modified_arrow
+    return _decode_csi_u_key(sequence)
+
+
 def _decode_csi_u_key(sequence):
     if not sequence.startswith(b"[") or not sequence.endswith(b"u"):
         return ESCAPE_KEY
@@ -892,9 +1070,18 @@ def _decode_csi_u_key(sequence):
     if modifiers & 4 and 64 <= codepoint <= 127:
         return chr(codepoint & 0x1F)
     try:
-        return chr(codepoint)
+        character = chr(codepoint)
     except ValueError:
         return ESCAPE_KEY
+    if modifiers & 2:
+        if character in {"\x08", "\x7f"}:
+            return "META-DELETE"
+        return f"META-{character}"
+    return character
+
+
+def _is_word_character(character):
+    return character.isalnum() or character == "_"
 
 
 def _screen_position(text, columns, prompt_columns):

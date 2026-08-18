@@ -29,6 +29,13 @@ panels.
   with the Clive version, current provider and model, authentication status,
   and session directory. The title and values use color when color output is
   active; labels stay visually secondary.
+- Every interactive color session begins with a one-row `STARTED` animation,
+  including a session resumed by `/restart` and a quiet session. Two red
+  scanner lights move inward from the terminal edges at 60 frames per second,
+  leave progressively dimmer outward trails, and meet beside the centered
+  label. Once they meet, the label and lights turn gray; that completed frame
+  remains in the transcript above the input prompt. Noninteractive and
+  no-color sessions do not draw the animation.
 - Startup writes a `<clive>` fragment to `prefix.log` listing every startup
   source file that was read: packaged defaults, the user configuration when
   present, the selected system prompt, and the selected repository instruction
@@ -330,6 +337,15 @@ panels.
 - `exit` exits Clive.
 - Ctrl-C clears the current input buffer and keeps the editor active. Escape
   cancels the current input line.
+- The editor supports the standard Readline-style Emacs editing keys: Ctrl-A,
+  Ctrl-B, Ctrl-E, and Ctrl-F move by character or to a line edge; Meta-B and
+  Meta-F move by word; Ctrl-P and Ctrl-N navigate history; Ctrl-H, Ctrl-D,
+  Ctrl-W, Meta-Backspace, and Meta-D delete characters or words; Ctrl-K and
+  Ctrl-U kill to an edge; Ctrl-Y yanks the most recently killed text; Ctrl-T
+  transposes characters; Meta-C, Meta-L, and Meta-U change word case; and
+  Ctrl-L clears and redraws the screen. Alt-modified keys work with both legacy
+  Escape-prefixed input and enhanced CSI-u keyboard reporting. Alt-Left and
+  Alt-Right move by word as well.
 - Ctrl-Z suspends Clive with normal Unix job control. Before stopping, Clive
   removes its active editor and restores the terminal settings it inherited.
   After `fg` resumes it, Clive re-enters raw input and enhanced-keyboard modes,
