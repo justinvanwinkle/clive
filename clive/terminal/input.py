@@ -21,6 +21,7 @@ from clive.constants import DELETE_BACKWARD
 from clive.constants import EOF_KEY
 from clive.constants import ESCAPE
 from clive.constants import ESCAPE_KEY
+from clive.constants import REDRAW_TERMINAL
 from clive.session.history import history_values
 
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -105,13 +106,20 @@ def read_input(
 
 
 class TerminalRenderer:
-    def __init__(self, stream=None, terminal_screen=None, waiting=None):
+    def __init__(
+        self,
+        stream=None,
+        terminal_screen=None,
+        waiting=None,
+        journal_replay=None,
+    ):
         self._stream = stream or sys.stdout
         self._output_filter = getattr(
             self._stream, "terminal_output_filter", None
         )
         self._terminal_screen = terminal_screen
         self._waiting = waiting
+        self._journal_replay = journal_replay
         self._descriptor = self._stream.fileno()
         self._commands = queue.Queue()
         self._thread = None
@@ -189,6 +197,9 @@ class TerminalRenderer:
 
     def resume(self):
         self._send(("resume",), wait=True)
+
+    def redraw_journal(self):
+        self._send(("redraw_journal",), wait=True)
 
     def _send(self, command, *, wait=False):
         self.start()
@@ -318,6 +329,8 @@ class TerminalRenderer:
                 self._suspend_editing()
             elif name == "resume":
                 self._resume_editing()
+            elif name == "redraw_journal":
+                self._redraw_journal()
             elif name == "close":
                 if self._is_editing:
                     self._erase_editor()
@@ -351,16 +364,20 @@ class TerminalRenderer:
     def _resume_editing(self):
         if self._is_editing:
             return
-        # Shell output written while Clive was stopped is intentionally
-        # left in place. The shell resumes jobs at the start of a fresh
-        # line, which becomes the renderer's new output anchor.
+        self._redraw_journal()
+        self._is_editing = True
+        self._write("\x1b[>1u\x1b[?2004h")
+        self._draw_snapshot()
+
+    def _redraw_journal(self):
+        if self._journal_replay is None:
+            return
+        self._write(REDRAW_TERMINAL)
         self._output_column = 0
         self._output_wrap_pending = False
         self._overlay_cursor_rows = 0
         self._overlay_is_visible = False
-        self._is_editing = True
-        self._write("\x1b[>1u\x1b[?2004h")
-        self._draw_snapshot()
+        self._journal_replay(_RendererOutput(self))
 
     def _submit(self, defer):
         if defer:
@@ -589,6 +606,29 @@ class TerminalRenderer:
                 return
             if command[-1] is not None:
                 command[-1].set()
+
+
+class _RendererOutput:
+    """Let journal rendering write directly from the renderer thread."""
+
+    def __init__(self, renderer):
+        self._renderer = renderer
+
+    def write(self, text):
+        self._renderer._write_output(text)
+        return len(text)
+
+    def replace_output(self, previous, current):
+        self._renderer._replace_output(previous, current)
+
+    def flush(self):
+        pass
+
+    def fileno(self):
+        return self._renderer.fileno()
+
+    def isatty(self):
+        return True
 
 
 class TerminalEditor:

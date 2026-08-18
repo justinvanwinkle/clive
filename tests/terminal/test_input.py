@@ -848,24 +848,20 @@ def test_abandoning_a_response_stops_it_and_keeps_the_draft(key):
         terminal.close()
 
 
-def test_restart_recreates_session_without_changing_screen():
+def test_restart_redraws_the_journal_with_current_rendering():
     terminal = PtyProcess(
         _restart_command_session_program(), rows=4, columns=30
     )
     try:
         terminal.read_until(EDITING_STARTED)
         terminal.settle()
-        before = terminal.snapshot()
+        assert "recent journal" not in terminal.visible_lines()
 
         terminal.write(b"/restart\r")
         terminal.read_until(EDITING_STARTED, occurrences=2)
         terminal.settle()
 
-        after = terminal.snapshot()
-        # pyte renders the unsupported Kitty keyboard-mode final byte as "u".
-        assert after[0][0][1:] == before[0][0][1:]
-        assert after[0][1:] == before[0][1:]
-        assert after[1:] == before[1:]
+        assert "recent journal" in terminal.visible_lines()
         assert "/restart" not in terminal.visible_lines()
 
         terminal.write(b"exit\r")
@@ -1685,8 +1681,10 @@ class Model:
 
 with tempfile.TemporaryDirectory() as directory:
     session_directory = Path(directory)
+    prefix_path = session_directory / "prefix.log"
+    prefix_path.write_text("<response>**recent journal**</response>\\n")
     for attempt in range(2):
-        with (session_directory / f"prefix-{attempt}.log").open("w+b") as log:
+        with prefix_path.open("a+b") as log:
             try:
                 _run_session(
                     io.StringIO(),
@@ -1700,6 +1698,7 @@ with tempfile.TemporaryDirectory() as directory:
                     quiet=True,
                     color=True,
                     show_waiting=False,
+                    redraw_journal=attempt > 0,
                 )
             except RestartRequested:
                 continue

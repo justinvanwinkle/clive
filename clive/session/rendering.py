@@ -24,6 +24,7 @@ operations, appending text and repainting earlier text, and callers must
 apply them in order.
 """
 
+import codecs
 import hashlib
 import json
 import os
@@ -97,9 +98,10 @@ SEVERITY_NAMES = {1: "error", 2: "warning", 3: "info", 4: "hint"}
 
 
 class _XmlTerminalFilter:
-    def __init__(self, color, base_directory=None):
+    def __init__(self, color, base_directory=None, stream=None):
         self._color = color
         self._base_directory = base_directory
+        self._stream = stream or sys.stdout
         self._styles = [None]
         self._elements = []
         self._markdown = MarkdownStyler(_terminal_width())
@@ -210,7 +212,7 @@ class _XmlTerminalFilter:
                     self._abandon_table()
                 else:
                     self._table = None
-                    if _can_replace_output():
+                    if _can_replace_output(self._stream):
                         if rendered != self._rendered_table:
                             self._replace_table(rendered)
                     else:
@@ -263,7 +265,7 @@ class _XmlTerminalFilter:
 
     def _repaint(self, previous, whole, fresh):
         """Rewrite a code block whose colors a later line changed."""
-        replacement = getattr(sys.stdout, "replace_output", None)
+        replacement = getattr(self._stream, "replace_output", None)
         # Repainting rewrites in place from the cursor, so a block that
         # has already scrolled off the top cannot be reached. Appending
         # what is new keeps the text, losing only the correction.
@@ -299,14 +301,14 @@ class _XmlTerminalFilter:
             self._write_styled(table.raw)
 
     def _replace_table(self, rendered):
-        replacement = getattr(sys.stdout, "replace_output", None)
+        replacement = getattr(self._stream, "replace_output", None)
         if callable(replacement):
             if not self._rendered_table:
                 style_code = self._styles[-1]
                 prefix = (
                     "\x1b[0m" if style_code is None else f"\x1b[{style_code}m"
                 )
-                print(prefix, end="", flush=True)
+                print(prefix, end="", file=self._stream, flush=True)
                 self._wrote_colored_text = True
             replacement(self._rendered_table, rendered)
         self._rendered_table = rendered
@@ -320,14 +322,14 @@ class _XmlTerminalFilter:
     def _write_raw(self, text, *, last_character=None):
         if not text:
             return
-        print(text, end="", flush=True)
+        print(text, end="", file=self._stream, flush=True)
         self._last_character = last_character or text[-1]
 
     def _finish_output(self):
         if self._color and self._wrote_colored_text:
-            print("\x1b[0m", end="", flush=True)
+            print("\x1b[0m", end="", file=self._stream, flush=True)
         if self._last_character not in (None, "\n"):
-            print()
+            print(file=self._stream)
 
 
 class MarkdownStyler:
@@ -847,8 +849,8 @@ def _fits_on_screen(text):
     return rows < size.lines
 
 
-def _can_replace_output():
-    return callable(getattr(sys.stdout, "replace_output", None))
+def _can_replace_output(stream):
+    return callable(getattr(stream, "replace_output", None))
 
 
 def display_xml(fragment, color, base_directory=None):
@@ -1158,6 +1160,26 @@ def tail_meta_log(meta_path):
         _tail_jsonl(meta_path)
         return
     _tail_transcript(meta_path)
+
+
+def replay_transcript(meta_path, color, stream):
+    """Render one complete journal through the current display code."""
+    remaining = meta_path.stat().st_size
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    with (
+        _XmlTerminalFilter(
+            color=color,
+            base_directory=meta_path.parent,
+            stream=stream,
+        ) as terminal_filter,
+        meta_path.open("rb") as meta_log,
+    ):
+        while remaining:
+            data = meta_log.read(min(65536, remaining))
+            if not data:
+                break
+            remaining -= len(data)
+            terminal_filter.feed(decoder.decode(data, final=not remaining))
 
 
 def _tail_transcript(meta_path):

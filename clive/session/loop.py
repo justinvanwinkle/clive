@@ -26,6 +26,7 @@ from clive.session.rendering import GREEN
 from clive.session.rendering import output_item_fragment
 from clive.session.rendering import print_header
 from clive.session.rendering import prompt
+from clive.session.rendering import replay_transcript
 from clive.session.rendering import startup_files_message
 from clive.session.rendering import stream_response
 from clive.session.rendering import StreamInterrupted
@@ -58,6 +59,27 @@ HELP = (
 
 class RestartRequested(Exception):
     pass
+
+
+class AiSession:
+    """Own one AI's client and independent provider conversation."""
+
+    def __init__(
+        self,
+        name,
+        model_client,
+        conversation_log,
+        conversation=(),
+        *,
+        primary,
+        tool_client=None,
+    ):
+        self.name = name
+        self.model_client = model_client
+        self.conversation_log = conversation_log
+        self.conversation = list(conversation)
+        self.primary = primary
+        self.tool_client = tool_client
 
 
 def _display_raw(text):
@@ -99,6 +121,8 @@ def run_session(
     show_waiting=True,
     waiting_config=None,
     carpet_id=None,
+    redraw_journal=False,
+    ai_sessions=None,
 ):
     runner = _run_session_loop
     extra = {}
@@ -108,6 +132,7 @@ def run_session(
         extra["show_waiting"] = show_waiting
         extra["waiting_config"] = waiting_config
         extra["carpet_id"] = carpet_id
+        extra["redraw_journal"] = redraw_journal
     return runner(
         shell_log,
         prefix_log,
@@ -126,6 +151,7 @@ def run_session(
         initial_conversation=initial_conversation,
         startup_files=startup_files,
         terminal_screen=terminal_screen,
+        ai_sessions=ai_sessions,
         **extra,
     )
 
@@ -144,6 +170,7 @@ def _run_interactive_session(
     waiting = None
     waiting_config = options.pop("waiting_config")
     carpet_id = options.pop("carpet_id")
+    redraw_journal = options.pop("redraw_journal")
     if options.pop("show_waiting") and options["color"]:
         # The strip is drawn entirely in background color, so it has no
         # meaning without color and is simply not drawn.
@@ -152,8 +179,15 @@ def _run_interactive_session(
             carpet_id,
             initial_width=shutil.get_terminal_size().columns,
         )
+    def replay_journal(stream):
+        replay_transcript(
+            session_directory / "prefix.log", options["color"], stream
+        )
+
     renderer = TerminalRenderer(
-        terminal_screen=options.pop("terminal_screen", None), waiting=waiting
+        terminal_screen=options.pop("terminal_screen", None),
+        waiting=waiting,
+        journal_replay=replay_journal,
     )
     input_lines = queue.Queue()
     stop = threading.Event()
@@ -219,6 +253,8 @@ def _run_interactive_session(
     try:
         with redirect_stdout(renderer), raw_terminal_input() as terminal_input:
             renderer.start()
+            if redraw_journal:
+                renderer.redraw_journal()
             worker.start()
             ready.wait()
             renderer.flush()
@@ -288,9 +324,30 @@ def _run_session_loop(
     cancel=None,
     shell_cancel=None,
     terminal_screen=None,
+    ai_sessions=None,
 ):
     del terminal_screen
-    conversation = list(initial_conversation)
+    if ai_sessions is None:
+        ai_sessions = [
+            AiSession(
+                "primary",
+                model_client,
+                conversation_log,
+                initial_conversation,
+                primary=True,
+                tool_client=tool_client,
+            )
+        ]
+    primary_ais = [ai for ai in ai_sessions if ai.primary]
+    if len(primary_ais) != 1:
+        message = "exactly one AI session must be primary"
+        raise ValueError(message)
+    names = [ai.name for ai in ai_sessions]
+    if len(set(names)) != len(names):
+        message = "AI session names must be unique"
+        raise ValueError(message)
+    primary_ai = primary_ais[0]
+    ai_by_name = {ai.name: ai for ai in ai_sessions}
     if not quiet:
         print_header(
             model_client.auth,
@@ -322,7 +379,7 @@ def _run_session_loop(
             raise RestartRequested
         if line and record_history:
             add_history(line)
-        if _handle_command(command, model_client.auth, color):
+        if _handle_command(command, primary_ai, ai_sessions, color):
             continue
         if command.startswith("!"):
             _, output_path, displayed, truncated = run_shell_command(
@@ -344,7 +401,11 @@ def _run_session_loop(
             clive_message = command_output_message(output_path, truncated)
             item = message_item("developer", clive_message)
             append_interaction(
-                conversation_log, conversation, prefix_log, item, clive_message
+                primary_ai.conversation_log,
+                primary_ai.conversation,
+                prefix_log,
+                item,
+                clive_message,
             )
             display_xml(clive_message, color)
             continue
@@ -355,14 +416,21 @@ def _run_session_loop(
             return
         if output_lines or not command:
             continue
+        ai, routed_line = _route_ai(line, primary_ai, ai_by_name)
+        if not routed_line:
+            continue
+        if not ai.primary:
+            label = f"<clive>{escape(ai.name)}:</clive>"
+            append_prefix_fragment(prefix_log, label)
+            display_xml(label, color)
         _signal_renderer("begin_waiting")
         try:
             _run_turn(
-                line,
-                model_client,
-                tool_client,
-                conversation,
-                conversation_log,
+                routed_line,
+                ai.model_client,
+                ai.tool_client,
+                ai.conversation,
+                ai.conversation_log,
                 prefix_log,
                 meta_log,
                 session_directory,
@@ -381,7 +449,8 @@ def _run_session_loop(
             _signal_renderer("end_waiting")
 
 
-def _handle_command(command, auth, color):
+def _handle_command(command, primary_ai, ai_sessions, color):
+    auth = primary_ai.model_client.auth
     if command == "login":
         try:
             _login(auth, color)
@@ -398,10 +467,28 @@ def _handle_command(command, auth, color):
         return True
     if command != "status":
         return False
-    status = "Authenticated." if auth.is_authenticated else "Not authenticated."
-    status_color = GREEN if auth.is_authenticated else YELLOW
-    print(style(status, status_color, color))
+    for ai in ai_sessions:
+        ai_auth = ai.model_client.auth
+        status = (
+            "authenticated"
+            if ai_auth.is_authenticated
+            else "not authenticated"
+        )
+        marker = " (primary)" if ai.primary else ""
+        text = (
+            f"{ai.name}{marker} {ai.model_client.provider}/"
+            f"{ai.model_client.model}: {status}"
+        )
+        status_color = GREEN if ai_auth.is_authenticated else YELLOW
+        print(style(text, status_color, color))
     return True
+
+
+def _route_ai(line, primary_ai, ai_by_name):
+    name, separator, text = line.partition(":")
+    if separator and name in ai_by_name:
+        return ai_by_name[name], text.lstrip()
+    return primary_ai, line
 
 
 def _run_turn(

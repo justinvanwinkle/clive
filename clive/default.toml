@@ -2,6 +2,10 @@ session_root = ""
 system_prompt_file = "system_prompt.md"
 provider = "codex"
 
+[ai]
+primary_name = "primary"
+secondary = []
+
 [display]
 color = true
 waiting_indicator = true

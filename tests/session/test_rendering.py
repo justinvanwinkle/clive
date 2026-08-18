@@ -14,6 +14,7 @@ from clive.session.rendering import MarkdownStyler
 from clive.session.rendering import print_header
 from clive.session.rendering import render_jsonl_records
 from clive.session.rendering import render_meta_fragments
+from clive.session.rendering import replay_transcript
 from clive.session.rendering import tool_call_display_message
 from clive.session.rendering import tool_call_message
 from clive.session.rendering import usage_meta_message
@@ -763,3 +764,14 @@ def test_header_and_meta_fragment_render_with_color(tmp_path, capsys):
     output = capsys.readouterr().out
     assert "auth     signed out" in output
     assert "\x1b[38;2;255;105;180mcache hit" in output
+
+
+def test_replay_transcript_uses_current_rendering(tmp_path):
+    transcript = tmp_path / "prefix.log"
+    transcript.write_text("<response>**recent**</response>\n")
+    output = io.StringIO()
+
+    replay_transcript(transcript, color=True, stream=output)
+
+    assert strip_ansi(output.getvalue()) == "recent\n"
+    assert f"\x1b[0;1;{GREY}mrecent" in output.getvalue()

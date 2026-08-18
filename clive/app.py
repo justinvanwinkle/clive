@@ -1,4 +1,6 @@
+import json
 import os
+import re
 import secrets
 import sys
 import tempfile
@@ -12,6 +14,7 @@ from importlib.metadata import version
 from importlib.resources import files
 from pathlib import Path
 
+from clive.constants import AI_REGISTRY_FILENAME
 from clive.constants import ANTHROPIC_PROVIDER
 from clive.constants import CONVERSATION_LOG_FILENAME
 from clive.constants import ID_ALPHABET
@@ -34,6 +37,7 @@ from clive.session.history import load_conversation
 from clive.session.history import restore_restart_history
 from clive.session.history import retire_conversation
 from clive.session.history import save_restart_history
+from clive.session.loop import AiSession
 from clive.session.loop import RestartRequested
 from clive.session.loop import run_session
 from clive.session.rendering import content_digest
@@ -48,6 +52,7 @@ from clive.tools.server import ToolClient
 
 _RESTARTED_ENV = "_CLIVE_RESTARTED"
 _RESTART_SESSION_ENV = "_CLIVE_RESTART_SESSION"
+_AI_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*\Z")
 
 
 class Config:
@@ -163,6 +168,20 @@ def _run_configured(arguments, config, restarted, restarted_session):
     model_client = _create_model_client(
         config, session_directory.name.removesuffix("_session")
     )
+    ai_definitions = _configured_ais(config)
+    secondary_clients = [
+        _create_model_client(
+            config,
+            f"{session_directory.name.removesuffix('_session')}-{item['name']}",
+            provider=item["provider"],
+            model=item["model"],
+        )
+        for item in ai_definitions
+        if not item["primary"]
+    ]
+    secondary_conversations = _prepare_ai_registry(
+        session_directory, ai_definitions, restarted
+    )
     terminal_screen = TerminalScreen()
     tool_client, modes = _compose_tools(
         config, model_client, session_directory, terminal_screen
@@ -197,6 +216,38 @@ def _run_configured(arguments, config, restarted, restarted_session):
         ):
             for mode in modes:
                 mode_stack.enter_context(mode)
+            secondary_sessions = []
+            for definition, client in zip(
+                (item for item in ai_definitions if not item["primary"]),
+                secondary_clients,
+                strict=True,
+            ):
+                mode_stack.enter_context(client)
+                conversation_path = session_directory / definition["file"]
+                secondary_log = mode_stack.enter_context(
+                    conversation_path.open("a", encoding="utf-8")
+                )
+                secondary_sessions.append(
+                    AiSession(
+                        definition["name"],
+                        client,
+                        secondary_log,
+                        secondary_conversations[definition["name"]],
+                        primary=False,
+                    )
+                )
+            primary_definition = ai_definitions[0]
+            ai_sessions = [
+                AiSession(
+                    primary_definition["name"],
+                    model_client,
+                    conversation_log,
+                    conversation,
+                    primary=True,
+                    tool_client=tool_client,
+                ),
+                *secondary_sessions,
+            ]
             run_session(
                 shell_log,
                 prefix_log,
@@ -218,6 +269,8 @@ def _run_configured(arguments, config, restarted, restarted_session):
                 waiting_config=config.display.waiting,
                 carpet_id=session_directory.name,
                 terminal_screen=terminal_screen,
+                redraw_journal=restarted,
+                ai_sessions=ai_sessions,
             )
     except RestartRequested:
         _restart_process(session_directory, config.provider)
@@ -351,6 +404,7 @@ def _load_config_settings(config_path, workspace, optional):
     if provider not in SUPPORTED_PROVIDERS:
         message = f"unsupported provider {provider!r}"
         raise ValueError(message)
+    _validate_ai_config(document)
     session_root = _configured_session_root(
         document["session_root"], resolved_config_path
     )
@@ -358,6 +412,106 @@ def _load_config_settings(config_path, workspace, optional):
     document["system_prompt"] = system_prompt
     document["startup_files"] = tuple(startup_files)
     return document
+
+
+def _validate_ai_config(document):
+    ai = document["ai"]
+    primary_name = ai["primary_name"]
+    if (
+        not isinstance(primary_name, str)
+        or _AI_NAME.fullmatch(primary_name) is None
+    ):
+        message = "ai.primary_name must be a valid AI name"
+        raise ValueError(message)
+    secondary = ai["secondary"]
+    if not isinstance(secondary, list):
+        message = "ai.secondary must be an array"
+        raise TypeError(message)
+    names = {primary_name}
+    for index, item in enumerate(secondary):
+        required = {"name", "provider", "model"}
+        if not isinstance(item, dict) or set(item) != required:
+            message = (
+                f"ai.secondary[{index}] needs name, provider, and model"
+            )
+            raise ValueError(message)
+        name = item["name"]
+        if not isinstance(name, str) or _AI_NAME.fullmatch(name) is None:
+            message = f"ai.secondary[{index}].name must be a valid AI name"
+            raise ValueError(message)
+        if name in names:
+            message = f"duplicate AI name: {name}"
+            raise ValueError(message)
+        names.add(name)
+        if (
+            not isinstance(item["provider"], str)
+            or item["provider"] not in SUPPORTED_PROVIDERS
+        ):
+            message = f"unsupported provider {item['provider']!r} for AI {name}"
+            raise ValueError(message)
+        if not isinstance(item["model"], str) or not item["model"]:
+            message = f"ai.secondary[{index}].model must be non-empty"
+            raise ValueError(message)
+
+
+def _configured_ais(config):
+    primary = {
+        "name": config.ai.primary_name,
+        "provider": config.provider,
+        "model": config[config.provider]["model"],
+        "file": CONVERSATION_LOG_FILENAME,
+        "primary": True,
+    }
+    secondary = [
+        {
+            **item,
+            "file": f"conversation.{item['name']}.jsonl",
+            "primary": False,
+        }
+        for item in config.ai.secondary
+    ]
+    return [primary, *secondary]
+
+
+def _prepare_ai_registry(session_directory, definitions, restarted):
+    registry_path = session_directory / AI_REGISTRY_FILENAME
+    previous = {}
+    if restarted and registry_path.is_file():
+        records = json.loads(registry_path.read_text(encoding="utf-8"))
+        if isinstance(records, list):
+            previous = {
+                item["name"]: item
+                for item in records
+                if isinstance(item, dict) and isinstance(item.get("name"), str)
+            }
+    conversations = {}
+    for item in definitions:
+        if item["primary"]:
+            continue
+        path = session_directory / item["file"]
+        old = previous.get(item["name"])
+        if old is not None and old.get("provider") != item["provider"]:
+            old_provider = old.get("provider", "unknown")
+            retired = path.with_suffix(f".{old_provider}.jsonl")
+            if path.is_file():
+                os.replace(path, retired)
+        conversations[item["name"]] = (
+            load_conversation(path) if restarted and path.is_file() else []
+        )
+    records = [
+        {
+            "name": item["name"],
+            "provider": item["provider"],
+            "model": item["model"],
+            "file": item["file"],
+            "primary": item["primary"],
+        }
+        for item in definitions
+    ]
+    registry_path.write_text(
+        json.dumps(records, indent=2) + "\n", encoding="utf-8"
+    )
+    return conversations
 
 
 def _config_signatures(config_path):
@@ -408,12 +562,14 @@ def _add_repository_instructions(system_prompt, workspace):
     return system_prompt, None
 
 
-def _create_model_client(config, session_id):
-    if config.provider == ANTHROPIC_PROVIDER:
+def _create_model_client(config, session_id, *, provider=None, model=None):
+    provider = config.provider if provider is None else provider
+    if provider == ANTHROPIC_PROVIDER:
         authentication = config.anthropic["authentication"]
+        provider_config = _ModelConfig(config.anthropic, model)
         if authentication == "api_key":
             auth = AnthropicAuth(os.environ.get("ANTHROPIC_API_KEY"))
-            return Anthropic(auth, config.anthropic, config.system_prompt)
+            return Anthropic(auth, provider_config, config.system_prompt)
         if authentication == "subscription":
             subscription = config.anthropic["subscription"]
             auth = ClaudeSubscriptionAuth(subscription["claude_command"])
@@ -424,7 +580,7 @@ def _create_model_client(config, session_id):
             )
             return Anthropic(
                 auth,
-                config.anthropic,
+                provider_config,
                 config.system_prompt,
                 session_id=session_id,
                 gateway=gateway,
@@ -432,7 +588,21 @@ def _create_model_client(config, session_id):
         message = f"unsupported Anthropic authentication {authentication!r}"
         raise ValueError(message)
     auth = CodexAuth(CredentialStore.default(), config.codex["oauth"])
-    return Codex(auth, config.codex, config.system_prompt, session_id)
+    provider_config = _ModelConfig(config.codex, model)
+    return Codex(auth, provider_config, config.system_prompt, session_id)
+
+
+class _ModelConfig:
+    """Override one model while retaining its provider configuration."""
+
+    def __init__(self, config, model):
+        self._config = config
+        self._model = config["model"] if model is None else model
+
+    def __getitem__(self, name):
+        if name == "model":
+            return self._model
+        return self._config[name]
 
 
 def _merge_config(defaults, overrides, path=()):

@@ -166,9 +166,12 @@ panels.
   random identifier distinguishes sessions created during the same minute.
 - Random IDs use only the uppercase alphabet `ABCDEFGHJKMNPRSTUVWXYZ`, which
   excludes ambiguous letters and all digits.
-- Each session directory contains `conversation.jsonl`, the canonical
-  append-only sequence of provider-independent conversation items sent on later
-  interactions.
+- Each session directory contains `conversation.jsonl`, the primary AI's
+  canonical append-only sequence of provider-shaped conversation items sent on
+  later interactions. A secondary AI has the same independent record in
+  `conversation.NAME.jsonl`.
+- Each session directory contains `ais.json`, which records the configured AI
+  names, primary designation, providers, models, and conversation filenames.
 - Each session directory also contains `prefix.log`, a semantic XML transcript
   with a newline after every complete interaction fragment. Presentation that
   depends on the terminal, including edit line-number gutters and colors, is
@@ -299,14 +302,25 @@ panels.
 - `logout` removes credentials for the active subscription provider. Anthropic
   subscription mode delegates to `claude auth logout`; API-key mode cannot
   remove an environment-provided key.
-- `status` reports whether the active provider is authenticated.
+- `[ai].primary_name` names the primary AI backed by the existing top-level
+  provider configuration. Each `[[ai.secondary]]` entry has a unique `name`,
+  `provider`, and `model`. Clive keeps an `ais.json` registry in the session
+  directory and a separate `conversation.NAME.jsonl` for each secondary AI;
+  the primary retains `conversation.jsonl`.
+- Unprefixed input goes to the primary AI. Input beginning with the exact name
+  of a configured AI followed by `:` goes to that AI with the prefix removed.
+  A secondary response is preceded by a journaled `NAME:` label. Requests stay
+  serialized, and only the primary AI receives tools in this first stage.
+- `status` lists every configured AI with its primary designation, provider,
+  model, and authentication state. `login` and `logout` continue to operate on
+  the primary AI.
 - `/restart` discards its input line, closes the current session resources,
   restores terminal state, and replaces the process with the original command
-  and arguments. The restarted process suppresses its startup header once, so
-  the visible terminal text and cursor position do not change. It reopens the
-  same session, reloads its conversation and input history, and does not replay
-  previous output to the terminal. This permits code changes to take effect
-  without changing the active conversation.
+  and arguments. The restarted process suppresses its startup header once,
+  reopens the same session, reloads its conversation and input history, clears
+  the terminal display and scrollback, and redraws `prefix.log` through the
+  current rendering code. This lets rendering changes take effect without
+  changing the active conversation.
 - Conversation items use the active provider's wire format, so a restart that
   resumes under a different configured provider cannot reuse them. Clive
   retires the recorded conversation to `conversation.<provider>.jsonl`, starts
@@ -319,8 +333,9 @@ panels.
 - Ctrl-Z suspends Clive with normal Unix job control. Before stopping, Clive
   removes its active editor and restores the terminal settings it inherited.
   After `fg` resumes it, Clive re-enters raw input and enhanced-keyboard modes,
-  redraws the preserved draft below any shell output, and continues any work
-  that was in flight.
+  clears the terminal display and scrollback, redraws `prefix.log` through the
+  current rendering code, restores the preserved draft below it, and continues
+  any work that was in flight.
 - While a request, local `!COMMAND`, or model-requested shell operation is in
   flight, Ctrl-C and Escape instead abandon it, and the input buffer is left
   untouched. Clive stops displaying an abandoned response, reports
@@ -349,15 +364,18 @@ panels.
 
 ## Session Records
 
-Clive keeps three records of a session. They serve different readers and hold
-different content:
+Clive keeps three kinds of session record. They serve different readers and
+hold different content:
 
-- `conversation.jsonl` is the wire history: the exact provider-shaped items
-  resent on every later request.
+- `conversation.jsonl` is the primary AI's wire history, and each
+  `conversation.NAME.jsonl` is one secondary AI's wire history: the exact
+  provider-shaped items resent on that AI's later requests.
 - `prefix.log` is the semantic XML transcript of the same session, written for
   a person to read and for `clive tail` to render.
 - `meta.jsonl` holds response-usage metadata, is written only under `-vv`, and
   is never sent to a provider.
+- `ais.json` identifies which AI owns each wire-history file; it is registry
+  metadata rather than conversation or display history.
 
 ### Replay
 
@@ -374,8 +392,9 @@ different content:
 
 ### Completeness
 
-- Every item appended to `conversation.jsonl` has a corresponding fragment in
-  `prefix.log`. Nothing reaches a provider without appearing in the transcript.
+- Every item appended to any AI conversation file has a corresponding fragment
+  in `prefix.log`. Nothing reaches a provider without appearing in the
+  transcript.
 - Fragments appear in the order Clive records them. Response and reasoning text
   is written to `prefix.log` as it streams, so a fragment for an item of the
   same response that streamed nothing, such as a reasoning item carrying only
@@ -385,9 +404,9 @@ different content:
   therefore requires deciding how it displays.
 - Containment runs one way only. `prefix.log` also holds fragments that are
   never sent, such as the startup block, so a fragment does not imply an item.
-- Retiring a conversation on a provider change restarts `conversation.jsonl`
-  while `prefix.log` continues. Ordering holds over the items appended after
-  the retirement, not across it.
+- Retiring an AI conversation on a provider change restarts that AI's
+  conversation file while `prefix.log` continues. Ordering holds over the
+  items appended after the retirement, not across it.
 
 ### The fragment for each item
 

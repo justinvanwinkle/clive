@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import re
 import stat
@@ -150,6 +151,39 @@ def test_user_config_recursively_overrides_defaults(tmp_path):
     assert not conf.display.color
 
 
+def test_config_accepts_named_secondary_ais(tmp_path):
+    path = tmp_path / "clive.toml"
+    path.write_text(
+        '[ai]\nprimary_name = "lead"\n'
+        "[[ai.secondary]]\n"
+        'name = "reviewer"\nprovider = "anthropic"\n'
+        'model = "claude-sonnet-4-6"\n'
+    )
+
+    conf = config_view(load_config(path))
+
+    assert conf.ai.primary_name == "lead"
+    assert conf.ai.secondary == [
+        {
+            "name": "reviewer",
+            "provider": "anthropic",
+            "model": "claude-sonnet-4-6",
+        }
+    ]
+
+
+def test_config_rejects_duplicate_ai_names(tmp_path):
+    path = tmp_path / "clive.toml"
+    path.write_text(
+        '[ai]\nprimary_name = "reviewer"\n'
+        "[[ai.secondary]]\n"
+        'name = "reviewer"\nprovider = "codex"\nmodel = "model"\n'
+    )
+
+    with pytest.raises(ValueError, match="duplicate AI name: reviewer"):
+        load_config(path)
+
+
 def test_relative_system_prompt_and_startup_sources_are_tracked(tmp_path):
     (tmp_path / "prompt.md").write_text("Custom prompt.\n")
     (tmp_path / "AGENTS.md").write_text("Use the smallest change.\n")
@@ -244,6 +278,29 @@ def test_main_quiet_suppresses_startup_output(tmp_path, monkeypatch, capsys):
     main()
 
     assert capsys.readouterr().out == ""
+
+
+def test_main_creates_ai_registry_and_secondary_conversation(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "clive.toml"
+    path.write_text(
+        'session_root = "sessions"\n'
+        "[ai]\n"
+        "[[ai.secondary]]\n"
+        'name = "reviewer"\nprovider = "codex"\n'
+        'model = "review-model"\n'
+    )
+    monkeypatch.setattr(sys, "argv", ["clive", "--config", str(path)])
+    monkeypatch.setattr(sys, "stdin", io.StringIO("exit\n"))
+
+    main()
+
+    directory = next((tmp_path / "sessions").iterdir())
+    registry = json.loads((directory / "ais.json").read_text())
+    assert [item["name"] for item in registry] == ["primary", "reviewer"]
+    assert registry[1]["model"] == "review-model"
+    assert (directory / "conversation.reviewer.jsonl").is_file()
 
 
 def test_main_rejects_removed_verbose_flag(monkeypatch):

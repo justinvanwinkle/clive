@@ -10,6 +10,7 @@ import pytest
 from clive.auth import NotAuthenticated
 from clive.editing.undo import UndoManager
 from clive.providers.http import HttpError
+from clive.session.loop import AiSession
 from clive.session.loop import execute_line
 from clive.session.loop import HELP
 from clive.session.loop import RestartRequested
@@ -31,6 +32,8 @@ class FakeAuth:
 
 class FakeModel:
     auth = FakeAuth()
+    provider = "codex"
+    model = "test-model"
 
     def __init__(self, *responses, usage=TEST_USAGE):
         self._responses = iter(responses)
@@ -303,6 +306,77 @@ def test_empty_input_does_not_call_model(session_runner):
     model = FakeModel()
     session_runner("\nexit\n", model)
     assert model.inputs == []
+
+
+def test_named_prefix_routes_to_an_independent_ai(monkeypatch, tmp_path):
+    primary = FakeModel()
+    reviewer = FakeModel(("<response>reviewed</response>",))
+    primary_log = io.StringIO()
+    reviewer_log = io.StringIO()
+    sessions = [
+        AiSession("primary", primary, primary_log, primary=True),
+        AiSession("reviewer", reviewer, reviewer_log, primary=False),
+    ]
+    monkeypatch.setattr(
+        sys, "stdin", io.StringIO("reviewer: check this\nexit\n")
+    )
+    output = io.StringIO()
+    with (
+        (tmp_path / "prefix.log").open("w+b") as prefix,
+        redirect_stdout(output),
+    ):
+        run_session(
+            io.StringIO(),
+            prefix,
+            io.StringIO(),
+            primary_log,
+            primary,
+            tmp_path,
+            "codex",
+            "test-model",
+            quiet=True,
+            color=False,
+            ai_sessions=sessions,
+        )
+
+    assert primary.inputs == []
+    assert reviewer.inputs[0][0]["content"][0]["text"] == (
+        "<user>check this</user>"
+    )
+    assert primary_log.getvalue() == ""
+    assert "check this" in reviewer_log.getvalue()
+    assert "<clive>reviewer:</clive>" in output.getvalue()
+
+
+def test_status_lists_primary_and_secondary_ais(monkeypatch, tmp_path):
+    primary = FakeModel()
+    reviewer = FakeModel()
+    sessions = [
+        AiSession("lead", primary, io.StringIO(), primary=True),
+        AiSession("reviewer", reviewer, io.StringIO(), primary=False),
+    ]
+    monkeypatch.setattr(sys, "stdin", io.StringIO("status\nexit\n"))
+    output = io.StringIO()
+    with (
+        (tmp_path / "prefix.log").open("w+b") as prefix,
+        redirect_stdout(output),
+    ):
+        run_session(
+            io.StringIO(),
+            prefix,
+            io.StringIO(),
+            io.StringIO(),
+            primary,
+            tmp_path,
+            "codex",
+            "test-model",
+            quiet=True,
+            color=False,
+            ai_sessions=sessions,
+        )
+
+    assert "lead (primary) codex/test-model: authenticated" in output.getvalue()
+    assert "reviewer codex/test-model: authenticated" in output.getvalue()
 
 
 class ReasoningModel(FakeModel):
