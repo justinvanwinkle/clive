@@ -287,6 +287,23 @@ def test_main_colorizes_terminal_output(tmp_path, monkeypatch):
     assert "\x1b[1;38;2;86;182;194mCLIVE\x1b[0m" in output.getvalue()
 
 
+def test_main_shitbox_uses_urxvt_color_output(tmp_path, monkeypatch):
+    path = tmp_path / "clive.toml"
+    path.write_text('session_root = "sessions"\n')
+    output = TerminalOutput()
+    monkeypatch.setattr(
+        sys, "argv", ["clive", "--shitbox", "--config", str(path)]
+    )
+    monkeypatch.setattr(sys, "stdin", io.StringIO("exit\n"))
+    monkeypatch.delenv("NO_COLOR", raising=False)
+
+    with redirect_stdout(output):
+        main()
+
+    assert "38;2" not in output.getvalue()
+    assert "\x1b[1;38;5;" in output.getvalue()
+
+
 def test_tail_replays_a_fragment_that_spans_lines_once(
     tmp_path, monkeypatch, capsys
 ):

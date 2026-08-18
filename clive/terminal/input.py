@@ -74,6 +74,9 @@ def read_input(
 class TerminalRenderer:
     def __init__(self, stream=None, terminal_screen=None, waiting=None):
         self._stream = stream or sys.stdout
+        self._output_filter = getattr(
+            self._stream, "terminal_output_filter", None
+        )
         self._terminal_screen = terminal_screen
         self._waiting = waiting
         self._descriptor = self._stream.fileno()
@@ -508,9 +511,12 @@ class TerminalRenderer:
 
     def _write(self, value):
         data = value.encode() if isinstance(value, str) else value
+        if self._output_filter is not None:
+            data = self._output_filter.feed(data)
         if self._terminal_screen is not None:
             self._terminal_screen.feed(data)
-        os.write(self._descriptor, data)
+        if data:
+            os.write(self._descriptor, data)
 
     def _release_waiters(self):
         while True:

@@ -4,6 +4,7 @@ import sys
 import tempfile
 import tomllib
 from contextlib import ExitStack
+from contextlib import nullcontext
 from contextlib import suppress
 from datetime import datetime
 from datetime import UTC
@@ -39,6 +40,8 @@ from clive.session.rendering import content_digest
 from clive.session.rendering import style
 from clive.session.rendering import tail_meta_log
 from clive.session.rendering import YELLOW
+from clive.terminal.output import filtered_terminal_output
+from clive.terminal.output import UrxvtOutputFilter
 from clive.terminal.screen import TerminalScreen
 from clive.tools.server import BuiltinToolServer
 from clive.tools.server import ToolClient
@@ -125,18 +128,32 @@ def main():
     parser.add_argument(
         "-q", "--quiet", action="store_true", help="suppress startup state"
     )
+    parser.add_argument(
+        "--shitbox",
+        action="store_true",
+        help="use URxvt-compatible terminal output",
+    )
     parser.add_argument("command", nargs="?", choices=("tail",))
     parser.add_argument("file", nargs="?", type=Path)
     arguments = parser.parse_args()
-    if arguments.command == "tail":
-        if arguments.file is None:
-            parser.error("tail requires a file")
-        with suppress(KeyboardInterrupt):
-            tail_meta_log(arguments.file.expanduser())
-        return None
-    config_owner = load_config(arguments.config)
-    with config_owner as config:
-        return _run_configured(arguments, config, restarted, restarted_session)
+    output_filter = UrxvtOutputFilter() if arguments.shitbox else None
+    context = (
+        filtered_terminal_output(sys.stdout, output_filter)
+        if output_filter is not None
+        else nullcontext()
+    )
+    with context:
+        if arguments.command == "tail":
+            if arguments.file is None:
+                parser.error("tail requires a file")
+            with suppress(KeyboardInterrupt):
+                tail_meta_log(arguments.file.expanduser())
+            return None
+        config_owner = load_config(arguments.config)
+        with config_owner as config:
+            return _run_configured(
+                arguments, config, restarted, restarted_session
+            )
 
 
 def _run_configured(arguments, config, restarted, restarted_session):

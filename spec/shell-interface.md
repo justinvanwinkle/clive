@@ -48,6 +48,12 @@ panels.
   no color escapes.
 - Colored output uses 24-bit RGB escape sequences without 16-color or
   256-color fallbacks.
+- `--shitbox` enables a stock-URxvt compatibility output filter. The filter
+  converts 24-bit foreground and background colors to the nearest xterm
+  256-color palette entry and removes synchronized-output and enhanced-keyboard
+  mode sequences that URxvt does not implement. Bracketed paste, ordinary
+  curses cursor operations, and Clive's legacy multiline-input keys remain
+  active. The filter applies to interactive sessions and `clive tail`.
 - A response `<table>` element contains JSON Lines with one object per line.
   Object keys become headers in first-seen order. As each complete line arrives,
   Clive redraws the same client-side ASCII table in place. It wraps cells to the
