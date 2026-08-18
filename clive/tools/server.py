@@ -1,6 +1,7 @@
 """MCP protocol dispatch and its in-process client."""
 
 import json
+import logging
 from importlib.metadata import version
 from pathlib import Path
 
@@ -156,6 +157,9 @@ class BuiltinToolServer:
     def handle_request(self, request, cancel=None):
         response = {"jsonrpc": "2.0", "id": request.get("id")}
         method = request["method"]
+        logging.getLogger(__name__).debug(
+            "tool server request id=%s method=%s", request.get("id"), method
+        )
         if method == "initialize":
             response["result"] = {
                 "protocolVersion": PROTOCOL_VERSION,
@@ -193,6 +197,8 @@ class BuiltinToolServer:
 
     def _call_tool(self, params, cancel):
         name = params["name"]
+        logger = logging.getLogger(__name__)
+        logger.info("tool dispatch starting name=%s", name)
         if name in {"read_screen", "tty_info"}:
             return self._call_terminal_tool(name, params.get("arguments"))
         if name != "fs":
@@ -207,6 +213,7 @@ class BuiltinToolServer:
             return _argument_error("every operation must be an object")
         changes = []
         results = []
+        logger.info("fs batch starting operations=%d", len(ops))
         for op in ops:
             results.append(self._execute(op, changes, cancel))
             if cancel is not None and cancel.is_cancelled:
@@ -214,6 +221,12 @@ class BuiltinToolServer:
         if changes:
             self._add_diagnostics(results, changes)
         payload = {"execution": "sequential", "results": results}
+        logger.info(
+            "fs batch completed operations=%d changes=%d cancelled=%s",
+            len(results),
+            len(changes),
+            cancel is not None and cancel.is_cancelled,
+        )
         return _tool_text(json.dumps(payload))
 
     def _call_terminal_tool(self, name, arguments):
@@ -240,14 +253,28 @@ class BuiltinToolServer:
         if key in self._used_keys:
             return {"key": key, "status": "error", "reason": "duplicate key"}
         self._used_keys.add(key)
+        logger = logging.getLogger(__name__)
+        logger.debug(
+            "fs operation starting key=%s action=%s", key, op.get("op")
+        )
         try:
-            return self._dispatch(key, op, changes, cancel)
+            result = self._dispatch(key, op, changes, cancel)
         except (OSError, ValueError, ModeError) as error:
+            logger.exception(
+                "fs operation failed key=%s action=%s", key, op.get("op")
+            )
             return {
                 "key": key,
                 "status": "error",
                 "reason": f"{type(error).__name__}: {error}",
             }
+        logger.debug(
+            "fs operation completed key=%s action=%s status=%s",
+            key,
+            op.get("op"),
+            result.get("status"),
+        )
+        return result
 
     def _dispatch(self, key, op, changes, cancel):
         action = op.get("op")

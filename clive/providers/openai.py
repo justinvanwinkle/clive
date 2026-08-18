@@ -1,3 +1,4 @@
+import logging
 from xml.sax.saxutils import escape
 
 from clive.providers.http import iter_server_sent_events
@@ -39,6 +40,13 @@ class ResponsesClient:
         tools=None,
         cancel=None,
     ):
+        logger = logging.getLogger(__name__)
+        logger.info(
+            "OpenAI response starting model=%s input_items=%d tools=%d",
+            model,
+            len(input_items),
+            0 if tools is None else len(tools),
+        )
         payload = {
             "model": model,
             "include": ["reasoning.encrypted_content"],
@@ -85,6 +93,7 @@ class ResponsesClient:
                         yield "</reasoning>\n"
                     yield delta
                 elif event_type == "response.failed":
+                    logger.error("OpenAI response failed")
                     message = f"response failed: {event['response']['error']}"
                     raise RuntimeError(message)
                 elif event_type == "response.output_item.done":
@@ -102,6 +111,11 @@ class ResponsesClient:
                         raise RuntimeError(message)
                     if not completed_output:
                         completed = {**completed, "output": output_items}
+                    logger.info(
+                        "OpenAI response completed id=%s output_items=%d",
+                        completed.get("id"),
+                        len(completed["output"]),
+                    )
                     return completed
         message = "response stream ended before completion"
         raise RuntimeError(message)

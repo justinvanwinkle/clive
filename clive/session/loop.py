@@ -1,3 +1,4 @@
+import logging
 import queue
 import shutil
 import sys
@@ -158,6 +159,12 @@ def run_session(
         extra["waiting_config"] = waiting_config
         extra["carpet_id"] = carpet_id
         extra["redraw_journal"] = redraw_journal
+    logging.getLogger(__name__).info(
+        "session loop starting interactive=%s provider=%s model=%s",
+        runner is _run_interactive_session,
+        provider,
+        model,
+    )
     return runner(
         shell_log,
         prefix_log,
@@ -351,6 +358,7 @@ def _run_session_loop(
     terminal_screen=None,
     ai_sessions=None,
 ):
+    logger = logging.getLogger(__name__)
     del terminal_screen
     if ai_sessions is None:
         ai_sessions = [
@@ -373,6 +381,7 @@ def _run_session_loop(
         raise ValueError(message)
     primary_ai = primary_ais[0]
     ai_by_name = {ai.name: ai for ai in ai_sessions}
+    logger.debug("session worker ready ais=%s", ",".join(names))
     if not quiet:
         print_header(
             model_client.auth,
@@ -397,16 +406,19 @@ def _run_session_loop(
             print("^C")
             continue
         except EOFError:
+            logger.info("session input reached EOF")
             print()
             return
         command = line.strip()
         if command == "/restart":
+            logger.info("restart requested")
             raise RestartRequested
         if line and record_history:
             add_history(line)
         if _handle_command(command, primary_ai, ai_sessions, color):
             continue
         if command.startswith("!"):
+            logger.info("user shell command starting")
             _, output_path, displayed, truncated = run_shell_command(
                 command[1:].lstrip(),
                 shell_log,
@@ -433,6 +445,13 @@ def _run_session_loop(
                 clive_message,
             )
             display_xml(clive_message, color)
+            logger.info(
+                "user shell command completed output=%s displayed_bytes=%d "
+                "truncated=%s",
+                output_path.name,
+                displayed,
+                truncated,
+            )
             continue
         should_continue, output_lines = execute_line(line)
         for output_line in output_lines:
@@ -442,8 +461,16 @@ def _run_session_loop(
         if output_lines or not command:
             continue
         ai, routed_line = _route_ai(line, primary_ai, ai_by_name)
+        logger.info(
+            "turn selected ai=%s conversation_items=%d",
+            ai.name,
+            len(ai.conversation),
+        )
         compaction = ai.install_compaction()
         if compaction is not None and "error" in compaction:
+            logger.error(
+                "compaction installation failed: %s", compaction["error"]
+            )
             message = f"compaction failed: {compaction['error']}"
             print(style(message, YELLOW, color))
         if not routed_line:
@@ -470,10 +497,13 @@ def _run_session_loop(
             )
             ai.start_compaction(request_items, usage["input_tokens"])
         except StreamInterrupted, RequestCancelled:
+            logger.info("turn interrupted ai=%s", ai.name)
             print(style("interrupted", YELLOW, color))
         except NotAuthenticated as error:
+            logger.warning("authentication required ai=%s: %s", ai.name, error)
             print(style(str(error), YELLOW, color))
         except (HttpError, HTTPException, OSError) as error:
+            logger.exception("request failed ai=%s", ai.name)
             print(style(f"request failed: {error}", YELLOW, color))
         finally:
             _signal_renderer("end_waiting")
@@ -536,6 +566,12 @@ def _run_turn(
     cancel=None,
     shell_cancel=None,
 ):
+    logger = logging.getLogger(__name__)
+    logger.debug(
+        "turn request starting prior_items=%d tools=%s",
+        len(conversation),
+        tool_client is not None,
+    )
     user_message = f"<user>{escape(line)}</user>"
     user_item = message_item("user", user_message)
     request_items = [*conversation, user_item]
@@ -570,11 +606,26 @@ def _run_turn(
             for item in completed_response["output"]
             if item.get("type") == "function_call"
         ]
+        logger.info(
+            "response completed output_items=%d tool_calls=%d "
+            "input_tokens=%s output_tokens=%s",
+            len(completed_response["output"]),
+            len(calls),
+            completed_response["usage"].get("input_tokens"),
+            completed_response["usage"].get("output_tokens"),
+        )
         if not calls or tool_client is None:
             return completed_response["usage"], request_items
         rounds += 1
         over_budget = rounds > max_tool_rounds
+        logger.info(
+            "tool round starting round=%d calls=%d over_budget=%s",
+            rounds,
+            len(calls),
+            over_budget,
+        )
         for call in calls:
+            logger.info("tool call starting name=%s", call["name"])
             output_text = (
                 "tool round limit reached"
                 if over_budget
@@ -603,6 +654,7 @@ def _run_turn(
                     color,
                     base_directory=session_directory,
                 )
+            logger.info("tool call completed name=%s", call["name"])
         if over_budget:
             return completed_response["usage"], request_items
         if cancel is not None and cancel.is_cancelled:

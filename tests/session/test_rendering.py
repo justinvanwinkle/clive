@@ -423,7 +423,8 @@ def test_failed_file_read_remains_visible():
 
 
 def test_shell_tool_output_replays_from_its_reference(tmp_path, capsys):
-    output_path = tmp_path / "AAAAAAAA_output.log"
+    output_path = tmp_path / "command_outputs" / "AAAAAAAA_output.log"
+    output_path.parent.mkdir()
     output_path.write_text(COLORED_OUTPUT)
     output = json.dumps({
         "results": [
@@ -441,7 +442,10 @@ def test_shell_tool_output_replays_from_its_reference(tmp_path, capsys):
     fragment = tool_call_message("fs", output)
 
     assert "\x1b" not in fragment
-    assert '<command-output path="AAAAAAAA_output.log"' in fragment
+    assert (
+        '<command-output path="command_outputs/AAAAAAAA_output.log"'
+        in fragment
+    )
     assert 'max-bytes="200000"' in fragment
     display_xml(fragment, color=True, base_directory=tmp_path)
     rendered = capsys.readouterr().out

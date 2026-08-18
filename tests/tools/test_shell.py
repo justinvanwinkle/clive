@@ -53,6 +53,7 @@ def test_shell_executor_tees_whole_output_and_reports_the_bound(tmp_path):
     assert result["max_output_bytes"] == 10
     assert "[output truncated at 10 bytes]" in result["output"]
     assert Path(result["output_path"]).read_text() == "123456789012345"
+    assert Path(result["output_path"]).parent.name == "command_outputs"
     assert re.fullmatch(OUTPUT_NAME, Path(result["output_path"]).name)
 
 
@@ -73,6 +74,7 @@ def test_run_shell_command_displays_and_records_merged_output(tmp_path):
     assert "".join(displayed) == "out\nerr\n"
     assert shell_path.read_text() == "out\nerr\n"
     assert output_path.read_text() == "out\nerr\n"
+    assert output_path.parent == tmp_path / "command_outputs"
     assert re.fullmatch(OUTPUT_NAME, output_path.name)
 
 

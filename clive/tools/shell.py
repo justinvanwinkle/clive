@@ -1,3 +1,4 @@
+import logging
 import os
 import secrets
 import signal
@@ -6,6 +7,7 @@ import threading
 from contextlib import suppress
 from pathlib import Path
 
+from clive.constants import COMMAND_OUTPUT_DIRECTORY
 from clive.constants import ID_ALPHABET
 from clive.constants import ID_LENGTH
 
@@ -27,6 +29,7 @@ class ShellCancellation:
             return self._cancelled
 
     def cancel(self):
+        logging.getLogger(__name__).info("shell cancellation requested")
         with self._lock:
             self._cancelled = True
             process = self._process
@@ -57,12 +60,14 @@ class ShellCancellation:
 
 
 def new_output_path(directory):
-    """Claim an unused `{id}_output.log` in the session directory."""
+    """Claim an unused output log in the session's artifact directory."""
+    output_directory = Path(directory) / COMMAND_OUTPUT_DIRECTORY
+    output_directory.mkdir(parents=True, exist_ok=True)
     while True:
         output_id = "".join(
             secrets.choice(ID_ALPHABET) for _ in range(ID_LENGTH)
         )
-        output_path = Path(directory) / f"{output_id}_output.log"
+        output_path = output_directory / f"{output_id}_output.log"
         try:
             output_path.open("x", encoding="utf-8").close()
         except FileExistsError:
@@ -103,6 +108,7 @@ class ShellExecutor:
         self._max_output_bytes = max_output_bytes
 
     def execute(self, key, command, cancel=None):
+        logger = logging.getLogger(__name__)
         if (
             not isinstance(command, list)
             or not command
@@ -121,11 +127,18 @@ class ShellExecutor:
             text=True,
             start_new_session=True,
         ) as process:
+            logger.info("tool shell started key=%s pid=%d", key, process.pid)
             if cancel is not None:
                 cancel.attach(process)
             try:
                 output, _ = process.communicate(timeout=self._timeout_seconds)
             except subprocess.TimeoutExpired:
+                logger.warning(
+                    "tool shell timed out key=%s pid=%d timeout=%s",
+                    key,
+                    process.pid,
+                    self._timeout_seconds,
+                )
                 with suppress(ProcessLookupError):
                     os.killpg(process.pid, signal.SIGKILL)
                 output, _ = process.communicate()
@@ -141,12 +154,24 @@ class ShellExecutor:
                 if cancel is not None:
                     cancel.detach(process)
         if cancel is not None and cancel.is_cancelled:
+            logger.info(
+                "tool shell interrupted key=%s pid=%d", key, process.pid
+            )
             return {
                 "key": key,
                 "status": "interrupted",
                 **self._recorded(output),
             }
         status = "ok" if process.returncode == 0 else "failed"
+        logger.info(
+            "tool shell completed key=%s pid=%d status=%s exit_code=%d "
+            "output_bytes=%d",
+            key,
+            process.pid,
+            status,
+            process.returncode,
+            len(output.encode("utf-8")),
+        )
         return {
             "key": key,
             "status": status,
@@ -187,6 +212,7 @@ def run_shell_command(
     is, and the whole output reaches the file either way. The count of
     bytes actually shown is returned so a replay can show the same ones.
     """
+    logger = logging.getLogger(__name__)
     output_path = new_output_path(session_directory)
     written = 0
     with output_path.open("a", encoding="utf-8") as output_log:
@@ -197,6 +223,7 @@ def run_shell_command(
             text=True,
             start_new_session=True,
         ) as process:
+            logger.info("user shell started pid=%d", process.pid)
             if cancel is not None:
                 cancel.attach(process)
             try:
@@ -211,7 +238,17 @@ def run_shell_command(
                     )
                 truncated = written > max_output_bytes
                 displayed = max_output_bytes if truncated else written
-                return process.wait(), output_path, displayed, truncated
+                exit_code = process.wait()
+                logger.info(
+                    "user shell completed pid=%d exit_code=%d "
+                    "output_bytes=%d displayed_bytes=%d truncated=%s",
+                    process.pid,
+                    exit_code,
+                    output_path.stat().st_size,
+                    displayed,
+                    truncated,
+                )
+                return exit_code, output_path, displayed, truncated
             finally:
                 if cancel is not None:
                     cancel.detach(process)

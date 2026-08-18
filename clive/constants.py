@@ -7,6 +7,16 @@ SUPPORTED_PROVIDERS = frozenset((ANTHROPIC_PROVIDER, CODEX_PROVIDER))
 CONVERSATION_LOG_FILENAME = "conversation.jsonl"
 AI_REGISTRY_FILENAME = "ais.json"
 SESSION_LOCK_FILENAME = ".session.lock"
+COMMAND_OUTPUT_DIRECTORY = "command_outputs"
+PYTHON_LOG_FILENAME = "clive.log"
+PYTHON_LOG_MAX_BYTES = 100 * 1024 * 1024
+PYTHON_LOG_BACKUP_COUNT = 10
+PYTHON_LOG_FORMAT = (
+    "%(asctime)s | %(levelname)-8s | pid=%(process)d "
+    "thread=%(threadName)s | %(name)s | %(filename)s:%(lineno)d | "
+    "%(message)s"
+)
+PYTHON_LOG_DATE_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
 ID_ALPHABET = "ABCDEFGHJKMNPRSTUVWXYZ"
 ID_LENGTH = 8
 SESSION_TIMESTAMP_FORMAT = "%Y%m%dT%H%MZ"

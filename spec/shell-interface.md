@@ -198,6 +198,15 @@ panels.
   active context and wire file unchanged and reports a warning on the next turn.
 - Each session directory contains `ais.json`, which records the configured AI
   names, primary designation, providers, models, and conversation filenames.
+- Python logging is written only to `clive.log` in the session directory. It
+  is independent of the journal, provider conversation, and terminal output.
+  The log records an ISO-style timestamp, severity, process and thread,
+  logger, source location, and message. It rotates at 100 MiB, retains up to
+  ten rolled files, and compresses each rolled file with zstd as
+  `clive.log.N.zst`. Debug-level operational events cover session setup,
+  input routing, provider and HTTP request lifecycles, response usage, tool
+  rounds and operations, shell subprocesses, compaction, cancellation, and
+  errors. Request and response payload content is not logged.
 - Each session directory also contains `prefix.log`, a semantic XML transcript
   with a newline after every complete interaction fragment. Presentation that
   depends on the terminal, including edit line-number gutters and colors, is
@@ -210,9 +219,12 @@ panels.
   standard error are merged in emitted order, displayed in the terminal as they
   arrive, and appended to `shell.log` in the session directory.
 - A command a user typed and a command the model asked for record their output
-  the same way. Each receives a random output ID and writes its whole merged
-  output to `{output-id}_output.log` in the session directory. Each then bounds
-  what enters the terminal, the transcript, and any model request to
+  the same way. Standard output and standard error are merged as the process
+  runs, preserving their observable order rather than splitting streams that
+  cannot later be recombined exactly. Each command receives a random output ID
+  and writes its whole merged output to
+  `command_outputs/{output-id}_output.log` in the session directory. Each then
+  bounds what enters the terminal, the transcript, and any model request to
   `[tools].max_shell_output_bytes` (default 200000), marking the cut point
   visibly. Bounding never loses output, because the file holds all of it.
 - After the command exits, Clive emits an XML `<clive>` message containing a

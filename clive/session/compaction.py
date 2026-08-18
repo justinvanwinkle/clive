@@ -1,4 +1,5 @@
 import json
+import logging
 import queue
 import threading
 from xml.sax.saxutils import escape
@@ -51,6 +52,13 @@ class BackgroundCompaction:
             )
             self._thread = thread
             thread.start()
+        logging.getLogger(__name__).info(
+            "compaction started input_tokens=%d snapshot_items=%d "
+            "retained_from=%d",
+            input_tokens,
+            len(snapshot),
+            keep_index,
+        )
         return True
 
     def install(self, conversation):
@@ -60,6 +68,7 @@ class BackgroundCompaction:
             return None
         snapshot, keep_index, summary_item, error = result
         if error is not None:
+            logging.getLogger(__name__).error("compaction failed: %s", error)
             return {"error": error}
         if tuple(conversation[: len(snapshot)]) != snapshot:
             return {"error": "conversation changed before compaction install"}
@@ -70,6 +79,11 @@ class BackgroundCompaction:
         ]
         archive = roll_conversation(self._conversation_log, compacted)
         conversation[:] = compacted
+        logging.getLogger(__name__).info(
+            "compaction installed archive=%s compacted_items=%d",
+            archive,
+            len(compacted),
+        )
         return {"archive": archive, "summary": summary_item}
 
     def close(self):
@@ -79,6 +93,7 @@ class BackgroundCompaction:
         if thread is None:
             return
         assert cancel is not None
+        logging.getLogger(__name__).info("cancelling active compaction")
         cancel.cancel()
         thread.join()
 

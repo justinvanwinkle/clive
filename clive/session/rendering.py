@@ -41,6 +41,7 @@ from pygments.lexers import get_lexer_by_name
 from pygments.token import Error
 from pygments.util import ClassNotFound
 
+from clive.constants import COMMAND_OUTPUT_DIRECTORY
 from clive.constants import CYAN
 from clive.session.history import ALREADY_STREAMED
 from clive.session.history import append_prefix
@@ -1284,7 +1285,10 @@ def command_output_reference(output_path, displayed_bytes, max_output_bytes):
     the screen exactly, at the cost of the transcript no longer standing
     alone without its session directory.
     """
-    name = Path(output_path).name
+    output_path = Path(output_path)
+    name = output_path.name
+    if output_path.parent.name == COMMAND_OUTPUT_DIRECTORY:
+        name = str(Path(COMMAND_OUTPUT_DIRECTORY) / name)
     return (
         f"<command-output path={quoteattr(name)} "
         f'max-bytes="{max_output_bytes}" bytes="{displayed_bytes}"/>'

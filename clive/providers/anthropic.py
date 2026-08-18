@@ -1,4 +1,5 @@
 import json
+import logging
 import subprocess
 from importlib.metadata import version
 
@@ -127,6 +128,12 @@ class MessagesClient:
     def stream_text(
         self, *, model, messages, system_prompt, max_tokens, cancel=None
     ):
+        logger = logging.getLogger(__name__)
+        logger.info(
+            "Anthropic response starting model=%s messages=%d",
+            model,
+            len(messages),
+        )
         payload = {
             "model": model,
             "system": [
@@ -172,6 +179,7 @@ class MessagesClient:
                 elif event_type == "message_delta":
                     usage.update(event["usage"])
                 elif event_type == "error":
+                    logger.error("Anthropic response error event")
                     error = event["error"]
                     message = f"{error['type']}: {error['message']}"
                     raise RuntimeError(message)
@@ -181,9 +189,17 @@ class MessagesClient:
                             "Anthropic stream stopped before message start"
                         )
                         raise RuntimeError(message)
-                    return _completed_message(
+                    completed = _completed_message(
                         message_id, "".join(text_parts), usage
                     )
+                    logger.info(
+                        "Anthropic response completed id=%s input_tokens=%d "
+                        "output_tokens=%d",
+                        message_id,
+                        completed["usage"]["input_tokens"],
+                        completed["usage"]["output_tokens"],
+                    )
+                    return completed
         message = "Anthropic stream ended before message stop"
         raise RuntimeError(message)
 

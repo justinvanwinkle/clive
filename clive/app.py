@@ -1,5 +1,6 @@
 import fcntl
 import json
+import logging
 import os
 import re
 import secrets
@@ -25,6 +26,7 @@ from clive.constants import SESSION_LOCK_FILENAME
 from clive.constants import SESSION_TIMESTAMP_FORMAT
 from clive.constants import SUPPORTED_PROVIDERS
 from clive.editing.undo import UndoManager
+from clive.logging_config import configure_logging
 from clive.modes.go import GoMode
 from clive.modes.python import PythonMode
 from clive.modes.rust import RustMode
@@ -293,16 +295,29 @@ def _run_configured(
         conversation, switch_notice = _restore_session(
             config, session_directory
         )
+    configure_logging(session_directory)
+    logger = logging.getLogger("clive")
+    logger.info(
+        "session opened directory=%s restoring=%s",
+        session_directory,
+        restoring,
+    )
     with lease:
-        return _run_leased_session(
-            arguments,
-            config,
-            restoring,
-            session_directory,
-            conversation,
-            switch_notice,
-            lease,
-        )
+        try:
+            result = _run_leased_session(
+                arguments,
+                config,
+                restoring,
+                session_directory,
+                conversation,
+                switch_notice,
+                lease,
+            )
+        except BaseException:
+            logger.exception("session failed")
+            raise
+        logger.info("session closed")
+        return result
 
 
 def _run_leased_session(
@@ -314,6 +329,13 @@ def _run_leased_session(
     switch_notice,
     lease,
 ):
+    logger = logging.getLogger(__name__)
+    logger.debug(
+        "composing session provider=%s model=%s tools_enabled=%s",
+        config.provider,
+        config[config.provider]["model"],
+        config.tools["enabled"],
+    )
     model_client = _create_model_client(
         config, session_directory.name.removesuffix("_session")
     )
@@ -331,9 +353,19 @@ def _run_leased_session(
     secondary_conversations = _prepare_ai_registry(
         session_directory, ai_definitions, restoring
     )
+    logger.info(
+        "AI registry prepared count=%d names=%s",
+        len(ai_definitions),
+        ",".join(item["name"] for item in ai_definitions),
+    )
     terminal_screen = TerminalScreen()
     tool_client, modes = _compose_tools(
         config, model_client, session_directory, terminal_screen
+    )
+    logger.info(
+        "tools composed enabled=%s modes=%d",
+        tool_client is not None,
+        len(modes),
     )
     color = (
         config.display["color"]
