@@ -19,6 +19,6 @@ stops before launching Clive.
 The launcher executes `uv run --project REPOSITORY clive` with every supplied
 argument. The caller's working directory stays unchanged, so project-local
 configuration resolves where Clive was invoked. uv owns dependency and Python
-selection; `.python-version` pins the free-threaded CPython release without an
-OS or architecture, so uv selects the matching Linux or macOS build. The
-console entry point and its free-threaded Python check are unchanged.
+selection. `.python-version` pins `3.15t`, so uv selects a free-threaded
+CPython 3.15 build for the host platform without requiring a specific patch
+release. The console entry point rejects interpreters with the GIL enabled.

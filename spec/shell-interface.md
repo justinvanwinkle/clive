@@ -17,7 +17,7 @@ panels.
 - Native Windows is not supported.
 - Clive does not use Python async functionality. Future concurrent I/O will use
   threads and thread-safe queues.
-- Clive requires a free-threaded CPython 3.14 build. Starting it on a build
+- Clive requires a free-threaded CPython 3.15 build. Starting it on a build
   with the GIL enabled exits immediately with a message naming the requirement
   and how to install such a build.
 - Before importing the application, the package entry point neutralizes

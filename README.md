@@ -4,16 +4,29 @@ Clive is a shell-like terminal interface for interacting with large language
 models. It targets Linux, macOS, and Windows Subsystem for Linux. Native Windows
 is not supported.
 
+## Install with uv
+
+With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed,
+install Clive directly from GitHub:
+
+```sh
+uv tool install --python 3.15t git+https://github.com/justinvanwinkle/clive.git
+clive
+```
+
+`3.15t` selects free-threaded Python 3.15. If your shell cannot find `clive`,
+run `uv tool update-shell` and open a new terminal.
+
 ## Interpreter
 
-Clive requires a free-threaded CPython 3.14 build and refuses to start on a
-build with the GIL enabled. `.python-version` pins the interpreter, so `uv sync`
-and `uv run` select the matching build for the host platform automatically.
+Clive requires a free-threaded CPython 3.15 build and refuses to start on a
+build with the GIL enabled. `.python-version` pins the `3.15t` series, so
+`uv sync` and `uv run` select a matching build for the host platform.
 Because there is no GIL, treat shared
 mutable state as genuinely concurrent: guard it with a lock or confine it to one
 thread behind a queue, and never rely on an operation being atomic.
 
-## Launching
+## Run from a checkout
 
 Run `./install.sh` to create `~/.local/bin/clive` as a symlink to this
 checkout's `start.sh`. Add `~/.local/bin` to `PATH` if it is not already there,

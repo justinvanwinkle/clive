@@ -212,9 +212,9 @@ def require_free_threading():
     """Refuse a build with the GIL, which Clive's concurrency assumes off."""
     if sys._is_gil_enabled():
         message = (
-            "Clive requires a free-threaded Python 3.14 build; this "
+            "Clive requires a free-threaded Python 3.15 build; this "
             "interpreter has the GIL enabled. Install one with "
-            "'uv python install 3.14t'."
+            "'uv python install 3.15t'."
         )
         raise SystemExit(message)
 
