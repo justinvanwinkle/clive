@@ -47,12 +47,14 @@ without leverage.
 def process_user_bad(u: dict[str, str | int]) -> bool:
     return bool(u.get("a") and int(u.get("age", 0)) >= 18 and not u.get("b"))
 
+
 # Named conditions make each rule traceable
 def process_user(user: dict[str, str | int]) -> bool:
     is_active = bool(user.get("active"))
     is_adult = int(user.get("age", 0)) >= 18
     is_banned = bool(user.get("banned"))
     return is_active and is_adult and not is_banned
+
 
 assert process_user({"active": 1, "age": 20, "banned": 0})
 ```
@@ -114,17 +116,29 @@ tested while the design is cheap to change.
 # Implementation-first: exposes internal machinery to every caller
 def create_db_record(db_conn, m_id, s_id, start_ts, end_ts, flags=0): ...
 
+
 # Client-first: written from the caller's task before the implementation exists
 class ReservationService:
-    def reserve(self, *, member_id: str, space_id: str,
-                starts_at: str, ends_at: str) -> dict[str, str]:
+    def reserve(
+        self, *, member_id: str, space_id: str, starts_at: str, ends_at: str
+    ) -> dict[str, str]:
         """Reserve a space for a member within the time window."""
-        return {"member_id": member_id, "space_id": space_id, "status": "confirmed"}
+        return {
+            "member_id": member_id,
+            "space_id": space_id,
+            "status": "confirmed",
+        }
 
-assert ReservationService().reserve(
-    member_id="m-42", space_id="s-7",
-    starts_at="2026-08-02T09:00:00Z", ends_at="2026-08-02T10:00:00Z",
-)["status"] == "confirmed"
+
+assert (
+    ReservationService().reserve(
+        member_id="m-42",
+        space_id="s-7",
+        starts_at="2026-08-02T09:00:00Z",
+        ends_at="2026-08-02T10:00:00Z",
+    )["status"]
+    == "confirmed"
+)
 ```
 
 Use one word for one operation across a boundary -- `fetch`, `load`, and `get`
@@ -215,11 +229,13 @@ def validate_token_single_exit(token: str | None) -> bool:
                 is_valid = True
     return is_valid
 
+
 # Early returns close cases permanently
 def validate_token(token: str | None) -> bool:
     if token is None or len(token) != 32:
         return False
     return token.isalnum()
+
 
 assert validate_token("a" * 32)
 assert not validate_token(None)
@@ -244,8 +260,10 @@ Keep the high-level path visible and name callback roles:
 # The reader must unpack both control transfers inside one expression:
 #   button.on_click(lambda: fetch_prices(lambda rows: render(normalize(rows))))
 
+
 def render_prices(rows: list) -> None:
     render(normalize(rows))
+
 
 def refresh_prices() -> None:
     fetch_prices(render_prices)
@@ -291,6 +309,7 @@ def normalize_prices(prices: tuple[int, ...]) -> tuple[float, ...]:
     maximum_price = max(prices)
     return tuple(price / maximum_price for price in prices)
 
+
 assert normalize_prices((2, 4, 8)) == (0.25, 0.5, 1.0)
 ```
 
@@ -308,6 +327,7 @@ def add_to_box(item: str, box: list[str] | None = None) -> list[str]:
     box.append(item)
     return box
 
+
 assert add_to_box("a") is not add_to_box("b")
 ```
 
@@ -323,8 +343,10 @@ def process_payroll(employees: list) -> None:
         if _is_eligible_for_pay(employee):
             _pay_employee(employee)
 
+
 def _is_eligible_for_pay(employee) -> bool:
     return employee.is_active and not employee.on_leave
+
 
 def _pay_employee(employee) -> None:
     _record_payment(employee, _calculate_net_pay(employee))
@@ -434,9 +456,11 @@ receiver enforce its invariant:
 ```python
 from enum import Enum, auto
 
+
 class OrderStatus(Enum):
     PENDING = auto()
     PROCESSED = auto()
+
 
 class Order:
     def __init__(self, order_id: str) -> None:
@@ -447,6 +471,7 @@ class Order:
         if self._status is not OrderStatus.PENDING:
             raise ValueError(f"cannot process order in state {self._status}")
         self._status = OrderStatus.PROCESSED
+
 
 order = Order("123")
 order.process()
@@ -549,19 +574,26 @@ authors cannot predict callers; isolate them behind deep adapters.)
 class AccountAccessor:
     def __init__(self, balance_cents: int) -> None:
         self._balance_cents = balance_cents
-    def get_balance_cents(self) -> int: return self._balance_cents
-    def set_balance_cents(self, cents: int) -> None: self._balance_cents = cents
+
+    def get_balance_cents(self) -> int:
+        return self._balance_cents
+
+    def set_balance_cents(self, cents: int) -> None:
+        self._balance_cents = cents
+
 
 # Deep: the interface is simple; storage, validation, and policy stay inside
 class Account:
     def __init__(self, balance_cents: int) -> None:
         self._balance_cents = balance_cents
+
     def withdraw(self, amount_cents: int) -> None:
         if amount_cents <= 0:
             raise ValueError("withdrawal must be positive")
         if amount_cents > self._balance_cents:
             raise ValueError("insufficient funds")
         self._balance_cents -= amount_cents
+
 
 account = Account(1000)
 account.withdraw(400)
@@ -630,8 +662,14 @@ construction; value -> one named authority; identity -> explicit injection from
 a composition root.
 
 ```python
-def create_reservation(*, user_id: int, spot_id: int,
-                       start: str, end: str, is_premium: bool = False) -> dict:
+def create_reservation(
+    *,
+    user_id: int,
+    spot_id: int,
+    start: str,
+    end: str,
+    is_premium: bool = False,
+) -> dict:
     return {"user_id": user_id, "spot_id": spot_id}
 ```
 
@@ -645,15 +683,21 @@ folklore into the enum's vocabulary:
 ```python
 from enum import Enum
 
+
 class Role(Enum):
     MEMBER = 0
     ADMIN = 2
 
+
 def promote_bad(role_code: int) -> bool:
-    return role_code == 2  # connascence of meaning: every caller knows 2 means admin
+    return (
+        role_code == 2
+    )  # connascence of meaning: every caller knows 2 means admin
+
 
 def promote(role: Role) -> bool:
     return role is Role.ADMIN
+
 
 assert promote_bad(2) and promote(Role.ADMIN)
 assert not promote(Role.MEMBER)
@@ -694,11 +738,15 @@ and test for collaborators the object could run without.
 ```python
 from typing import Protocol
 
+
 class Auction(Protocol):
     def bid(self, amount: int) -> None: ...
 
+
 class AuctionSniper:
-    def __init__(self, auction: Auction) -> None:  # dependency: cannot bid without it
+    def __init__(
+        self, auction: Auction
+    ) -> None:  # dependency: cannot bid without it
         self._auction = auction
         self._listeners: list = []  # notifications: optional, attached later
 
@@ -710,6 +758,7 @@ class AuctionSniper:
         for listener in self._listeners:
             listener.state_changed(price)
 
+
 class RecordingAuction:
     def __init__(self) -> None:
         self.bids: list[int] = []
@@ -717,8 +766,11 @@ class RecordingAuction:
     def bid(self, amount: int) -> None:
         self.bids.append(amount)
 
+
 solo = RecordingAuction()
-AuctionSniper(solo).current_price(100)  # the dependency alone suffices to function
+AuctionSniper(solo).current_price(
+    100
+)  # the dependency alone suffices to function
 assert solo.bids == [110]
 ```
 
@@ -746,6 +798,7 @@ class TimesheetRecord:  # anemic: any caller can derive a different total from t
         self.hours = hours
         self.rate_cents = rate_cents
 
+
 class Timesheet:  # the pay rule lives beside the state and invariant it constrains
     def __init__(self, hours: int, rate_cents: int) -> None:
         if hours < 0 or rate_cents < 0:
@@ -755,6 +808,7 @@ class Timesheet:  # the pay rule lives beside the state and invariant it constra
 
     def pay_cents(self) -> int:
         return self._hours * self._rate_cents
+
 
 assert Timesheet(40, 2000).pay_cents() == 80_000
 ```
@@ -830,6 +884,7 @@ class Wallet:
     def __init__(self, cents: int) -> None:
         self.cents = cents
 
+
 class Customer:
     def __init__(self, wallet: Wallet) -> None:
         self._wallet = wallet
@@ -839,12 +894,17 @@ class Customer:
             raise ValueError("insufficient funds")
         self._wallet.cents -= amount_cents
 
+
 def collect_payment_reaching(customer: Customer, amount_cents: int) -> None:
     wallet = customer._wallet  # knows the customer has a wallet...
     wallet.cents -= amount_cents  # ...and that wallets hold raw cents
 
+
 def collect_payment(customer: Customer, amount_cents: int) -> None:
-    customer.pay(amount_cents)  # payment structure can change behind one contract
+    customer.pay(
+        amount_cents
+    )  # payment structure can change behind one contract
+
 
 customer = Customer(Wallet(500))
 collect_payment(customer, 200)
@@ -893,18 +953,23 @@ back into one `CountryPolicy` hierarchy. Then compose:
 ```python
 from typing import Protocol
 
+
 class LogWriter(Protocol):
     def write(self, message: str) -> None: ...
+
 
 class Logger:
     def __init__(self, writer: LogWriter) -> None:
         self._writer = writer
+
     def log(self, message: str) -> None:
         self._writer.write(message)
+
 
 class FilteredLogger:  # decorator: wraps any logger, adds one concern
     def __init__(self, logger, blocked_word: str) -> None:
         self._logger, self._blocked = logger, blocked_word
+
     def log(self, message: str) -> None:
         if self._blocked not in message:
             self._logger.log(message)
@@ -950,29 +1015,36 @@ class Root:
     def describe(self) -> list[str]:
         return []
 
+
 class Shape(Root):
     def describe(self) -> list[str]:
         return ["shape", *super().describe()]
+
 
 class Colored(Root):
     def describe(self) -> list[str]:
         return ["colored", *super().describe()]
 
+
 class ColoredShape(Shape, Colored):
     pass
+
 
 # Shape's lexical base is Root, but in this MRO super() reaches Colored:
 assert ColoredShape().describe() == ["shape", "colored"]
 
 from collections import UserDict
 
+
 class DoppelDict(dict):
     def __setitem__(self, key, value):
         super().__setitem__(key, [value, value])
 
+
 class DoppelDict2(UserDict):
     def __setitem__(self, key, value):
         super().__setitem__(key, [value, value])
+
 
 assert DoppelDict(one=1) == {"one": 1}  # dict.__init__ bypassed __setitem__
 assert DoppelDict2(one=1) == {"one": [1, 1]}  # UserDict routes through it
@@ -1040,6 +1112,7 @@ class Rectangle:
     def area(self) -> int:
         return self._width * self._height
 
+
 class Square(Rectangle):
     """Internally consistent -- and not a behavioral rectangle."""
 
@@ -1049,10 +1122,12 @@ class Square(Rectangle):
     def set_height(self, height: int) -> None:
         self._width = self._height = height
 
+
 def resize_for_banner(rectangle: Rectangle) -> None:
     rectangle.set_width(5)
     rectangle.set_height(4)
     assert rectangle.area == 20  # a postcondition rectangle clients rely on
+
 
 resize_for_banner(Rectangle())
 try:
@@ -1087,20 +1162,26 @@ the interface it requires; implementations need not import it.
 ```python
 from typing import Protocol
 
+
 class Notifier(Protocol):
     def notify(self, message: str) -> None: ...
+
 
 class BillingService:
     def __init__(self, notifier: Notifier) -> None:
         self._notifier = notifier
+
     def charge(self, amount_cents: int) -> None:
         self._notifier.notify(f"charged {amount_cents}")
+
 
 class SMSNotifier:  # knows nothing about Notifier
     def __init__(self) -> None:
         self.sent: list[str] = []
+
     def notify(self, message: str) -> None:
         self.sent.append(message)
+
 
 sms = SMSNotifier()
 BillingService(sms).charge(100)
@@ -1186,8 +1267,11 @@ class Stack[T]:
         self._items.append(item)
 
     def pop(self) -> T:
-        assert not self.is_empty  # precondition: an empty pop is a caller defect
+        assert (
+            not self.is_empty
+        )  # precondition: an empty pop is a caller defect
         return self._items.pop()
+
 
 stack: Stack[int] = Stack()
 stack.push(7)
@@ -1228,8 +1312,10 @@ Boundary translation preserves the cause without pretending to recover:
 class VendorTimeout(Exception):
     pass
 
+
 class InventoryUnavailable(RuntimeError):
     pass
+
 
 class VendorInventory:
     def reserve(self, sku: str) -> None:
@@ -1240,6 +1326,7 @@ class VendorInventory:
 
     def _client_reserve(self, sku: str) -> None:
         raise VendorTimeout()
+
 
 try:
     VendorInventory().reserve("SKU-1")
@@ -1312,8 +1399,10 @@ reasons.
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+
 class Port:
     is_open = False
+
 
 @contextmanager
 def opened(port: Port) -> Iterator[Port]:
@@ -1322,6 +1411,7 @@ def opened(port: Port) -> Iterator[Port]:
         yield port
     finally:
         port.is_open = False  # without finally, a body exception leaks the port
+
 
 port = Port()
 try:
@@ -1389,9 +1479,11 @@ class Widget:
     def __len__(self) -> int:
         return 7
 
+
 w = Widget()
 w.__len__ = lambda: 99  # an instance attribute named __len__ ...
 assert len(w) == 7  # ... is ignored: len() resolves __len__ on type(w)
+
 
 class Vector2D:
     def __init__(self, x: float, y: float) -> None:
@@ -1408,9 +1500,13 @@ class Vector2D:
         else:
             super().__setattr__(name, value)
 
+
 v = Vector2D(3.0, 4.0)
 v.x = 10.0
-assert v._coords == [10.0, 4.0]  # without __setattr__, v.x would shadow the storage
+assert v._coords == [
+    10.0,
+    4.0,
+]  # without __setattr__, v.x would shadow the storage
 ```
 
 ## 18. The Wrong Abstraction
@@ -1450,14 +1546,18 @@ different actors is not yet duplicated knowledge.
 ```python
 SALES_TAX_BASIS_POINTS = 725  # one policy, one authority
 
+
 def sales_tax_cents(subtotal_cents: int) -> int:
     return subtotal_cents * SALES_TAX_BASIS_POINTS // 10_000
+
 
 def invoice_total(subtotal_cents: int) -> int:
     return subtotal_cents + sales_tax_cents(subtotal_cents)
 
+
 def quote_total(subtotal_cents: int) -> int:
     return subtotal_cents + sales_tax_cents(subtotal_cents)
+
 
 assert invoice_total(10_000) == quote_total(10_000) == 10_725
 ```
@@ -1484,6 +1584,7 @@ class Greeting:  # rent not paid: a closure with ceremony
     def greet(self, name: str) -> str:
         return f"{self.greeting}! {name}"
 
+
 class ApiClient:  # rent paid: shared state plus the behavior protecting it
     def __init__(self, api_key: str) -> None:
         self._api_key = api_key
@@ -1491,6 +1592,7 @@ class ApiClient:  # rent paid: shared state plus the behavior protecting it
     def fetch_user(self, user_id: int) -> dict: ...
 
     def fetch_order(self, order_id: int) -> dict: ...
+
 
 assert Greeting("hola").greet("bob") == "hola! bob"
 ```
@@ -1548,11 +1650,14 @@ valuable policy is unreusable, and a device-flag parameter makes it worse:
 ```python
 from typing import Protocol
 
+
 class Reader(Protocol):
     def read(self) -> str: ...
 
+
 class Writer(Protocol):
     def write(self, character: str) -> None: ...
+
 
 def copy(reader: Reader, writer: Writer) -> None:
     while character := reader.read():
@@ -1599,17 +1704,23 @@ external technology replaceable at its adapter.
 from dataclasses import dataclass
 from typing import Protocol
 
+
 @dataclass(frozen=True)
 class QuoteResponse:
     total_cents: int
 
+
 class QuoteOutputPort(Protocol):  # inner circle declares the port
     def present(self, response: QuoteResponse) -> None: ...
 
-def quote_stay(nightly_cents: int, nights: int, output: QuoteOutputPort) -> None:
+
+def quote_stay(
+    nightly_cents: int, nights: int, output: QuoteOutputPort
+) -> None:
     if nights < 1:
         raise ValueError("a quote requires at least one night")
     output.present(QuoteResponse(nightly_cents * nights))
+
 
 class CollectingPresenter:  # outer circle imports and implements the inner contract
     def __init__(self) -> None:
@@ -1617,6 +1728,7 @@ class CollectingPresenter:  # outer circle imports and implements the inner cont
 
     def present(self, response: QuoteResponse) -> None:
         self.responses.append(response)
+
 
 presenter = CollectingPresenter()
 quote_stay(25_000, 3, presenter)
@@ -1720,15 +1832,24 @@ gather inputs, invoke the core, execute the effects.
 ```python
 from dataclasses import dataclass
 
+
 @dataclass(frozen=True)
 class ExpirationDecision:
     expired_user_ids: tuple[str, ...]
 
-def decide_expirations(last_paid_days: dict[str, int], cutoff_days: int) -> ExpirationDecision:
-    expired = tuple(uid for uid, age in sorted(last_paid_days.items()) if age > cutoff_days)
+
+def decide_expirations(
+    last_paid_days: dict[str, int], cutoff_days: int
+) -> ExpirationDecision:
+    expired = tuple(
+        uid for uid, age in sorted(last_paid_days.items()) if age > cutoff_days
+    )
     return ExpirationDecision(expired)
 
-assert decide_expirations({"a": 40, "b": 10}, cutoff_days=30) == ExpirationDecision(("a",))
+
+assert decide_expirations(
+    {"a": 40, "b": 10}, cutoff_days=30
+) == ExpirationDecision(("a",))
 ```
 
 The core supports exhaustive deterministic tests without mocks; the nearly
@@ -1754,16 +1875,25 @@ Command or Strategy, a generator is Iterator, a module is a Facade,
 ```python
 from collections.abc import Callable
 
+
 class PricedOrder:
-    def __init__(self, total_cents: int,
-                 promotion: Callable[["PricedOrder"], int] | None = None) -> None:
+    def __init__(
+        self,
+        total_cents: int,
+        promotion: Callable[["PricedOrder"], int] | None = None,
+    ) -> None:
         self.total_cents = total_cents
         self._promotion = promotion
+
     def due_cents(self) -> int:
-        return self.total_cents - (self._promotion(self) if self._promotion else 0)
+        return self.total_cents - (
+            self._promotion(self) if self._promotion else 0
+        )
+
 
 def fidelity_promo(order: PricedOrder) -> int:
     return order.total_cents // 20
+
 
 assert PricedOrder(10_000, fidelity_promo).due_cents() == 9_500
 ```
@@ -1830,9 +1960,12 @@ abstract:
 from abc import ABC, abstractmethod
 from typing import final
 
+
 class Importer(ABC):
     @final
-    def run(self, source: str) -> tuple[str, ...]:  # template: the invariant sequence
+    def run(
+        self, source: str
+    ) -> tuple[str, ...]:  # template: the invariant sequence
         records = tuple(self.parse(row) for row in source.splitlines())
         if not records:
             raise ValueError("import produced no records")
@@ -1841,9 +1974,11 @@ class Importer(ABC):
     @abstractmethod
     def parse(self, row: str) -> str: ...  # primitive operation
 
+
 class CsvImporter(Importer):
     def parse(self, row: str) -> str:
         return row.split(",", maxsplit=1)[0]
+
 
 assert CsvImporter().run("Ada,admin\nLin,reader") == ("Ada", "Lin")
 ```
@@ -1871,16 +2006,20 @@ configuration branch belongs in the factory, a pricing branch does not.
 import math
 from dataclasses import dataclass
 
+
 @dataclass(frozen=True)
 class Circle:
     radius: float
+
 
 @dataclass(frozen=True)
 class Rect:
     width: float
     height: float
 
+
 type Shape = Circle | Rect
+
 
 def area(shape: Shape) -> float:
     match shape:
@@ -1888,6 +2027,7 @@ def area(shape: Shape) -> float:
             return math.pi * radius**2
         case Rect(width, height):
             return width * height
+
 
 assert area(Rect(3.0, 4.0)) == 12.0
 ```
@@ -1929,20 +2069,26 @@ variable changes the result) proves a test cannot pass by accident.
 ```python
 from typing import Protocol
 
+
 class NoticeSender(Protocol):
     def deliver(self, account_id: str, message: str) -> None: ...
+
 
 class RenewalReminder:
     def __init__(self, sender: NoticeSender) -> None:
         self._sender = sender
+
     def send(self, account_id: str, days_remaining: int) -> None:
         self._sender.deliver(account_id, f"{days_remaining} days remain")
+
 
 class CollectingSender:
     def __init__(self) -> None:
         self.deliveries: list[tuple[str, str]] = []
+
     def deliver(self, account_id: str, message: str) -> None:
         self.deliveries.append((account_id, message))
+
 
 sender = CollectingSender()
 RenewalReminder(sender).send("acct-7", 3)
@@ -2069,12 +2215,17 @@ directly, since helper names resolve at call time:
 from collections import Counter
 from collections.abc import Iterable
 
-def most_common_words(lines: Iterable[str], *, limit: int) -> list[tuple[str, int]]:
+
+def most_common_words(
+    lines: Iterable[str], *, limit: int
+) -> list[tuple[str, int]]:
     """Rank whitespace-delimited words after folding to lowercase."""
     return Counter(extract_words(lines)).most_common(limit)
 
+
 def extract_words(lines: Iterable[str]) -> list[str]:
     return [word.lower() for line in lines for word in line.split()]
+
 
 assert most_common_words(["b a", "a"], limit=1) == [("a", 2)]
 ```
@@ -2178,9 +2329,11 @@ Why the result channel cannot stay implicit:
 from contextlib import redirect_stdout
 from io import StringIO
 
+
 def calculate() -> int:
     print("starting")  # the output channel
     return 2 + 2  # the value channel
+
 
 captured = StringIO()
 with redirect_stdout(captured):
@@ -2327,7 +2480,9 @@ import unicodedata
 
 composed, combining = "caf\u00e9", "cafe\u0301"
 assert composed != combining  # visually identical, different code points
-assert unicodedata.normalize("NFC", composed) == unicodedata.normalize("NFC", combining)
+assert unicodedata.normalize("NFC", composed) == unicodedata.normalize(
+    "NFC", combining
+)
 ```
 
 Security is mechanism-level, not review-time: bounded writes over unbounded
@@ -2352,8 +2507,10 @@ machinery:
 ```python
 LATE_FEE_CENTS_PER_DAY = 250
 
+
 def late_fee_cents(days_late: int) -> int:
     return 0 if days_late <= 0 else days_late * LATE_FEE_CENTS_PER_DAY
+
 
 assert late_fee_cents(3) == 750
 ```
@@ -2416,8 +2573,10 @@ class Rental:
         base = self.days * self.rate_cents
         return base * 9 // 10 if self.loyal else base
 
+
 def statement_line(rental: Rental) -> str:  # no longer envies Rental's fields
     return f"{rental.days} days: {rental.charge_cents()}"
+
 
 assert statement_line(Rental(5, 20, loyal=True)) == "5 days: 90"
 ```
