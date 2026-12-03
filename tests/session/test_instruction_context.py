@@ -1,5 +1,4 @@
 import hashlib
-from os.path import commonprefix
 
 import pytest
 
@@ -159,7 +158,9 @@ def test_independent_snapshots_share_instruction_prefix_not_baseline(tmp_path):
     reports = [first.message(), second.message()]
 
     # Cache reuse needs the large shared source before any session nonce.
-    assert len(commonprefix(reports)) >= len(rules)
+    prefix = reports[0][: len(rules)]
+    assert len(prefix) == len(rules)
+    assert reports[1].startswith(prefix)
     assert reports[0] != reports[1]
     first.rebase()
     assert first.message() not in reports

@@ -26,6 +26,16 @@ from clive.worker_thread import WorkerThread
 log = logging.getLogger(__name__)
 
 
+def _shared_prefix(values):
+    # Every value between these two shares their common prefix.
+    first = min(values, default="")
+    last = max(values, default="")
+    for index, (left, right) in enumerate(zip(first, last, strict=False)):
+        if left != right:
+            return first[:index]
+    return first
+
+
 class Completion:
     def __init__(self, label, value, partial, detail=""):
         self.label = label
@@ -48,9 +58,7 @@ class Proposal:
         self.limit = limit
         self.entries = self.matches[:limit]
         self.total = len(self.matches)
-        self.partial = os.path.commonprefix([
-            match.partial for match in self.matches
-        ])
+        self.partial = _shared_prefix([match.partial for match in self.matches])
 
     def token(self, characters):
         return "".join(characters[self.start : self.end])
