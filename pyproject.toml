@@ -1,0 +1,153 @@
+[project]
+name = "clive"
+version = "0.1.0"
+description = "A shell-like terminal interface for large language models"
+readme = "README.md"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE.md"]
+authors = [
+    { name = "Justin Van Winkle", email = "justin.vanwinkle@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "pygments>=2.20.0",
+]
+
+[dependency-groups]
+dev = [
+    "pyte>=0.8.2",
+    "pytest>=9.1.1",
+    "pytest-xdist>=3.8.0",
+    "ruff",
+    "ty",
+]
+
+[project.scripts]
+clive = "clive:main"
+
+[tool.pytest.ini_options]
+addopts = "-n 4"
+
+[tool.uv.build-backend]
+module-root = ""
+
+[tool.rumdl.MD013]
+line-length = 80
+reflow = true
+
+[tool.ruff]
+line-length = 80
+
+[tool.ruff.lint]
+preview = true
+explicit-preview-rules = true
+flake8-unused-arguments.ignore-variadic-names = true
+select = ["ALL", "ARG001", "ARG002", "ARG003"]
+unfixable = ["G"]
+ignore = [
+  "A",
+  "ANN",
+  "ARG002",
+  "ARG005",
+  "B017",
+  "BLE",
+  "C408",
+  "C901",
+  "COM812",
+  "CPY",
+  "D",
+  "DOC",
+  "E701",
+  "FIX004",
+  "N",
+  "PERF401",
+  "PLC0415",
+  "PLR0904",
+  "PLR0911",
+  "PLR0912",
+  "PLR0913",
+  "PLR0914",
+  "PLR0915",
+  "PLR0917",
+  "PLR1702",
+  "PLR2004",
+  "PLR6301",
+  "PLW",
+  "PT008",
+  "PT011",
+  "PT017",
+  "PT018",
+  "PTH",
+  "PYI041",
+  "RET504",
+  "RUF001",
+  "RUF012",
+  "RUF017",
+  "S101",
+  "S105",
+  "S106",
+  "S107",
+  "S310",
+  "S311",
+  "S404",
+  "S603",
+  "S606",
+  "S607",
+  "SIM103",
+  "SIM108",
+  "SIM110",
+  "SIM115",
+  "SIM117",
+  "SLF001",
+  "T201",
+  "TC",
+  "TD002",
+  "TD003",
+  "TRY002",
+  "TRY004",
+  "TRY300",
+  "TRY301",
+]
+
+[tool.ruff.lint.isort]
+force-single-line = true
+case-sensitive = false
+order-by-type = false
+force-sort-within-sections = false
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["ANN", "INP001", "PT009"]
+
+[tool.ruff.format]
+line-ending = "lf"
+preview = true
+skip-magic-trailing-comma = true
+
+[tool.ty.rules]
+possibly-missing-attribute = "error"
+unused-ignore-comment = "error"
+
+[tool.dead_code_finder]
+whitelist_function_patterns = [
+  "^test_",
+]
+whitelist_method_patterns = [
+  "^do_(DELETE|GET|POST)$",
+  "^https?_open$",
+  "^log_message$",
+  "^execute_value$",
+]
+whitelist_variable_patterns = [
+  "^INTERRUPT_KEY_BYTES$",
+]
+usage_decorators = ["override"]
+
+[tool.uv]
+package = true
+exclude-newer = "3 days"
+link-mode = "clone"
+required-version = ">=0.12.0"
+
+[build-system]
+requires = ["uv_build>=0.12.3,<0.13.0"]
+build-backend = "uv_build"

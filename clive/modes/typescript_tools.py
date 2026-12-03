@@ -1,0 +1,198 @@
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+from clive.constants import TYPESCRIPT_LANGUAGE_SERVER_VERSION
+from clive.constants import TYPESCRIPT_VERSION
+from clive.modes.lsp import LspError
+from clive.modes.managed import download_verified
+from clive.modes.managed import ManagedToolEnvironment
+from clive.modes.managed import platform_digest
+from clive.modes.managed import platform_directory
+from clive.modes.managed import remaining_seconds
+
+_BUN_DIGESTS = {
+    ("1.3.14", "darwin", "aarch64"): (
+        "d8b96221828ad6f97ac7ac0ab7e95872341af763001e8803e8267652c2652620"
+    ),
+    ("1.3.14", "darwin", "x64"): (
+        "4183df3374623e5bab315c547cfa0974533cd457d86b73b639f7a87974cd6633"
+    ),
+    ("1.3.14", "linux", "aarch64"): (
+        "a27ffb63a8310375836e0d6f668ae17fa8d8d18b88c37c821c65331973a19a3b"
+    ),
+    ("1.3.14", "linux", "x64"): (
+        "951ee2aee855f08595aeec6225226a298d3fea83a3dcd6465c09cbccdf7e848f"
+    ),
+}
+
+_PACKAGE_DOCUMENT = {
+    "dependencies": {
+        "typescript": TYPESCRIPT_VERSION,
+        "typescript-language-server": TYPESCRIPT_LANGUAGE_SERVER_VERSION,
+    }
+}
+
+_BUN_LOCK_DOCUMENT = {
+    "lockfileVersion": 1,
+    "configVersion": 1,
+    "workspaces": {"": {"dependencies": _PACKAGE_DOCUMENT["dependencies"]}},
+    "packages": {
+        "typescript": [
+            "typescript@5.9.3",
+            "",
+            {"bin": {"tsc": "bin/tsc", "tsserver": "bin/tsserver"}},
+            (
+                "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4v"
+                "KQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="
+            ),
+        ],
+        "typescript-language-server": [
+            "typescript-language-server@5.3.0",
+            "",
+            {"bin": {"typescript-language-server": "lib/cli.mjs"}},
+            (
+                "sha512-5puofxZHgFdAYtfNpmwCAvgtaYgg8wrUnH30m7Ze3QuguId5RNRadKASp"
+                "OpyDxTyUdAF51FjhTdjntLw/EuWcQ=="
+            ),
+        ],
+    },
+}
+_BUN_LOCK = json.dumps(_BUN_LOCK_DOCUMENT, indent=2) + "\n"
+
+
+class TypeScriptToolEnvironment(ManagedToolEnvironment):
+    def __init__(
+        self,
+        cache_root,
+        bun_version,
+        *,
+        install_timeout_seconds,
+        lock_poll_seconds,
+    ):
+        self._bun_version = bun_version
+        environment = platform_directory(
+            cache_root, "typescript", f"bun-{bun_version}"
+        )
+        self._bun_path = environment / "bun"
+        self._tools_path = environment / (
+            f"tsls-{TYPESCRIPT_LANGUAGE_SERVER_VERSION}-"
+            f"typescript-{TYPESCRIPT_VERSION}"
+        )
+        modules = self._tools_path / "node_modules"
+        self._server_path = (
+            modules / "typescript-language-server" / "lib" / "cli.mjs"
+        )
+        self._tsserver_path = modules / "typescript" / "lib" / "tsserver.js"
+        super().__init__(
+            self._bun_path,
+            "TypeScript tooling",
+            install_timeout_seconds,
+            lock_poll_seconds,
+        )
+
+    @property
+    def tsserver_path(self):
+        return self._tsserver_path
+
+    def command(self):
+        self.install()
+        return [str(self._bun_path), str(self._server_path), "--stdio"]
+
+    def _install(self, deadline):
+        print(
+            "Installing managed TypeScript tooling...",
+            file=sys.stderr,
+            flush=True,
+        )
+        if not self._bun_path.is_file():
+            asset, digest = _bun_asset(self._bun_version)
+            url = (
+                "https://github.com/oven-sh/bun/releases/download/"
+                f"bun-v{self._bun_version}/{asset}"
+            )
+            _install_bun(
+                url,
+                digest,
+                self._bun_path,
+                remaining_seconds(deadline, "TypeScript tooling"),
+            )
+        _install_typescript_tools(
+            self._bun_path,
+            self._tools_path,
+            remaining_seconds(deadline, "TypeScript tooling"),
+        )
+        print(
+            "Managed TypeScript tooling installed.", file=sys.stderr, flush=True
+        )
+
+    def _is_ready(self):
+        return (
+            self._bun_path.is_file()
+            and self._server_path.is_file()
+            and self._tsserver_path.is_file()
+        )
+
+
+def _bun_asset(version):
+    system, machine_architecture, digest = platform_digest(
+        _BUN_DIGESTS, version, "Bun"
+    )
+    return f"bun-{system}-{machine_architecture}.zip", digest
+
+
+def _install_bun(url, expected_digest, target, timeout):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as directory:
+        archive_path = Path(directory) / "bun.zip"
+        download_verified(url, expected_digest, archive_path, timeout, "Bun")
+        with zipfile.ZipFile(archive_path) as archive:
+            members = [
+                name for name in archive.namelist() if name.endswith("/bun")
+            ]
+            if len(members) != 1:
+                message = "Bun archive does not contain exactly one executable"
+                raise LspError(message)
+            installed = Path(directory) / "bun"
+            installed.write_bytes(archive.read(members[0]))
+        installed.chmod(0o755)
+        os.replace(installed, target)
+
+
+def _install_typescript_tools(bun_path, target, timeout):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as directory:
+        staging = Path(directory) / "tools"
+        staging.mkdir()
+        package_text = json.dumps(_PACKAGE_DOCUMENT, indent=2) + "\n"
+        (staging / "package.json").write_text(package_text)
+        (staging / "bun.lock").write_text(_BUN_LOCK)
+        try:
+            completed = subprocess.run(
+                [
+                    str(bun_path),
+                    "install",
+                    "--frozen-lockfile",
+                    "--ignore-scripts",
+                ],
+                cwd=staging,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as error:
+            message = f"TypeScript tooling install exceeded {timeout} seconds"
+            raise LspError(message) from error
+        if completed.returncode:
+            reason = completed.stderr.strip() or completed.stdout.strip()
+            message = f"could not install TypeScript tooling: {reason}"
+            raise LspError(message)
+        if target.exists():
+            shutil.rmtree(target)
+        os.replace(staging, target)

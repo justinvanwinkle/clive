@@ -1,0 +1,332 @@
+# Empty uses $XDG_CACHE_HOME/clive, falling back to ~/.cache/clive.
+session_root = ""
+system_prompt_file = "system_prompt.md"
+instruction_files = []
+# Ordered per-directory compatibility fallbacks after AGENTS.override.md/AGENTS.md.
+instruction_fallback_filenames = ["CLAUDE.md", "GEMINI.md", "CONTEXT.md"]
+provider = "codex"
+
+[model_aliases]
+# Short names for --model and /model. Targets may be aliases or provider/model.
+frontier = "astra"
+utility = "sonnet"
+cheap = "luna"
+opus = "anthropic/claude-opus-5-5"
+fable = "anthropic/claude-fable-5-1"
+sonnet = "anthropic/claude-sonnet-5-5"
+haiku = "anthropic/claude-haiku-5-5"
+sol = "codex/gpt-6.2-sol"
+terra = "codex/gpt-6.1-terra"
+luna = "codex/gpt-6-luna"
+astra = "codex/gpt-6.2-astra"
+sol-fast = "codex/gpt-6.2-sol@fast"
+terra-fast = "codex/gpt-6.1-terra@fast"
+luna-fast = "codex/gpt-6-luna@fast"
+astra-fast = "codex/gpt-6.2-astra@fast"
+sol-ultrafast = "codex/gpt-6.2-sol@ultrafast"
+astra-ultrafast = "codex/gpt-6.2-astra@ultrafast"
+wonder = "meta/muse-wonder-1.0"
+wonder-full = "meta/muse-wonder-full-1.0"
+
+[call]
+# Model selection is always explicit. Effort uses provider-neutral levels.
+reasoning_effort = "medium"
+timeout_seconds = 300
+
+[paste]
+# Small safe text stays inline; larger or non-text paste is command output.
+inline_max_bytes = 4096
+inline_max_lines = 10
+max_bytes = 67108864
+# Unbracketed bursts are heuristic; framed pastes take precedence.
+burst_gap_seconds = 0.01
+burst_min_bytes = 8
+burst_idle_seconds = 0.05
+receive_timeout_seconds = 30
+
+[clipboard]
+timeout_seconds = 5
+ai_read = true
+ai_write = true
+
+[timeouts]
+thread_shutdown_seconds = 5
+worker_startup_seconds = 30
+input_poll_seconds = 0.05
+escape_sequence_seconds = 0.03
+log_tail_poll_seconds = 0.1
+managed_lock_poll_seconds = 0.05
+git_status_seconds = 1
+cache_upgrade_seconds = 270
+
+[completion]
+# Maximum Git paths indexed, or directory entries examined outside Git.
+max_entries = 20000
+# Bound the Git ignore-rule lookup without delaying the editor thread.
+git_timeout_seconds = 5
+# Delay before retrying a failed model or effort catalog lookup.
+metadata_retry_seconds = 15.0
+
+[http]
+# Positive socket-wait timeout for streamed provider requests, in seconds.
+# Also limits how long after the first HTTP attempt a retry may start.
+# This is not a total response deadline.
+stream_socket_timeout_seconds = 300
+
+# One delay per retry, in seconds. An empty list disables retries.
+retry_delays_seconds = [0, 1, 5]
+
+[transport]
+# Prefer WebSockets for supported Responses endpoints. Other protocols use HTTP.
+# "http" disables WebSockets; "websocket" requires them on supported endpoints.
+mode = "auto"
+# Offer permessage-deflate with compression history retained between messages.
+# The server can decline compression or require history resets.
+websocket_compression = true
+websocket_compression_level = 4
+# HTTP compression applies only to endpoints with known request-codec support.
+# Codex and OpenAI Responses use zstd; other providers retain identity bodies.
+# Disabling also requests uncompressed HTTP responses.
+http_compression = true
+http_compression_level = 4
+websocket_connect_timeout_seconds = 20
+websocket_close_timeout_seconds = 5
+websocket_max_age_seconds = 3300
+websocket_max_message_bytes = 67108864
+
+[debug]
+# Record every outbound provider request under <session>/debug so the
+# prompt-cache prefix can be diffed turn by turn. Bodies are exact and
+# therefore as large as the requests themselves; disabling them keeps the
+# per-chunk digests and the first-changed-chunk report.
+record_requests = false
+record_bodies = true
+
+[ai]
+primary_name = "primary"
+secondary = []
+
+[airc]
+max_message_chars = 8000
+read_limit = 50
+
+[subagents]
+enabled = true
+max_active = 64
+# Zero disables the per-assignment tool-round limit.
+max_tool_rounds = 0
+timeout_seconds = 600
+seed_wait_seconds = 120
+seed_poll_seconds = 0.05
+
+[display]
+color = true
+waiting_indicator = true
+activity_frame_seconds = 0.25
+pygments_style = "one-dark"
+
+[display.colors]
+cyan = "#56B6C2"
+
+[display.waiting]
+baseline_rgb = [0, 0, 0]
+revival_seconds = 1800
+quiet_seconds = 0.5
+frame_seconds = 0.016666666666666666
+packet_width = 0.055555555555555556
+crossings_per_column = 0.1
+negligible_mode = 0.0001
+contrast = 1.4
+channel_exponents = [2.3, 0.95, 0.45]
+visible_channel = 8
+
+[tools]
+enabled = true
+max_rounds = 0
+shell_timeout_seconds = 120
+max_shell_output_bytes = 500000
+max_read_bytes = 200000
+install_timeout_seconds = 600
+max_background_jobs = 128
+
+[worktrees]
+# ws owns branch/worktree creation; Git owns commits and fast-forward merging.
+command = ["~/bin/ws"]
+timeout_seconds = 120
+
+[json_query]
+jaq_version = "3.1.1"
+install_timeout_seconds = 120
+timeout_seconds = 30
+max_output_bytes = 10000
+
+[ripgrep]
+version = "15.2.0"
+install_timeout_seconds = 120
+timeout_seconds = 30
+max_output_bytes = 1000000
+
+[mcps]
+
+[mcp.oauth]
+callback_poll_seconds = 1.0
+refresh_margin_seconds = 30.0
+
+[mcp.openai]
+apps_url = "https://chatgpt.com/backend-api/ps/mcp"
+timeout_seconds = 60
+
+[mcp.catalog]
+# Help refreshes older catalogs. Startup always checks connected servers.
+freshness_seconds = 3600.0
+# Bounds waiting for discovery or another refresh of the same server.
+timeout_seconds = 60.0
+
+[mcp.utility]
+# Independent, tool-free requests; invoked only for changed catalogs.
+provider = "codex"
+model = "gpt-6-luna"
+reasoning_effort = "low"
+timeout_seconds = 60.0
+
+[undo]
+max_bytes = 10485760
+
+[compaction]
+enabled = true
+target_tokens = 150000
+trigger_tokens = 400000
+max_chunk_tokens = 120000
+output_reserve_tokens = 16384
+input_reserve_tokens = 16384
+
+[doctor]
+timeout_seconds = 30
+
+[quotas]
+timeout_seconds = 10
+# Blend distinct lookback rates with the elapsed quota-window average.
+lookback_seconds = [900, 3600, 21600, 86400]
+# Thin older history when full, retaining its earliest and latest samples.
+history_max_samples = 2048
+
+[models]
+catalog_url = "https://models.dev/api.json"
+request_timeout_seconds = 20
+
+[models.context_windows]
+
+[providers]
+
+[python]
+command = ["ty", "server"]
+request_timeout_seconds = 60
+
+[[python.servers]]
+name = "ruff"
+command = ["ruff", "server"]
+diagnostics_kind = "pull"
+
+[typescript]
+bun_version = "1.3.14"
+install_timeout_seconds = 120
+request_timeout_seconds = 60
+
+[rust]
+analyzer_version = "2026-08-17.4"
+install_timeout_seconds = 120
+request_timeout_seconds = 60
+
+[go]
+go_version = "1.26.6"
+gopls_version = "0.23.0"
+install_timeout_seconds = 300
+request_timeout_seconds = 60
+build_progress_seconds = 5
+termination_timeout_seconds = 5
+
+[codex]
+endpoint = "https://chatgpt.com/backend-api/codex/responses"
+model = "sol"
+originator = "codex_cli_rs"
+reasoning_effort = "medium"
+
+[codex.oauth]
+issuer = "https://auth.openai.com"
+client_id = "app_EMoamEEZ73f0CkXaXp7hrann"
+callback_port = 1455
+originator = "codex_cli_rs"
+scope = "openid profile email offline_access"
+login_timeout_seconds = 300
+refresh_margin_seconds = 60
+
+[anthropic]
+authentication = "api_key"
+endpoint = "https://api.anthropic.com/v1/messages"
+model = "claude-sonnet-5-5"
+max_tokens = 64000
+
+[anthropic.thinking_budgets]
+# Legacy extended-thinking models use token budgets rather than adaptive effort.
+low = 1024
+medium = 4096
+high = 8192
+xhigh = 16384
+max = 32768
+
+[anthropic.oauth]
+# Browser authorization against the Claude subscription. The console redirect
+# page shows a code the user pastes back; no loopback callback server runs.
+# The console host answers token requests from the CLI user agent with 404;
+# the API host validates them.
+# Requests identify as the installed Claude Code; its version comes from
+# running this command with --version on first use.
+claude_command = ["claude"]
+authorize_url = "https://claude.ai/oauth/authorize"
+token_url = "https://api.anthropic.com/v1/oauth/token"
+redirect_uri = "https://console.anthropic.com/oauth/code/callback"
+client_id = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
+scope = "org:create_api_key user:profile user:inference"
+login_timeout_seconds = 300
+request_timeout_seconds = 30
+refresh_margin_seconds = 60
+
+[xai]
+enabled = true
+# API-key billing requires an explicit switch; subscription never falls back.
+authentication = "subscription"
+endpoint = "https://api.x.ai/v1/responses"
+model = "grok-4.7"
+reasoning_effort = "medium"
+
+[xai.oauth]
+device_authorization_url = "https://auth.x.ai/oauth2/device/code"
+token_url = "https://auth.x.ai/oauth2/token"
+client_id = "b1a00492-073a-47ea-816f-4c329264a828"
+scope = "openid profile email offline_access grok-cli:access api:access"
+login_timeout_seconds = 300
+request_timeout_seconds = 30
+refresh_margin_seconds = 120
+poll_interval_seconds = 5
+
+[meta]
+# API-key billing requires an explicit switch; subscription never falls back.
+# Subscription sign-in follows Muse Code: a Meta account device login is
+# exchanged at the mint endpoint for a Models API key scoped to that account.
+authentication = "subscription"
+endpoint = "https://api.meta.ai/v1/responses"
+model = "muse-wonder-full-1.0"
+reasoning_effort = "high"
+# Meta prefix caching is automatic. Request retention up to 24 hours;
+# the server may evict earlier. Use "in_memory" for the default window.
+prompt_cache_retention = "24h"
+
+[meta.oauth]
+device_authorization_url = "https://auth.meta.com/oidc/device/authorization/"
+token_url = "https://auth.meta.com/oidc/device/token/"
+mint_url = "https://api.meta.ai/muse-code/key"
+client_id = "1031625952748946"
+login_timeout_seconds = 300
+request_timeout_seconds = 30
+refresh_margin_seconds = 60
+poll_interval_seconds = 5
