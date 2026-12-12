@@ -8,7 +8,14 @@ from clive.providers.effort import resolve_effort
 @pytest.mark.parametrize("requested", CALL_EFFORT_LEVELS)
 @pytest.mark.parametrize("provider", ["codex", "openai"])
 @pytest.mark.parametrize(
-    "model", ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"]
+    "model",
+    [
+        "gpt-6-astra",
+        "gpt-6.1-sol",
+        "gpt-6.2-astra",
+        "gpt-6.2-sol",
+        "gpt-6.3-astra",
+    ],
 )
 def test_always_reasoning_gpt_maps_none_to_low(provider, model, requested):
     expected = "low" if requested == "none" else requested

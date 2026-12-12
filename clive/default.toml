@@ -18,11 +18,11 @@ haiku = "anthropic/claude-haiku-5-5"
 sol = "codex/gpt-6.2-sol"
 terra = "codex/gpt-6.1-terra"
 luna = "codex/gpt-6-luna"
-astra = "codex/gpt-6.2-astra"
+astra = "codex/gpt-6.3-astra"
 sol-fast = "codex/gpt-6.2-sol@fast"
 terra-fast = "codex/gpt-6.1-terra@fast"
 luna-fast = "codex/gpt-6-luna@fast"
-astra-fast = "codex/gpt-6.2-astra@fast"
+astra-fast = "codex/gpt-6.3-astra@fast"
 sol-ultrafast = "codex/gpt-6.2-sol@ultrafast"
 astra-ultrafast = "codex/gpt-6.2-astra@ultrafast"
 wonder = "meta/muse-wonder-1.0"
@@ -247,7 +247,7 @@ termination_timeout_seconds = 5
 
 [codex]
 endpoint = "https://chatgpt.com/backend-api/codex/responses"
-model = "sol"
+model = "astra"
 originator = "codex_cli_rs"
 reasoning_effort = "medium"
 

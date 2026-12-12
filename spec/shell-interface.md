@@ -720,9 +720,14 @@ and shared within a session.
   account in the JSON report has an unstarted Gemini weekly (`7d`) or five-hour
   (`5h`) window (`remaining_fraction >= 1`, or `100%` remaining with no active
   reset description), Clive exports that account's refresh token via
-  `agy-auth export --json` into a temporary directory, sends a minimal Cloud
-  Code Gemini request to start its window timer without switching the active
-  login, and re-runs `agy-auth usage --all --json` before parsing. Claude/GPT
+  `agy-auth export --json` into a temporary directory, discovers candidate
+  Gemini quota-group models from Cloud Code `:fetchAvailableModels` (preferring
+  the lightest listed Gemini model per family and falling back to
+  `AGY_TRIGGER_MODELS`), sends a minimal Cloud Code `:generateContent` request
+  to start its window timer without switching the active login, verifies via
+  `:retrieveUserQuotaSummary` that the Gemini window started (trying the next
+  candidate model if a `200` response did not start the window), and re-runs
+  `agy-auth usage --all --json` before parsing. Claude/GPT
   allowances from agy are omitted. Remaining percentages become used percentages
   for the ordinary progress bars, snapshots, and trend estimates. The subprocess
   uses `quotas.timeout_seconds`, receives no standard input, and captures JSON

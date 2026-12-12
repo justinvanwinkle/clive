@@ -796,7 +796,7 @@ def test_models_cli_default_filter_and_all(
         else ["codex/gpt-6.2-astra"]
     )
     assert "sol -> codex/gpt-6.2-sol" in aliases
-    assert "astra -> codex/gpt-6.2-astra" in aliases
+    assert "astra -> codex/gpt-6.3-astra" in aliases
     assert not any("anthropic/" in line for line in aliases)
     assert not (tmp_path / "sessions").exists()
 

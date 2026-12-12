@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -9,6 +10,7 @@ import tempfile
 from contextlib import suppress
 from datetime import datetime
 from datetime import UTC
+from http.client import HTTPException
 from pathlib import Path
 from statistics import median
 from typing import NamedTuple
@@ -24,6 +26,7 @@ from clive.constants import AGY_DEFAULT_PROJECT_ID
 from clive.constants import AGY_EXPORT_COMMAND
 from clive.constants import AGY_OAUTH_TOKEN_URL
 from clive.constants import AGY_QUOTA_COMMAND
+from clive.constants import AGY_THINKING_SUFFIX_RANK
 from clive.constants import AGY_TRIGGER_MODELS
 from clive.constants import AGY_USER_AGENT
 from clive.constants import AGY_WINDOW_DURATIONS
@@ -59,6 +62,8 @@ from clive.constants import ZAI_QUOTA_URL
 from clive.providers.http import external_http_response
 from clive.providers.meta_auth import MetaAuth
 from clive.session.rendering import style
+
+log = logging.getLogger(__name__)
 
 
 class QuotaObservation(NamedTuple):
@@ -319,7 +324,8 @@ class QuotaChecker:
             return False
         try:
             return bool(trigger(selectors))
-        except Exception:
+        except Exception as error:
+            log.warning("agy quota trigger failed: %s", error)
             return False
 
     def _trigger_agy_windows(self, selectors):
@@ -330,11 +336,13 @@ class QuotaChecker:
         project_id = _agy_default_project_id()
         triggered = False
         for refresh_token in refresh_tokens:
-            with suppress(Exception):
+            try:
                 if self._trigger_agy_account(
                     refresh_token, client_id, client_secret, project_id
                 ):
                     triggered = True
+            except Exception as error:
+                log.warning("agy quota trigger failed for account: %s", error)
         return triggered
 
     def _agy_oauth_client(self):
@@ -433,8 +441,8 @@ class QuotaChecker:
             _optional_string(assist.get("cloudaicompanionProject"))
             or project_id
         )
-        for model in AGY_TRIGGER_MODELS:
-            with suppress(Exception):
+        for model in self._agy_trigger_models(headers, resolved_project):
+            try:
                 self._post_json(
                     f"{AGY_CLOUDCODE_URL}:generateContent",
                     headers,
@@ -451,8 +459,59 @@ class QuotaChecker:
                         },
                     },
                 )
+            except (
+                HTTPException,
+                OSError,
+                RuntimeError,
+                TypeError,
+                ValueError,
+            ) as error:
+                log.warning(
+                    "agy trigger request failed model=%s: %s", model, error
+                )
+                continue
+            if self._agy_gemini_windows_started(headers, resolved_project):
                 return True
+            log.warning(
+                "agy trigger model=%s did not start Gemini quota window", model
+            )
         return False
+
+    def _agy_trigger_models(self, headers, resolved_project):
+        try:
+            payload = self._post_json(
+                f"{AGY_CLOUDCODE_URL}:fetchAvailableModels",
+                headers,
+                {"project": resolved_project},
+            )
+        except (
+            HTTPException,
+            OSError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+        ) as error:
+            log.warning("agy available-models lookup failed: %s", error)
+            return AGY_TRIGGER_MODELS
+        return _agy_trigger_model_candidates(payload)
+
+    def _agy_gemini_windows_started(self, headers, resolved_project):
+        try:
+            summary = self._post_json(
+                f"{AGY_CLOUDCODE_URL}:retrieveUserQuotaSummary",
+                headers,
+                {"project": resolved_project},
+            )
+        except (
+            HTTPException,
+            OSError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+        ) as error:
+            log.warning("agy quota-start verification failed: %s", error)
+            return True
+        return not _agy_groups_have_unstarted_gemini(summary.get("groups"))
 
     def _codex(self, provider, auth):
         credentials = auth.valid_credentials()
@@ -1147,36 +1206,144 @@ def _unstarted_agy_accounts(text):
         )
         if selector is None or selector in selectors:
             continue
-        for group in account.get("groups") or ():
-            if (
-                not isinstance(group, dict)
-                or group.get("name") != "Gemini Models"
-            ):
-                continue
-            for bucket in group.get("buckets") or ():
-                if not isinstance(bucket, dict):
-                    continue
-                duration = AGY_WINDOW_DURATIONS.get(
-                    bucket.get("window")
-                ) or AGY_WINDOW_DURATIONS.get(bucket.get("name"))
-                if duration in ("7d", "5h") and _agy_bucket_unstarted(bucket):
-                    selectors.append(selector)
-                    break
-            if selector in selectors:
-                break
+        if _agy_groups_have_unstarted_gemini(account.get("groups")):
+            selectors.append(selector)
     return tuple(selectors)
 
 
+def _agy_groups_have_unstarted_gemini(groups):
+    for group in groups or ():
+        if not isinstance(group, dict):
+            continue
+        name = group.get("name") or group.get("displayName")
+        if name != "Gemini Models":
+            continue
+        for bucket in group.get("buckets") or ():
+            if not isinstance(bucket, dict):
+                continue
+            duration = (
+                AGY_WINDOW_DURATIONS.get(bucket.get("window"))
+                or AGY_WINDOW_DURATIONS.get(bucket.get("name"))
+                or AGY_WINDOW_DURATIONS.get(bucket.get("displayName"))
+            )
+            if duration in ("7d", "5h") and _agy_bucket_unstarted(bucket):
+                return True
+    return False
+
+
 def _agy_bucket_unstarted(bucket):
+    description = _optional_string(bucket.get("description"))
     fraction = _number(bucket.get("remaining_fraction"))
+    if fraction is None:
+        fraction = _number(bucket.get("remainingFraction"))
     if fraction is not None:
-        return fraction >= 1.0
+        return fraction >= 1.0 and description is None
     remaining = _number(bucket.get("remaining_percent"))
-    return (
-        remaining is not None
-        and remaining >= 100.0
-        and _optional_string(bucket.get("description")) is None
-    )
+    return remaining is not None and remaining >= 100.0 and description is None
+
+
+def _agy_trigger_model_candidates(payload):
+    if not isinstance(payload, dict):
+        return AGY_TRIGGER_MODELS
+    models = payload.get("models")
+    models = models if isinstance(models, dict) else {}
+    grouped = payload.get("groupedModels")
+    grouped = grouped if isinstance(grouped, dict) else {}
+    by_family = {}
+    family_order = []
+    for model_id in reversed(_agy_sorted_model_ids(payload)):
+        if not _is_agy_gemini_model(model_id, models):
+            continue
+        family, rank = _agy_model_family_and_rank(model_id, grouped)
+        if family not in by_family:
+            family_order.append(family)
+            by_family[family] = (rank, model_id)
+        elif rank < by_family[family][0]:
+            by_family[family] = (rank, model_id)
+    for family, entry in grouped.items():
+        if family in by_family or not isinstance(family, str):
+            continue
+        candidate = _agy_grouped_model_candidate(family, entry, models)
+        if candidate is not None:
+            family_order.append(family)
+            by_family[family] = (0, candidate)
+    candidates = [by_family[family][1] for family in family_order]
+    for fallback in AGY_TRIGGER_MODELS:
+        if fallback not in candidates:
+            candidates.append(fallback)
+    return tuple(candidates)
+
+
+def _agy_sorted_model_ids(payload):
+    sorts = payload.get("agentModelSorts")
+    if not isinstance(sorts, list):
+        return []
+    result = []
+    for sort in sorts:
+        if not isinstance(sort, dict):
+            continue
+        groups = sort.get("groups")
+        if not isinstance(groups, list):
+            continue
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            model_ids = group.get("modelIds")
+            if not isinstance(model_ids, list):
+                continue
+            for model_id in model_ids:
+                if isinstance(model_id, str) and model_id:
+                    result.append(model_id)
+    return result
+
+
+def _is_agy_gemini_model(model_id, models):
+    if not isinstance(model_id, str) or not model_id:
+        return False
+    info = models.get(model_id)
+    if isinstance(info, dict):
+        provider = info.get("modelProvider")
+        api = info.get("apiProvider")
+        if provider is not None or api is not None:
+            return (
+                provider == "MODEL_PROVIDER_GOOGLE"
+                or api == "API_PROVIDER_GOOGLE_GEMINI"
+            )
+    return model_id.startswith("gemini-")
+
+
+def _agy_model_family_and_rank(model_id, grouped):
+    for family in grouped:
+        if isinstance(family, str) and model_id.startswith(f"{family}-"):
+            suffix = model_id[len(family) + 1 :]
+            return family, AGY_THINKING_SUFFIX_RANK.get(suffix, 99)
+    for suffix, rank in AGY_THINKING_SUFFIX_RANK.items():
+        token = f"-{suffix}"
+        if model_id.endswith(token):
+            return model_id[: -len(token)], rank
+    return model_id, 50
+
+
+def _agy_grouped_model_candidate(family, entry, models):
+    if not isinstance(entry, dict):
+        return None
+    levels = entry.get("supportedThinkingLevels")
+    suffixes = []
+    if isinstance(levels, list):
+        for level in levels:
+            if not isinstance(level, dict):
+                continue
+            suffix = _optional_string(level.get("thinkingSuffix"))
+            if suffix is not None:
+                suffixes.append(suffix)
+    suffixes.sort(key=lambda item: AGY_THINKING_SUFFIX_RANK.get(item, 99))
+    candidates = [f"{family}-{suffix}" for suffix in suffixes] or [family]
+    for candidate in candidates:
+        if (not models or candidate in models) and _is_agy_gemini_model(
+            candidate, models
+        ):
+            return candidate
+    return None
 
 
 def discover_agy_oauth_client(raw):

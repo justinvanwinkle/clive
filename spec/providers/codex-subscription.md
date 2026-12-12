@@ -48,11 +48,14 @@ Status: IMPLEMENTED
   rejects zstd request bodies. Clive advertises and decodes zstd OAuth
   responses.
 - Clive sends ordinary shell input to the OpenAI Responses-compatible Codex
-  endpoint using the `gpt-6.2-sol` model with medium reasoning effort.
-- The `sol` and `astra` aliases select `gpt-6.2-sol` and `gpt-6.2-astra`.
-  GPT-6.2 Astra and Sol support low, medium, high, xhigh, and max reasoning
-  effort. A request for none maps to low. Older explicit model IDs retain
-  their effort support. Model metadata does not establish account access.
+  endpoint using `gpt-6.3-astra` with medium reasoning effort by default.
+- The `sol` and `astra` aliases select `gpt-6.2-sol` and `gpt-6.3-astra`.
+  `astra-fast` selects GPT-6.3 Astra; `astra-ultrafast` stays on GPT-6.2
+  Astra because OpenAI does not list Ultrafast support for GPT-6.3 Astra.
+  GPT-6.3 Astra and GPT-6.2 Astra and Sol support low, medium, high, xhigh,
+  and max reasoning effort. A request for none maps to low. Older explicit
+  model IDs retain their effort support. Model metadata does not establish
+  account access.
 - Append `@fast` or `@ultrafast` to a Codex model ID to request the Fast or
   Ultra Fast service tier. Clive keeps the suffix in the selected model ID so
   switching and resuming preserve the choice. It uses the base model's

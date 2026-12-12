@@ -245,7 +245,17 @@ AGY_USER_AGENT = (
     "antigravity/cli/1.4.5 "
     "(agy-auth; os_type=linux; arch=amd64; auth_method=consumer)"
 )
-AGY_TRIGGER_MODELS = ("gemini-2.5-flash-lite", "gemini-3.8-flash-low")
+AGY_TRIGGER_MODELS = (
+    "gemini-4-hydrogen-low",
+    "gemini-4-carbon-low",
+    "gemini-4-neon-low",
+)
+AGY_THINKING_SUFFIX_RANK = MappingProxyType({
+    "low": 0,
+    "medium": 1,
+    "high": 2,
+    "xhigh": 3,
+})
 CODEX_QUOTA_URL = "https://chatgpt.com/backend-api/wham/usage"
 CODEX_RESERVE_LIMIT_NAME = "gpt-reserve"
 CODEX_RESET_CREDITS_URL = (
@@ -1276,6 +1286,7 @@ OPENAI_STANDARD_REASONING_MODELS = frozenset({
     "gpt-6.1-sol",
     "gpt-6.2-astra",
     "gpt-6.2-sol",
+    "gpt-6.3-astra",
 })
 # Verified release limits supplement models.dev until it lists these models.
 # https://developers.openai.com/api/docs/models

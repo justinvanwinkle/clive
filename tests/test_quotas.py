@@ -5,6 +5,8 @@ import sys
 from datetime import datetime
 from datetime import timedelta
 from datetime import UTC
+from email.message import Message
+from urllib.error import HTTPError
 
 import pyte
 import pytest
@@ -515,6 +517,57 @@ def test_google_quota_triggers_unstarted_gemini_windows_and_refreshes(
             payload = {"access_token": "tok-123"}
         elif request.full_url.endswith(":loadCodeAssist"):
             payload = {"cloudaicompanionProject": "aicode-consumers"}
+        elif request.full_url.endswith(":fetchAvailableModels"):
+            payload = {
+                "agentModelSorts": [
+                    {
+                        "groups": [
+                            {
+                                "modelIds": [
+                                    "gemini-4-neon-high",
+                                    "gemini-4-neon-low",
+                                    "gemini-4-carbon-high",
+                                    "gemini-4-carbon-low",
+                                    "gemini-4-hydrogen-high",
+                                    "gemini-4-hydrogen-low",
+                                    "claude-sonnet-5-5-low",
+                                ]
+                            }
+                        ]
+                    }
+                ],
+                "models": {
+                    "gemini-2.5-flash-lite": {
+                        "modelProvider": "MODEL_PROVIDER_GOOGLE"
+                    },
+                    "gemini-4-hydrogen-low": {
+                        "modelProvider": "MODEL_PROVIDER_GOOGLE"
+                    },
+                    "claude-sonnet-5-5-low": {
+                        "modelProvider": "MODEL_PROVIDER_ANTHROPIC"
+                    },
+                },
+            }
+        elif request.full_url.endswith(":retrieveUserQuotaSummary"):
+            payload = {
+                "groups": [
+                    {
+                        "displayName": "Gemini Models",
+                        "buckets": [
+                            {
+                                "window": "weekly",
+                                "remainingFraction": 0.9999,
+                                "description": "started",
+                            },
+                            {
+                                "window": "5h",
+                                "remainingFraction": 0.9997,
+                                "description": "started",
+                            },
+                        ],
+                    }
+                ]
+            }
         else:
             payload = {"response": {"candidates": [{"content": {}}]}}
         return FakeResponse(json.dumps(payload).encode("utf-8"))
@@ -531,7 +584,16 @@ def test_google_quota_triggers_unstarted_gemini_windows_and_refreshes(
         "acct_active",
         "acct_idle",
     ]
-    assert len(requests_seen) == 6
+    generated_models = [
+        json.loads(body)["model"]
+        for url, body in requests_seen
+        if url.endswith(":generateContent")
+    ]
+    assert generated_models == [
+        "gemini-4-hydrogen-low",
+        "gemini-4-hydrogen-low",
+    ]
+    assert len(requests_seen) == 10
     assert result.as_dict()["windows"] == [
         {
             "label": "Gemini 7d",
@@ -554,6 +616,179 @@ def test_google_quota_triggers_unstarted_gemini_windows_and_refreshes(
             ],
         },
     ]
+
+
+def test_google_quota_trigger_retries_next_model_when_window_stays_unstarted(
+    monkeypatch,
+):
+    monkeypatch.setenv("AGY_AUTH_CLIENT_ID", "test-client-id")
+    monkeypatch.setenv("AGY_AUTH_CLIENT_SECRET", "test-client-secret")
+    models_tried = []
+
+    def open_request(request, timeout):
+        assert timeout == 3
+        url = request.full_url
+        if url.endswith("/token"):
+            payload = {"access_token": "tok-123"}
+        elif url.endswith(":loadCodeAssist"):
+            payload = {"cloudaicompanionProject": "aicode-consumers"}
+        elif url.endswith(":fetchAvailableModels"):
+            payload = {
+                "agentModelSorts": [
+                    {
+                        "groups": [
+                            {
+                                "modelIds": [
+                                    "gemini-5-pro-low",
+                                    "gemini-5-free-low",
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            }
+        elif url.endswith(":generateContent"):
+            body = json.loads(request.data.decode("utf-8"))
+            models_tried.append(body["model"])
+            payload = {"response": {"candidates": [{"content": {}}]}}
+        elif url.endswith(":retrieveUserQuotaSummary"):
+            started = len(models_tried) >= 2
+            bucket = (
+                {
+                    "window": "5h",
+                    "remainingFraction": 0.9999,
+                    "description": "started",
+                }
+                if started
+                else {"window": "5h", "remainingFraction": 1}
+            )
+            payload = {
+                "groups": [
+                    {"displayName": "Gemini Models", "buckets": [bucket]}
+                ]
+            }
+        else:
+            pytest.fail(f"unexpected URL {url}")
+        return FakeResponse(json.dumps(payload).encode("utf-8"))
+
+    checker = QuotaChecker(timeout_seconds=3, opener=open_request)
+    assert checker._trigger_agy_account(
+        "rt-1", "test-client-id", "test-client-secret", "default-cli-project"
+    )
+    assert models_tried == ["gemini-5-free-low", "gemini-5-pro-low"]
+
+
+def test_google_quota_trigger_falls_back_when_model_discovery_fails(
+    monkeypatch,
+):
+    monkeypatch.setenv("AGY_AUTH_CLIENT_ID", "test-client-id")
+    monkeypatch.setenv("AGY_AUTH_CLIENT_SECRET", "test-client-secret")
+    models_tried = []
+
+    def open_request(request, timeout):
+        assert timeout == 3
+        url = request.full_url
+        if url.endswith("/token"):
+            payload = {"access_token": "tok-123"}
+        elif url.endswith(":loadCodeAssist"):
+            payload = {"cloudaicompanionProject": "aicode-consumers"}
+        elif url.endswith(":fetchAvailableModels"):
+            raise HTTPError(url, 503, "unavailable", hdrs=Message(), fp=None)
+        elif url.endswith(":generateContent"):
+            body = json.loads(request.data.decode("utf-8"))
+            models_tried.append(body["model"])
+            payload = {"response": {"candidates": [{"content": {}}]}}
+        elif url.endswith(":retrieveUserQuotaSummary"):
+            payload = {
+                "groups": [
+                    {
+                        "displayName": "Gemini Models",
+                        "buckets": [
+                            {
+                                "window": "5h",
+                                "remainingFraction": 0.9999,
+                                "description": "started",
+                            }
+                        ],
+                    }
+                ]
+            }
+        else:
+            pytest.fail(f"unexpected URL {url}")
+        return FakeResponse(json.dumps(payload).encode("utf-8"))
+
+    checker = QuotaChecker(timeout_seconds=3, opener=open_request)
+    assert checker._trigger_agy_account(
+        "rt-1", "test-client-id", "test-client-secret", "default-cli-project"
+    )
+    assert models_tried == ["gemini-4-hydrogen-low"]
+
+
+def test_google_quota_trigger_uses_grouped_models_without_sorts(monkeypatch):
+    monkeypatch.setenv("AGY_AUTH_CLIENT_ID", "test-client-id")
+    monkeypatch.setenv("AGY_AUTH_CLIENT_SECRET", "test-client-secret")
+    models_tried = []
+
+    def open_request(request, timeout):
+        assert timeout == 3
+        url = request.full_url
+        if url.endswith("/token"):
+            payload = {"access_token": "tok-123"}
+        elif url.endswith(":loadCodeAssist"):
+            payload = {"cloudaicompanionProject": "aicode-consumers"}
+        elif url.endswith(":fetchAvailableModels"):
+            payload = {
+                "groupedModels": {
+                    "claude-opus-5-5": {
+                        "supportedThinkingLevels": [{"thinkingSuffix": "low"}]
+                    },
+                    "gemini-5-mini": {
+                        "supportedThinkingLevels": [
+                            {"thinkingSuffix": "high"},
+                            {"thinkingSuffix": "low"},
+                        ]
+                    },
+                },
+                "models": {
+                    "claude-opus-5-5-low": {
+                        "modelProvider": "MODEL_PROVIDER_ANTHROPIC"
+                    },
+                    "gemini-5-mini-high": {
+                        "modelProvider": "MODEL_PROVIDER_GOOGLE"
+                    },
+                    "gemini-5-mini-low": {
+                        "modelProvider": "MODEL_PROVIDER_GOOGLE"
+                    },
+                },
+            }
+        elif url.endswith(":generateContent"):
+            body = json.loads(request.data.decode("utf-8"))
+            models_tried.append(body["model"])
+            payload = {"response": {"candidates": [{"content": {}}]}}
+        elif url.endswith(":retrieveUserQuotaSummary"):
+            payload = {
+                "groups": [
+                    {
+                        "displayName": "Gemini Models",
+                        "buckets": [
+                            {
+                                "window": "5h",
+                                "remainingFraction": 0.9999,
+                                "description": "started",
+                            }
+                        ],
+                    }
+                ]
+            }
+        else:
+            pytest.fail(f"unexpected URL {url}")
+        return FakeResponse(json.dumps(payload).encode("utf-8"))
+
+    checker = QuotaChecker(timeout_seconds=3, opener=open_request)
+    assert checker._trigger_agy_account(
+        "rt-1", "test-client-id", "test-client-secret", "default-cli-project"
+    )
+    assert models_tried == ["gemini-5-mini-low"]
 
 
 @pytest.mark.parametrize(
