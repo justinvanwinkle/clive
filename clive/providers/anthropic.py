@@ -16,6 +16,7 @@ from clive.providers.client import SwitchableProvider
 from clive.providers.client import validate_response_format
 from clive.providers.content import encoded_image
 from clive.providers.effort import anthropic_thinking_mode
+from clive.providers.effort import requires_between_tools_for_none
 from clive.providers.effort import resolve_effort
 from clive.providers.events import ContentEvents
 from clive.providers.http import iter_server_sent_events
@@ -463,7 +464,7 @@ def _thinking_settings(model, effort, max_tokens, budgets):
         raise ValueError(message)
     effort = resolve_effort("anthropic", model, effort)
     if effort == "none":
-        if "sonnet-5-5" in model.lower().replace(".", "-"):
+        if requires_between_tools_for_none(model):
             # This model rejects disabled. Without tools, between_tools has
             # no thinking phase and low keeps its native effort valid.
             return {"type": "between_tools"}, "low"

@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 from clive.constants import CLIVE_TOOLS_SIGIL
@@ -20,9 +21,12 @@ class PathDisplay:
             (str(Path(tools_root)), CLIVE_TOOLS_SIGIL),
         )
         # Longest first, so a root nested inside another still wins.
-        self._roots = sorted(roots, key=lambda pair: -len(pair[0]))
+        self._sigils = dict(roots)
+        ordered = sorted(self._sigils, key=len, reverse=True)
+        pattern = "|".join(re.escape(root) for root in ordered)
+        self._root = re.compile(
+            rf"""(?<![\w./-])(?:{pattern})(?=$|[/\s'"`,:;)\]}}])"""
+        )
 
     def shorten(self, text):
-        for root, sigil in self._roots:
-            text = text.replace(root, sigil)
-        return text
+        return self._root.sub(lambda match: self._sigils[match[0]], text)

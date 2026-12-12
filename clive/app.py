@@ -79,6 +79,7 @@ from clive.providers.codex_auth import CredentialStore
 from clive.providers.codex_model import split_codex_model
 from clive.providers.effort import anthropic_thinking_mode
 from clive.providers.effort import closest_effort
+from clive.providers.effort import requires_between_tools_for_none
 from clive.providers.effort import resolve_effort
 from clive.providers.effort import supported_efforts
 from clive.providers.general import ApiKeyAuth
@@ -1784,7 +1785,7 @@ def _create_provider(
         if provider == ANTHROPIC_PROVIDER:
             if anthropic_thinking_mode(model) == "budget":
                 return ()
-            if "sonnet-5-5" in model.lower().replace(".", "-"):
+            if requires_between_tools_for_none(model):
                 return tuple(level for level in options if level != "none")
         return options
 

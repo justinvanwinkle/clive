@@ -1,5 +1,8 @@
 import re
 
+from clive.constants import CODEX_PROVIDER
+from clive.providers.codex_model import split_codex_model
+
 _ALIAS_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*\Z")
 
 
@@ -47,8 +50,15 @@ def resolve_aliases(aliases, providers):
             if "/" in target:
                 resolved[current] = target
                 break
-            current = target
+            current, _ = split_codex_model(target)
         target = resolved[current]
-        for alias in chain:
+        for alias in reversed(chain):
+            reference = aliases[alias]
+            if "/" not in reference and "@" in reference:
+                provider, _, model = target.partition("/")
+                if provider == CODEX_PROVIDER:
+                    base, _ = split_codex_model(model)
+                    suffix = reference.rpartition("@")[2]
+                    target = f"{provider}/{base}@{suffix}"
             resolved[alias] = target
     return resolved
