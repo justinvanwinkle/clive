@@ -126,6 +126,7 @@ def local_model(provider, model, endpoint):
         "reasoning_effort": "low",
         "max_tokens": 4096,
         "originator": "clive-test",
+        "responses_beta": "response-test",
     }
     options = {
         "retry_delays_seconds": (0,),
@@ -134,7 +135,11 @@ def local_model(provider, model, endpoint):
     }
     if provider == "anthropic":
         implementation = Anthropic(
-            LocalAuth(), common, "Shared instructions", **options
+            LocalAuth(),
+            common,
+            "Shared instructions",
+            api_version="test",
+            **options,
         )
     else:
         implementation = Codex(

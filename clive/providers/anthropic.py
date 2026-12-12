@@ -65,6 +65,7 @@ class Anthropic(SwitchableProvider):
         config,
         system_prompt,
         *,
+        api_version,
         retry_delays_seconds,
         timeout_seconds,
         provider=ANTHROPIC_PROVIDER,
@@ -77,6 +78,7 @@ class Anthropic(SwitchableProvider):
             auth, provider, config, client, uses_config_effort=False
         )
         self._thinking_budgets = thinking_budgets
+        self._api_version = api_version
         self._system_prompt = system_prompt
         self._retry_delays_seconds = retry_delays_seconds
         self._timeout_seconds = timeout_seconds
@@ -154,7 +156,7 @@ class Anthropic(SwitchableProvider):
             self._client = MessagesClient(
                 self._config["endpoint"],
                 {
-                    "anthropic-version": "2023-06-01",
+                    "anthropic-version": self._api_version,
                     "User-Agent": f"clive/{version('clive')}",
                 },
                 retry_delays_seconds=self._retry_delays_seconds,
@@ -382,7 +384,7 @@ class MessagesClient(StreamingClient):
 
 
 def claude_subscription_client(
-    endpoint,
+    settings,
     auth,
     *,
     retry_delays_seconds,
@@ -400,19 +402,14 @@ def claude_subscription_client(
     # Every header Claude Code 2.1.281 sends, as captured from the CLI.
     # Authorization and User-Agent come from the auth object per request.
     return MessagesClient(
-        _oauth_endpoint(endpoint),
+        _oauth_endpoint(settings.endpoint),
         {
-            "anthropic-version": "2023-06-01",
+            "anthropic-version": settings.api_version,
             "Accept": "application/json",
             "Accept-Encoding": "zstd",
-            "anthropic-beta": (
-                "claude-code-20250219,oauth-2025-04-20,"
-                "interleaved-thinking-2025-05-14,"
-                "thinking-token-count-2026-05-13,"
-                "context-management-2025-06-27,"
-                "prompt-caching-scope-2026-01-05,effort-2025-11-24,"
-                "dangerous-tool-use-2026-09-03,afk-mode-2026-01-31,"
-                "extended-cache-ttl-2025-04-11"
+            "anthropic-beta": ",".join(
+                settings.oauth_beta if token == "{oauth_beta}" else token
+                for token in settings.beta
             ),
             "anthropic-dangerous-direct-browser-access": "true",
             "x-app": "cli",

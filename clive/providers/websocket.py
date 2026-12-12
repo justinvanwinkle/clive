@@ -12,7 +12,6 @@ from urllib.parse import urlsplit
 from urllib.parse import urlunsplit
 
 from clive.constants import LOOPBACK_HOSTS
-from clive.constants import WEBSOCKET_RESPONSES_BETA
 from clive.constants import WEBSOCKET_TERMINAL_EVENTS
 from clive.constants import WEBSOCKET_UNSUPPORTED_STATUSES
 from clive.providers.content import replay_output_item
@@ -185,7 +184,9 @@ class ResponsesWebSocketClient:
                     if key.lower() == "openai-beta":
                         continue
                     request_headers[key] = value
-                request_headers["OpenAI-Beta"] = WEBSOCKET_RESPONSES_BETA
+                request_headers["OpenAI-Beta"] = self._options[
+                    "websocket_responses_beta"
+                ]
                 phase = "acquiring_connection"
                 connection = self._acquire(request_headers, interruption)
                 check_cancelled(cancel)

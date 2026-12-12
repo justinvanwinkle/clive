@@ -31,7 +31,6 @@ from uuid import uuid4
 from clive.constants import LOOPBACK_HOSTS
 from clive.constants import MCP_AUTH_FILENAME
 from clive.constants import MCP_CLIENT_NAME
-from clive.constants import MCP_PROTOCOL_VERSION
 from clive.constants import NONINTERACTIVE_PAGER_ENVIRONMENT
 from clive.constants import PREFIX_LOG_FILENAME
 from clive.constants import TOOL_KEY_FIELD
@@ -630,10 +629,12 @@ class StreamableHttpTransport:
         auth_store,
         *,
         oauth_config,
+        protocol_version,
         subscription_auth=None,
         force_login=False,
     ):
         _validate_url(url)
+        self._protocol_version = protocol_version
         self._url = url
         header_user_agent = None
         self._headers = {}
@@ -813,7 +814,7 @@ class StreamableHttpTransport:
         headers = {
             "Accept": "application/json, text/event-stream",
             "Content-Type": "application/json",
-            "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
+            "MCP-Protocol-Version": self._protocol_version,
             "User-Agent": self._user_agent,
             **self._headers,
         }
@@ -931,13 +932,13 @@ class McpRequest:
 
 
 class McpConnection:
-    def __init__(self, transport, timeout_seconds, cancel):
+    def __init__(self, transport, timeout_seconds, cancel, *, protocol_version):
         self._transport = transport
         self._timeout = timeout_seconds
         result = self.request(
             "initialize",
             {
-                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "protocolVersion": protocol_version,
                 "capabilities": {},
                 "clientInfo": {
                     "name": MCP_CLIENT_NAME,
@@ -1137,6 +1138,7 @@ class McpConnections:
         shutdown,
         shutdown_timeout_seconds,
         oauth_config,
+        protocol_version,
         catalog_ready,
         subscription_auths=None,
     ):
@@ -1152,6 +1154,7 @@ class McpConnections:
         self._reconnects = {}
         self._shutdown = shutdown
         self._oauth_config = dict(oauth_config)
+        self._protocol_version = protocol_version
         self._subscription_auths = dict(subscription_auths or {})
         self._shutdown_timeout_seconds = shutdown_timeout_seconds
         self._statuses = {}
@@ -1197,6 +1200,7 @@ class McpConnections:
                 self._shutdown,
                 shutdown_timeout_seconds=self._shutdown_timeout_seconds,
                 oauth_config=self._oauth_config,
+                protocol_version=self._protocol_version,
                 subscription_auth=self._subscription_auths.get(server_name),
                 force_login=force_login,
             )
@@ -1574,6 +1578,7 @@ def _connect(
     *,
     shutdown_timeout_seconds,
     oauth_config,
+    protocol_version,
     subscription_auth=None,
     force_login=False,
 ):
@@ -1600,11 +1605,14 @@ def _connect(
             timeout,
             store,
             oauth_config=oauth_config,
+            protocol_version=protocol_version,
             subscription_auth=subscription_auth,
             force_login=force_login,
         )
     try:
-        return McpConnection(transport, timeout, scope)
+        return McpConnection(
+            transport, timeout, scope, protocol_version=protocol_version
+        )
     except BaseException:
         transport.close()
         raise

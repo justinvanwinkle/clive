@@ -398,7 +398,18 @@ and shared within a session.
   it. A role can instead target a different alias or qualified model directly.
 - Provider `model` settings accept short aliases and resolve them after all
   configuration layers merge. An alias must target that same provider;
-  other values remain literal model IDs. The default Codex model is `sol`.
+  other values remain literal model IDs. See `[codex].model` in
+  `clive/default.toml` for the packaged selection.
+- `[models.provider_aliases]` maps local provider IDs to catalog IDs for
+  listings and metadata lookups. Entries merge by local ID. Each lookup
+  applies one mapping and leaves unmapped IDs unchanged. Both IDs must be
+  nonblank strings. This does not change the provider used for requests.
+- Set API versions and beta headers in the provider, transport, MCP and
+  quota sections of `clive/default.toml` or override them in user or project
+  configuration. Version and beta tokens must contain only visible ASCII
+  without spaces. The Anthropic beta list must be nonempty. Quota API
+  versions must start with an ASCII letter or digit and may contain ASCII
+  letters, digits, dots, hyphens and underscores.
 - `clive models` also prints configured aliases and their qualified targets
   in a separate section. A provider argument filters both catalog entries
   and aliases. Aliases remain visible even if their target is absent from

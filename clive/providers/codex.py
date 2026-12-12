@@ -26,7 +26,7 @@ class Codex(SwitchableProvider):
         client = ResponsesClient(
             config["endpoint"],
             {
-                "OpenAI-Beta": "responses=v1",
+                "OpenAI-Beta": config["responses_beta"],
                 "originator": config["originator"],
                 "User-Agent": f"clive/{version('clive')}",
                 **affinity_headers,

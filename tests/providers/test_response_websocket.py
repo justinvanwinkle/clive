@@ -145,6 +145,7 @@ def test_codex_real_history_uses_incremental_continuation(transport_options):
             {
                 "endpoint": endpoint,
                 "originator": "test",
+                "responses_beta": "response-test",
                 "model": "test",
                 "reasoning_effort": "low",
             },

@@ -194,6 +194,12 @@ def _load_config_settings(
         system_prompt = ""
     _validate_transport_config(document["transport"])
     _validate_general_providers(document)
+    _validate_api_versions(document)
+    _require_string_table(document["models"], "models", "provider_aliases")
+    for alias, target in document["models"]["provider_aliases"].items():
+        if not alias.strip() or not target.strip():
+            message = "models.provider_aliases requires nonblank IDs"
+            raise ValueError(message)
     _validate_model_context_windows(document)
     _validate_subscription_provider(document, ANTHROPIC_PROVIDER, ())
     _validate_subscription_provider(
@@ -454,6 +460,35 @@ def is_builtin_provider(config, name):
     )
 
 
+def _validate_api_versions(document):
+    for key in ("agy_api_version", "xai_api_version"):
+        if not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._-]*", document["quotas"][key]
+        ):
+            message = f"quotas.{key} must be a single API version segment"
+            raise ValueError(message)
+
+    _require_string_list(document["anthropic"], "anthropic", "beta")
+    for key, value in (
+        ("anthropic.api_version", document["anthropic"]["api_version"]),
+        ("anthropic.oauth_beta", document["anthropic"]["oauth_beta"]),
+        ("codex.responses_beta", document["codex"]["responses_beta"]),
+        ("mcp.protocol_version", document["mcp"]["protocol_version"]),
+        (
+            "mcp.openai.protocol_version",
+            document["mcp"]["openai"]["protocol_version"],
+        ),
+        (
+            "transport.websocket_responses_beta",
+            document["transport"]["websocket_responses_beta"],
+        ),
+        *(("anthropic.beta", token) for token in document["anthropic"]["beta"]),
+    ):
+        if not re.fullmatch(r"[!-~]+", value):
+            message = f"{key} requires non-empty printable ASCII without spaces"
+            raise ValueError(message)
+
+
 def _validate_model_context_windows(document):
     available = provider_names(document)
     for qualified_model, context_window in document["models"][
@@ -674,7 +709,10 @@ def _merge_config(defaults, overrides, path=()):
             _require_config_type(default, value, (key,))
             merged[key] = {**default, **value}
             continue
-        if path == ("models",) and key == "context_windows":
+        if path == ("models",) and key in {
+            "context_windows",
+            "provider_aliases",
+        }:
             _require_config_type(default, value, (*path, key))
             merged[key] = {**default, **value}
             continue

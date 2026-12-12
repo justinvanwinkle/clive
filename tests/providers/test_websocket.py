@@ -17,6 +17,7 @@ from tests.providers.websocket_server import serve
 def options(**overrides):
     return {
         "websocket_compression": True,
+        "websocket_responses_beta": "socket-test",
         "websocket_compression_level": 4,
         "websocket_connect_timeout_seconds": 2,
         "websocket_close_timeout_seconds": 1,
@@ -182,6 +183,7 @@ def test_compression_off_sends_no_extension():
             connection, _ = server.requests.get(timeout=2)
             assert connection.compression is None
             assert "Sec-WebSocket-Extensions" not in connection.request_headers
+            assert connection.request_headers["OpenAI-Beta"] == "socket-test"
         finally:
             client.close()
 

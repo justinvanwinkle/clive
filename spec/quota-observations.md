@@ -1,5 +1,10 @@
 # Quota observations and projections
 
+Quota checks use `quotas.agy_api_version` for all Cloud Code requests and
+`quotas.xai_api_version` for xAI billing. Only the version segment of each
+URL is configurable. Anthropic usage and reset-credit requests send
+`anthropic.oauth_beta` in the `anthropic-beta` header.
+
 Provider adapters identify each allowance independently of its display label.
 The identity is scoped to the configured provider and includes the provider's
 allowance slot or scope. Allowances with identical display labels do not share

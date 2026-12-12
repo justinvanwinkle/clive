@@ -262,12 +262,15 @@ def test_stdio_protocol_lists_and_calls_without_leaking_errors():
     ]
     source = io.StringIO("".join(json.dumps(item) + "\n" for item in requests))
     destination = io.StringIO()
-    serve(server(Auth(), endpoint), source, destination)
+    serve(
+        server(Auth(), endpoint), source, destination, protocol_version="test"
+    )
     responses = [
         json.loads(line) for line in destination.getvalue().splitlines()
     ]
 
     assert [item["id"] for item in responses] == [1, 2, 3]
+    assert responses[0]["result"]["protocolVersion"] == "test"
     assert {item["name"] for item in responses[1]["result"]["tools"]} == {
         "image_gen.imagegen",
         "web.run",

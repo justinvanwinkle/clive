@@ -429,6 +429,7 @@ def test_codex_rejects_unsupported_output_token_limit(responses_server):
             "endpoint": endpoint,
             "model": "test-model",
             "originator": "clive",
+            "responses_beta": "response-test",
             "reasoning_effort": "medium",
         },
         "",
@@ -481,6 +482,7 @@ def test_stream_response_is_stateless_and_yields_deltas(responses_server):
             "endpoint": endpoint,
             "model": "test-model",
             "originator": "clive",
+            "responses_beta": "response-test",
             "reasoning_effort": "medium",
         },
         "system prompt",
@@ -554,6 +556,7 @@ def test_stream_response_merges_instructions_into_top_level_instructions(
             "endpoint": endpoint,
             "model": "test-model",
             "originator": "clive",
+            "responses_beta": "response-test",
             "reasoning_effort": "medium",
         },
         "system prompt",
@@ -582,6 +585,7 @@ def test_stream_response_enables_parallel_tool_calls(responses_server):
             "endpoint": endpoint,
             "model": "test-model",
             "originator": "clive",
+            "responses_beta": "response-test",
             "reasoning_effort": "medium",
         },
         "system prompt",
@@ -619,6 +623,7 @@ def test_codex_declares_tool_support():
             "endpoint": "https://example.invalid",
             "model": "test-model",
             "originator": "clive",
+            "responses_beta": "response-test",
             "reasoning_effort": "medium",
         },
         "system prompt",
@@ -636,7 +641,7 @@ def test_codex_identifies_its_origin_as_the_codex_cli(
 ):
     endpoint, received = responses_server
     config_path = tmp_path / "clive.toml"
-    config_path.write_text("")
+    config_path.write_text('codex.responses_beta = "custom-beta"')
 
     with load_config(config_path, workspace=tmp_path) as config:
         assert config.codex.oauth["originator"] == "codex_cli_rs"
@@ -664,6 +669,7 @@ def test_codex_identifies_its_origin_as_the_codex_cli(
     sent = received.get(timeout=1)["headers"]
     headers = {name.lower(): value for name, value in sent.items()}
     assert headers["originator"] == "codex_cli_rs"
+    assert headers["openai-beta"] == "custom-beta"
 
 
 @pytest.fixture(params=[False, True], ids=["awaiting-headers", "first-token"])

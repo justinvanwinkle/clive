@@ -82,7 +82,9 @@ Status: IMPLEMENTED
   support for zstd request bodies.
 - API-key requests authenticate with `x-api-key`; subscription requests use
   the bearer token described above. Every request sends
-  `anthropic-version: 2023-06-01`.
+  `anthropic-version` from `anthropic.api_version`. Subscription requests
+  send `anthropic.beta` in order as a comma-separated `anthropic-beta`
+  header, substituting `anthropic.oauth_beta` for each `{oauth_beta}` entry.
 - Requests send the configured model, maximum output-token count, and unchanged
   system prompt. The system prompt has an ephemeral prompt-cache breakpoint.
 - Explicit effort settings enable adaptive thinking on supported current

@@ -32,6 +32,9 @@ Status: IMPLEMENTED
 
 ## Responses API
 
+Codex HTTP requests use `codex.responses_beta` for `OpenAI-Beta`. Responses
+WebSocket handshakes use `transport.websocket_responses_beta` instead.
+
 - Clive prefers a persistent WebSocket connection for Codex. Its
   standard-library transport handles the upgrade, verified TLS, framing, and
   negotiated `permessage-deflate` compression on the existing provider worker

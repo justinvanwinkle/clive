@@ -3,8 +3,8 @@ import json
 import pytest
 
 from clive.auth import NotAuthenticated
+from clive.configuration import ConfigView
 from clive.constants import ANTHROPIC_BREAKPOINT_CAP
-from clive.constants import CLAUDE_OAUTH_BETA
 from clive.constants import CLAUDE_OAUTH_SYSTEM_PREFIX
 from clive.providers.anthropic import _messages
 from clive.providers.anthropic import Anthropic
@@ -175,6 +175,7 @@ def api_client(
         AnthropicAuth(api_key),
         {"endpoint": endpoint, "model": model, "max_tokens": max_tokens},
         instructions,
+        api_version="api-key-version",
         retry_delays_seconds=RETRY_DELAYS_SECONDS,
         timeout_seconds=5,
         transport_options=http_transport(),
@@ -267,7 +268,7 @@ def test_stream_response_translates_messages_and_yields_deltas(messages_server):
     assert isinstance(received_headers, dict)
     headers = {name.lower(): value for name, value in received_headers.items()}
     assert headers["x-api-key"] == "api-key"
-    assert headers["anthropic-version"] == "2023-06-01"
+    assert headers["anthropic-version"] == "api-key-version"
     assert headers["content-type"] == "application/json"
     assert "content-encoding" not in headers
 
@@ -385,14 +386,21 @@ def test_stream_error_fails_visibly(messages_server):
 
 def subscription_client(endpoint):
     auth = FakeOAuthAuth()
+    settings = ConfigView({
+        "endpoint": endpoint,
+        "api_version": "subscription-version",
+        "beta": ["test-beta", "{oauth_beta}"],
+        "oauth_beta": "test-oauth",
+    })
     return Anthropic(
         auth,
         {"endpoint": endpoint, "model": "m", "max_tokens": 100},
         "system prompt",
+        api_version=settings.api_version,
         retry_delays_seconds=RETRY_DELAYS_SECONDS,
         timeout_seconds=5,
         client=claude_subscription_client(
-            endpoint,
+            settings,
             auth,
             retry_delays_seconds=RETRY_DELAYS_SECONDS,
             timeout_seconds=5,
@@ -414,10 +422,8 @@ def test_subscription_sends_oauth_identity_and_claude_code_prefix(
         name.lower(): value for name, value in received["headers"].items()
     }
     assert headers["authorization"] == "Bearer oauth-token"
-    assert headers["anthropic-beta"].split(",")[:2] == [
-        "claude-code-20250219",
-        CLAUDE_OAUTH_BETA,
-    ]
+    assert headers["anthropic-version"] == "subscription-version"
+    assert headers["anthropic-beta"] == "test-beta,test-oauth"
     assert headers["user-agent"] == "claude-cli/test"
     assert headers["x-app"] == "cli"
     assert headers["accept-encoding"] == "zstd"
@@ -1000,6 +1006,7 @@ def messages_client(url):
         AnthropicAuth("api-key"),
         {"endpoint": url, "model": "test-model", "max_tokens": 100},
         "system prompt",
+        api_version="test",
         retry_delays_seconds=RETRY_DELAYS_SECONDS,
         timeout_seconds=5,
         transport_options=http_transport(),

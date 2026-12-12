@@ -15,6 +15,7 @@ class DescriptionSummarizer:
 
 
 def mcp_service(definitions, workspace, auth_store=None, **options):
+    options.setdefault("protocol_version", "test")
     return McpService(
         definitions,
         workspace,
