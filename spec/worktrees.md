@@ -36,9 +36,12 @@ changes the process directory or switches any checkout's branch.
   Unknown or malformed active lease records, or directory state referenced by
   an active lease, fail conservatively rather than permitting removal.
 
-Each mutating action requires an `authorization` value equal to the action.
-This field attests that the caller obtained explicit user authorization for that
-operation. It does not grant authorization itself or authorize another action.
+`prepare` and `status` require no separate approval or `authorization` field.
+For `commit`, `integrate`, and `remove`, the caller must supply `authorization`
+equal to the action. This attests that the user authorized the action directly
+or through the requested outcome. For example, a merge request can authorize
+an in-scope commit followed by integration, but not worktree removal. The
+field itself grants no permission.
 
 ## State and failures
 

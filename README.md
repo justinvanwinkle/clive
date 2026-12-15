@@ -91,8 +91,10 @@ main checkout on its main branch and integrate completed work through a
 fast-forward or merge. Resolve merge conflicts in another branch/worktree.
 Minor bug fixes and small documentation or style corrections may be edited
 directly on the main branch; they do not require a worktree. Never switch the
-main checkout to another branch. Branch creation, commits, merges, and pushes
-still require the user's authorization.
+main checkout to another branch. An implementation request authorizes local
+branch and worktree preparation without separate approval. Verify the base
+first. Commits, integration, publication, history rewrites, and worktree
+removal require authorization from the user or the requested outcome.
 
 ## Code Rules
 

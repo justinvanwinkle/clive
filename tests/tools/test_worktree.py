@@ -86,13 +86,7 @@ def call(tool, action, *, cwd=None, **arguments):
 
 
 def prepare(tool):
-    result = call(
-        tool,
-        "prepare",
-        branch="small-change",
-        base="main",
-        authorization="prepare",
-    )
+    result = call(tool, "prepare", branch="small-change", base="main")
     assert result["status"] == "ok", result
     return Path(result["worktree"])
 
@@ -125,12 +119,7 @@ def test_active_worktree_output_refuses_edits(repository, tmp_path, ws_adapter):
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(
-                call,
-                tool,
-                "prepare",
-                branch="small-change",
-                base="main",
-                authorization="prepare",
+                call, tool, "prepare", branch="small-change", base="main"
             )
             try:
                 readable, _, _ = select.select([ready_fd], [], [], 5)
@@ -214,22 +203,25 @@ def test_scoped_commit_and_fast_forward_keep_unrelated_work(
     assert removed["status"] == "ok", removed
 
 
-@pytest.mark.parametrize("action", ["prepare", "commit", "integrate", "remove"])
-def test_mutation_requires_its_own_authorization(
-    repository, tmp_path, ws_adapter, action
+@pytest.mark.parametrize(
+    ("action", "wrong_action"),
+    [("commit", "remove"), ("integrate", "commit"), ("remove", "integrate")],
+)
+def test_protected_action_requires_matching_authorization(
+    repository, tmp_path, ws_adapter, action, wrong_action
 ):
     tool = make_tool(repository, tmp_path, ws_adapter)
-    result = call(tool, action, branch="small-change", base="main")
-    assert result["status"] == "error"
-    assert "authorization" in result["reason"]
+    for fields in ({}, {"authorization": wrong_action}):
+        result = call(tool, action, branch="small-change", **fields)
+        assert result["status"] == "error"
+        assert "authorization" in result["reason"]
     assert git(repository, "branch", "--list", "small-change") == ""
 
 
 @pytest.mark.parametrize(
     ("fields", "reason"),
     [
-        ({"action": "prepare", "base": "main"}, "authorization"),
-        ({"action": "prepare", "authorization": "prepare"}, "base revision"),
+        ({"action": "prepare"}, "base revision"),
         ({"action": "commit", "authorization": "commit"}, "message"),
         ({"action": "integrate", "authorization": "integrate"}, "target"),
     ],
@@ -249,9 +241,7 @@ def test_invalid_branch_does_not_create_worktree(
     repository, tmp_path, ws_adapter, branch
 ):
     tool = make_tool(repository, tmp_path, ws_adapter)
-    result = call(
-        tool, "prepare", branch=branch, base="main", authorization="prepare"
-    )
+    result = call(tool, "prepare", branch=branch, base="main")
     assert result["status"] == "error"
     assert not Path(f"{repository}-worktrees").exists()
 
@@ -468,13 +458,7 @@ def test_ws_failure_preserves_exact_terminal_bytes(repository, tmp_path):
     )
     adapter.chmod(0o755)
     tool = make_tool(repository, tmp_path, [str(adapter)])
-    result = call(
-        tool,
-        "prepare",
-        branch="small-change",
-        base="main",
-        authorization="prepare",
-    )
+    result = call(tool, "prepare", branch="small-change", base="main")
     assert result["status"] == "error"
     path = Path(result["output_path"])
     assert b"\x1b[31mfailed\xff\x1b[0m\n" in path.read_bytes()
@@ -496,13 +480,7 @@ def test_ws_timeout_kills_and_reaps_process(repository, tmp_path):
         ws_command=[str(adapter)],
         timeout_seconds=1,
     )
-    result = call(
-        tool,
-        "prepare",
-        branch="small-change",
-        base="main",
-        authorization="prepare",
-    )
+    result = call(tool, "prepare", branch="small-change", base="main")
     assert result["status"] == "error"
     assert "timed out" in result["reason"]
     assert (

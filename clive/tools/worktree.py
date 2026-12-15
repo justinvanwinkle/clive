@@ -73,13 +73,14 @@ class WorktreeTool(AICallableTool):
             "Actions: prepare, status, commit, integrate, remove. prepare uses "
             "ws with an explicit branch and base. commit requires paths and "
             "message; integrate requires the main checkout's target branch. "
-            "Each mutation requires authorization equal to its action, "
-            "attesting that the user approved that specific operation. This "
-            "field does not grant permission automatically. No amend, push, "
+            "Prepare and inspect worktrees without separate approval. "
+            "For commit, integrate, and remove, set authorization to the "
+            "action only when the user authorized it directly or through "
+            "the requested outcome. No amend, push, "
             "forced removal, or conflict resolution. Integration is "
             "fast-forward only. Resolve divergent work in its worktree. "
             'Example: {"action":"prepare","branch":"small-fix",'
-            '"base":"main","authorization":"prepare"}.',
+            '"base":"main"}.',
             {
                 "type": "object",
                 "properties": {
@@ -105,7 +106,7 @@ class WorktreeTool(AICallableTool):
                     "expected_commit": {"type": "string", "minLength": 1},
                     "authorization": {
                         "type": "string",
-                        "enum": ["prepare", "commit", "integrate", "remove"],
+                        "enum": ["commit", "integrate", "remove"],
                     },
                 },
                 "required": ["action", "branch"],
@@ -211,8 +212,8 @@ class WorktreeTool(AICallableTool):
         if action not in ("prepare", "status", "commit", "integrate", "remove"):
             reason = "Unknown worktree action"
             raise ValueError(reason)
-        if action not in ("status", authorization):
-            reason = f"authorization must be {action!r} after user approval"
+        if action not in ("status", "prepare") and authorization != action:
+            reason = f"authorization must be {action!r} for this action"
             raise ValueError(reason)
         if not isinstance(branch, str) or not branch or "/" in branch:
             reason = "branch must be nonempty and must not contain /"
