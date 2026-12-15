@@ -1,6 +1,8 @@
 import json
 import logging
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from clive.constants import ALREADY_STREAMED
 
@@ -77,7 +79,10 @@ def require_same_provider(previous, requested, *, owner):
 def save_restart_history(session_directory, provider, input_history):
     history_path = session_directory / _RESTART_HISTORY_FILE
     record = {"history": input_history.values(), "provider": provider}
-    history_path.write_text(json.dumps(record), encoding="utf-8")
+    with TemporaryDirectory(dir=session_directory) as staging:
+        temporary = Path(staging) / _RESTART_HISTORY_FILE
+        temporary.write_text(json.dumps(record), encoding="utf-8")
+        temporary.replace(history_path)
 
 
 def restore_restart_history(

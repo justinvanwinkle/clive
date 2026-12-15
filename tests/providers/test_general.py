@@ -3,6 +3,7 @@ import queue
 import socket
 import threading
 from contextlib import contextmanager
+from functools import partial
 from http.server import BaseHTTPRequestHandler
 
 import pytest
@@ -72,7 +73,9 @@ def configured_provider(protocol, tmp_path, provider_name="custom"):
         )
         with load_config(path, workspace=tmp_path) as config:
             implementation = (
-                Anthropic if protocol == "anthropic" else GeneralProvider
+                partial(Anthropic, api_version=config.anthropic.api_version)
+                if protocol == "anthropic"
+                else GeneralProvider
             )
             with implementation(
                 ApiKeyAuth("custom", [], str(key_path), {"X-Custom": "fixed"}),

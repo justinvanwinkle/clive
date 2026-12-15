@@ -410,6 +410,7 @@ def test_streamable_http_uses_headers_session_and_sse(tmp_path):
                 user_agent="custom-mcp-client/1",
             )
         },
+        protocol_version="client-version",
     )
     try:
         client.wait_until_ready(2)
@@ -425,6 +426,10 @@ def test_streamable_http_uses_headers_session_and_sse(tmp_path):
         if isinstance(item[0], dict)
     ]
     assert all(item["x-test"] == "yes" for item in headers)
+    assert received[0][0]["params"]["protocolVersion"] == "client-version"
+    assert all(
+        item["mcp-protocol-version"] == "client-version" for item in headers
+    )
     assert all(item["authorization"] == "Bearer secret" for item in headers)
     assert all(item["user-agent"] == "custom-mcp-client/1" for item in headers)
     assert headers[-1]["mcp-session-id"] == "session-1"

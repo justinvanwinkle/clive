@@ -6,6 +6,7 @@ from datetime import datetime
 from datetime import timedelta
 from datetime import UTC
 from email.message import Message
+from types import SimpleNamespace
 from urllib.error import HTTPError
 
 import pyte
@@ -25,6 +26,15 @@ from clive.quotas import quota_status_lines
 from clive.quotas import QuotaChecker
 from clive.quotas import QuotaObservation
 from clive.quotas import QuotaResult
+
+
+def _checker(*, timeout_seconds=3, **kwargs):
+    settings = SimpleNamespace(
+        timeout_seconds=timeout_seconds,
+        agy_api_version="v2test",
+        xai_api_version="v3test",
+    )
+    return QuotaChecker(settings, oauth_beta="oauth-test", **kwargs)
 
 
 def _quota_trend(label, percent, reset, now, previous, lookback_seconds):
@@ -304,9 +314,8 @@ def agy_usage(*accounts, **metadata):
 
 
 def check_agy_usage(payload):
-    checker = QuotaChecker(
-        timeout_seconds=3,
-        agy_command=(sys.executable, "-c", f"print({json.dumps(payload)!r})"),
+    checker = _checker(
+        agy_command=(sys.executable, "-c", f"print({json.dumps(payload)!r})")
     )
     return checker.check((("google", None, {}),))[0]
 
@@ -572,8 +581,7 @@ def test_google_quota_triggers_unstarted_gemini_windows_and_refreshes(
             payload = {"response": {"candidates": [{"content": {}}]}}
         return FakeResponse(json.dumps(payload).encode("utf-8"))
 
-    checker = QuotaChecker(
-        timeout_seconds=3,
+    checker = _checker(
         opener=open_request,
         agy_command=(sys.executable, "-c", usage_script),
         agy_export_command=(sys.executable, "-c", export_script),
@@ -594,6 +602,9 @@ def test_google_quota_triggers_unstarted_gemini_windows_and_refreshes(
         "gemini-4-hydrogen-low",
     ]
     assert len(requests_seen) == 10
+    for url, _ in requests_seen:
+        if not url.endswith("/token"):
+            assert "/v2test:" in url
     assert result.as_dict()["windows"] == [
         {
             "label": "Gemini 7d",
@@ -671,7 +682,7 @@ def test_google_quota_trigger_retries_next_model_when_window_stays_unstarted(
             pytest.fail(f"unexpected URL {url}")
         return FakeResponse(json.dumps(payload).encode("utf-8"))
 
-    checker = QuotaChecker(timeout_seconds=3, opener=open_request)
+    checker = _checker(opener=open_request)
     assert checker._trigger_agy_account(
         "rt-1", "test-client-id", "test-client-secret", "default-cli-project"
     )
@@ -717,7 +728,7 @@ def test_google_quota_trigger_falls_back_when_model_discovery_fails(
             pytest.fail(f"unexpected URL {url}")
         return FakeResponse(json.dumps(payload).encode("utf-8"))
 
-    checker = QuotaChecker(timeout_seconds=3, opener=open_request)
+    checker = _checker(opener=open_request)
     assert checker._trigger_agy_account(
         "rt-1", "test-client-id", "test-client-secret", "default-cli-project"
     )
@@ -784,7 +795,7 @@ def test_google_quota_trigger_uses_grouped_models_without_sorts(monkeypatch):
             pytest.fail(f"unexpected URL {url}")
         return FakeResponse(json.dumps(payload).encode("utf-8"))
 
-    checker = QuotaChecker(timeout_seconds=3, opener=open_request)
+    checker = _checker(opener=open_request)
     assert checker._trigger_agy_account(
         "rt-1", "test-client-id", "test-client-secret", "default-cli-project"
     )
@@ -802,7 +813,7 @@ def test_google_quota_trigger_uses_grouped_models_without_sorts(monkeypatch):
 def test_google_quota_failure_preserves_later_results(
     script, timeout, expected
 ):
-    checker = QuotaChecker(
+    checker = _checker(
         timeout_seconds=timeout, agy_command=(sys.executable, "-c", script)
     )
     results = checker.check((
@@ -815,9 +826,7 @@ def test_google_quota_failure_preserves_later_results(
 
 
 def test_google_quota_reports_missing_executable(tmp_path):
-    checker = QuotaChecker(
-        timeout_seconds=3, agy_command=(str(tmp_path / "missing"),)
-    )
+    checker = _checker(agy_command=(str(tmp_path / "missing"),))
     result = checker.check((("google", None, {}),))[0]
     assert result.status == "unavailable"
     assert result.detail == "agy is not installed"
@@ -910,8 +919,7 @@ def _opener(payloads):
 
 
 def test_checks_codex_zai_deepseek_and_unsupported_provider():
-    checker = QuotaChecker(
-        timeout_seconds=3,
+    checker = _checker(
         opener=_opener([
             {
                 "plan_type": "plus",
@@ -946,7 +954,7 @@ def test_checks_codex_zai_deepseek_and_unsupported_provider():
                     {"currency": "USD", "total_balance": "12.50"}
                 ],
             },
-        ]),
+        ])
     )
     targets = (
         ("codex", CodexAuth(), {}),
@@ -989,7 +997,7 @@ def test_api_key_quota_is_unavailable_without_request(provider):
         message = "unexpected request"
         raise AssertionError(message)
 
-    checker = QuotaChecker(timeout_seconds=3, opener=fail_request)
+    checker = _checker(opener=fail_request)
 
     result = checker.check(((provider, FakeAuth(), {}),))[0]
 
@@ -1279,7 +1287,7 @@ def test_one_provider_failure_does_not_hide_later_results():
             message = "not signed in"
             raise RuntimeError(message)
 
-    checker = QuotaChecker(timeout_seconds=3)
+    checker = _checker()
     results = checker.check((
         ("codex", BrokenCodexAuth(), {}),
         ("other", FakeAuth(), {"endpoint": "https://example.com/v1"}),
@@ -1291,8 +1299,7 @@ def test_one_provider_failure_does_not_hide_later_results():
 
 def test_subscription_anthropic_uses_clive_oauth_token():
     auth = ClaudeAuth()
-    checker = QuotaChecker(
-        timeout_seconds=3,
+    checker = _checker(
         opener=_opener([
             {
                 "limits": [
@@ -1303,7 +1310,7 @@ def test_subscription_anthropic_uses_clive_oauth_token():
                     }
                 ]
             }
-        ]),
+        ])
     )
 
     result = checker.check((("anthropic", auth, {}),))[0]
@@ -1323,14 +1330,13 @@ def test_subscription_anthropic_uses_clive_oauth_token():
 
 def test_subscription_anthropic_accepts_named_usage_windows():
     auth = ClaudeAuth()
-    checker = QuotaChecker(
-        timeout_seconds=3,
+    checker = _checker(
         opener=_opener([
             {
                 "five_hour": {"utilization": 12.5, "resets_at": 0},
                 "seven_day": {"utilization": 30, "resets_at": 1},
             }
-        ]),
+        ])
     )
 
     result = checker.check((("anthropic", auth, {}),))[0]
@@ -1364,10 +1370,9 @@ def test_xai_subscription_reports_weekly_and_product_usage():
         )
 
     auth = SubscriptionAuth()
-    result = QuotaChecker(timeout_seconds=3, opener=open_request).check((
-        ("xai", auth, {}),
-    ))[0]
+    result = _checker(opener=open_request).check((("xai", auth, {}),))[0]
 
+    assert requests[0].full_url.endswith("/v3test/billing?format=credits")
     assert requests[0].get_header("X-xai-token-auth") == "xai-grok-cli"
     assert requests[0].get_header("Authorization") == "Bearer xai-token"
     assert result.status == "ok"
@@ -1404,7 +1409,7 @@ def test_meta_subscription_reports_minted_windows():
         message = "unexpected request"
         raise AssertionError(message)
 
-    result = QuotaChecker(timeout_seconds=3, opener=fail_request).check((
+    result = _checker(opener=fail_request).check((
         ("meta", MintedMetaAuth(), {}),
     ))[0]
 
@@ -1521,9 +1526,9 @@ def test_codex_reset_grants_show_every_status_and_expiration():
             assert request.full_url.endswith("/rate-limit-reset-credits")
         return FakeResponse(json.dumps(payloads.pop(0)).encode())
 
-    result = QuotaChecker(timeout_seconds=3, opener=open_request).check((
-        ("codex", CodexAuth(), {}),
-    ))[0]
+    result = _checker(opener=open_request).check((("codex", CodexAuth(), {}),))[
+        0
+    ]
     now = datetime(2026, 9, 20, tzinfo=UTC)
     for output in (
         _render((result,), color=False, now=now),
@@ -1578,7 +1583,7 @@ def test_claude_reset_grants_preserve_counts_usability_pause_and_expiry():
             )
         return FakeResponse(json.dumps(payloads.pop(0)).encode())
 
-    result = QuotaChecker(timeout_seconds=3, opener=open_request).check((
+    result = _checker(opener=open_request).check((
         ("anthropic", ClaudeAuth(), {}),
     ))[0]
     now = datetime(2026, 10, 22, tzinfo=UTC)
@@ -1625,12 +1630,11 @@ def test_claude_reset_grants_preserve_counts_usability_pause_and_expiry():
 def test_claude_reset_absence_ineligibility_and_invalid_data_are_explicit(
     details, expected
 ):
-    result = QuotaChecker(
-        timeout_seconds=3,
+    result = _checker(
         opener=_opener([
             {"five_hour": {"utilization": 12, "resets_at": None}},
             details,
-        ]),
+        ])
     ).check((("anthropic", ClaudeAuth(), {}),))[0]
     assert result.status == "ok"
     assert expected in _render((result,), color=False)
@@ -1639,6 +1643,7 @@ def test_claude_reset_absence_ineligibility_and_invalid_data_are_explicit(
 def test_claude_reset_lookup_failure_preserves_usage():
     def open_request(request, timeout):
         assert timeout == 3
+        assert request.get_header("Anthropic-beta") == "oauth-test"
         if "cedar_ember=" in request.full_url:
             message = "grant service offline"
             raise OSError(message)
@@ -1648,7 +1653,7 @@ def test_claude_reset_lookup_failure_preserves_usage():
             }).encode()
         )
 
-    result = QuotaChecker(timeout_seconds=3, opener=open_request).check((
+    result = _checker(opener=open_request).check((
         ("anthropic", ClaudeAuth(), {}),
     ))[0]
     output = _render((result,), color=False)
@@ -1659,9 +1664,7 @@ def test_claude_reset_lookup_failure_preserves_usage():
 
 @pytest.mark.parametrize("details", [{"credits": []}, {}, {"credits": [42]}])
 def test_codex_reset_details_empty_or_invalid_are_explicit(details):
-    checker = QuotaChecker(
-        timeout_seconds=3, opener=_opener([{"rate_limit": {}}, details])
-    )
+    checker = _checker(opener=_opener([{"rate_limit": {}}, details]))
     result = checker.check((("codex", CodexAuth(), {}),))[0]
     output = _render((result,), color=False)
     assert result.status == "ok"
@@ -1689,9 +1692,9 @@ def test_codex_reset_detail_failure_preserves_usage_and_reset_count():
             }).encode()
         )
 
-    result = QuotaChecker(timeout_seconds=3, opener=open_request).check((
-        ("codex", CodexAuth(), {}),
-    ))[0]
+    result = _checker(opener=open_request).check((("codex", CodexAuth(), {}),))[
+        0
+    ]
     output = _render((result,), color=False)
     assert result.status == "ok"
     assert "11%" in output
@@ -1726,9 +1729,9 @@ def test_codex_luna_reserve_has_separate_usage_and_reset(
             }
         ],
     }
-    result = QuotaChecker(
-        timeout_seconds=3, opener=_opener([payload, {"credits": []}])
-    ).check((("codex", CodexAuth(), {}),))[0]
+    result = _checker(opener=_opener([payload, {"credits": []}])).check((
+        ("codex", CodexAuth(), {}),
+    ))[0]
     assert result.status == "ok"
     assert [w.as_dict() for w in result.windows] == [
         {
@@ -1767,8 +1770,7 @@ def test_codex_luna_reserve_has_separate_usage_and_reset(
     [None, [], [None, {}, {"limit_name": "gpt-reserve", "rate_limit": None}]],
 )
 def test_codex_absent_reserve_preserves_regular_usage(additional):
-    result = QuotaChecker(
-        timeout_seconds=3,
+    result = _checker(
         opener=_opener([
             {
                 "rate_limit": {
@@ -1780,7 +1782,7 @@ def test_codex_absent_reserve_preserves_regular_usage(additional):
                 "additional_rate_limits": additional,
             },
             {"credits": []},
-        ]),
+        ])
     ).check((("codex", CodexAuth(), {}),))[0]
     assert result.status == "ok"
     assert result.windows == (
@@ -1792,8 +1794,7 @@ def test_codex_absent_reserve_preserves_regular_usage(additional):
 
 def test_codex_marker_uses_exact_duration_not_rounded_label():
     now = datetime(2026, 1, 1, tzinfo=UTC)
-    result = QuotaChecker(
-        timeout_seconds=3,
+    result = _checker(
         opener=_opener([
             {
                 "rate_limit": {
@@ -1805,7 +1806,7 @@ def test_codex_marker_uses_exact_duration_not_rounded_label():
                 }
             },
             {"credits": []},
-        ]),
+        ])
     ).check((("codex", CodexAuth(), {}),))[0]
     assert result.windows[0].label == "7d"
     output = _render((result,), color=False, now=now)

@@ -763,8 +763,8 @@ def test_models_cli_default_filter_and_all(
     tmp_path, monkeypatch, capsys, arguments
 ):
     class Catalog:
-        def __init__(self, _url, _timeout, *, cancel):
-            pass
+        def __init__(self, _url, _timeout, *, provider_aliases, cancel):
+            assert provider_aliases["codex"] == "openai"
 
         def models(self, provider, fallback):
             assert provider == "codex"
@@ -1509,8 +1509,8 @@ def test_main_quotas_loads_config_prints_report_and_exits(
     checked = []
 
     class Checker:
-        def __init__(self, *, timeout_seconds):
-            assert timeout_seconds == 10
+        def __init__(self, settings, *, oauth_beta):
+            assert settings.timeout_seconds == 10
 
         def check(self, targets):
             checked.extend(targets)
@@ -1567,7 +1567,7 @@ def test_main_quotas_json_preserves_all_result_fields(
     credits.notice = "limited eligibility"
 
     class Checker:
-        def __init__(self, *, timeout_seconds):
+        def __init__(self, settings, *, oauth_beta):
             pass
 
         def check(self, _targets):
@@ -1694,8 +1694,8 @@ def test_main_quotas_uses_saved_snapshot_on_next_invocation(
     ))
 
     class Checker:
-        def __init__(self, *, timeout_seconds):
-            assert timeout_seconds == 10
+        def __init__(self, settings, *, oauth_beta):
+            assert settings.timeout_seconds == 10
 
         def check(self, targets):
             return (next(results),)

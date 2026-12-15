@@ -19,12 +19,12 @@ sol = "codex/gpt-6.2-sol"
 terra = "codex/gpt-6.1-terra"
 luna = "codex/gpt-6-luna"
 astra = "codex/gpt-6.3-astra"
-sol-fast = "codex/gpt-6.2-sol@fast"
-terra-fast = "codex/gpt-6.1-terra@fast"
-luna-fast = "codex/gpt-6-luna@fast"
-astra-fast = "codex/gpt-6.3-astra@fast"
-sol-ultrafast = "codex/gpt-6.2-sol@ultrafast"
-astra-ultrafast = "codex/gpt-6.2-astra@ultrafast"
+sol-fast = "sol@fast"
+terra-fast = "terra@fast"
+luna-fast = "luna@fast"
+astra-fast = "astra@fast"
+sol-ultrafast = "sol@ultrafast"
+astra-ultrafast = "astra@ultrafast"
 wonder = "meta/muse-wonder-1.0"
 wonder-full = "meta/muse-wonder-full-1.0"
 
@@ -77,6 +77,7 @@ stream_socket_timeout_seconds = 300
 retry_delays_seconds = [0, 1, 5]
 
 [transport]
+websocket_responses_beta = "responses_websockets=2026-02-06"
 # Prefer WebSockets for supported Responses endpoints. Other protocols use HTTP.
 # "http" disables WebSockets; "websocket" requires them on supported endpoints.
 mode = "auto"
@@ -168,11 +169,15 @@ max_output_bytes = 1000000
 
 [mcps]
 
+[mcp]
+protocol_version = "2025-06-18"
+
 [mcp.oauth]
 callback_poll_seconds = 1.0
 refresh_margin_seconds = 30.0
 
 [mcp.openai]
+protocol_version = "2025-06-18"
 apps_url = "https://chatgpt.com/backend-api/ps/mcp"
 timeout_seconds = 60
 
@@ -204,6 +209,8 @@ input_reserve_tokens = 16384
 timeout_seconds = 30
 
 [quotas]
+agy_api_version = "v1internal"
+xai_api_version = "v1"
 timeout_seconds = 10
 # Blend distinct lookback rates with the elapsed quota-window average.
 lookback_seconds = [900, 3600, 21600, 86400]
@@ -213,6 +220,14 @@ history_max_samples = 2048
 [models]
 catalog_url = "https://models.dev/api.json"
 request_timeout_seconds = 20
+
+[models.provider_aliases]
+# Map local provider IDs to catalog keys. Unlisted IDs pass through.
+codex = "openai"
+bailian-token-plan = "alibaba-token-plan"
+bailian-coding-plan = "alibaba-coding-plan"
+bailian = "alibaba"
+dashscope = "alibaba"
 
 [models.context_windows]
 
@@ -246,6 +261,7 @@ build_progress_seconds = 5
 termination_timeout_seconds = 5
 
 [codex]
+responses_beta = "responses=v1"
 endpoint = "https://chatgpt.com/backend-api/codex/responses"
 model = "astra"
 originator = "codex_cli_rs"
@@ -261,6 +277,21 @@ login_timeout_seconds = 300
 refresh_margin_seconds = 60
 
 [anthropic]
+api_version = "2023-06-01"
+oauth_beta = "oauth-2025-04-20"
+# Subscription Messages betas, sharing the OAuth token with quota requests.
+beta = [
+    "claude-code-20250219",
+    "{oauth_beta}",
+    "interleaved-thinking-2025-05-14",
+    "thinking-token-count-2026-05-13",
+    "context-management-2025-06-27",
+    "prompt-caching-scope-2026-01-05",
+    "effort-2025-11-24",
+    "dangerous-tool-use-2026-09-03",
+    "afk-mode-2026-01-31",
+    "extended-cache-ttl-2025-04-11",
+]
 authentication = "api_key"
 endpoint = "https://api.anthropic.com/v1/messages"
 model = "claude-sonnet-5-5"

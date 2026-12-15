@@ -6,6 +6,13 @@ When a server omits a tool's input schema, live discovery treats it as an
 unconstrained object, matching direct tool advertisement. An explicit schema
 must be an object. The normalized schema participates in the catalog revision.
 
+## Protocol versions
+
+Clive sends `mcp.protocol_version` in the `initialize` request for local and
+remote servers and in the `MCP-Protocol-Version` header for HTTP requests.
+The local OpenAI subscription adapter reports `mcp.openai.protocol_version`
+in its `initialize` response, independently of the client setting.
+
 ## Ownership
 
 `McpService` owns the fixed model-facing MCP interface, a `McpConnections`

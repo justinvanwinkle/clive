@@ -277,6 +277,7 @@ def running_client(
         store,
         shutdown=shutdown,
         shutdown_timeout_seconds=shutdown_timeout,
+        protocol_version="test-protocol",
         catalog_ready=lambda _server, _generation: None,
         subscription_auths=subscription_auths,
         oauth_config={

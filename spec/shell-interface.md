@@ -389,16 +389,29 @@ and shared within a session.
   `clive/default.toml` defines `opus`, `fable`, `sonnet`, `haiku`, `sol`,
   `terra`, `luna`, and `astra` for the current models of each family; user
   and project files can redefine them.
-  The `sol-fast`, `terra-fast`, `luna-fast`, and `astra-fast` aliases select the
-  [Codex Fast tier](providers/codex-subscription.md#responses-api) for the same
-  packaged model IDs. `sol-ultrafast` and `astra-ultrafast` select Ultra Fast.
+  A target such as `astra@fast` or `sol@ultrafast` applies the requested
+  [Codex tier](providers/codex-subscription.md#responses-api) after resolving
+  the base alias. It replaces any inherited Codex tier. If an override
+  selects a different provider, Clive leaves that target unchanged.
+  All packaged Fast and Ultra Fast aliases follow base alias overrides.
   These options do not change standard aliases or role defaults.
   Role defaults are `frontier = "astra"`, `utility = "sonnet"`, and
   `cheap = "luna"`. Overriding a family alias also changes roles that target
   it. A role can instead target a different alias or qualified model directly.
 - Provider `model` settings accept short aliases and resolve them after all
   configuration layers merge. An alias must target that same provider;
-  other values remain literal model IDs. The default Codex model is `sol`.
+  other values remain literal model IDs. See `[codex].model` in
+  `clive/default.toml` for the packaged selection.
+- `[models.provider_aliases]` maps local provider IDs to catalog IDs for
+  listings and metadata lookups. Entries merge by local ID. Each lookup
+  applies one mapping and leaves unmapped IDs unchanged. Both IDs must be
+  nonblank strings. This does not change the provider used for requests.
+- Set API versions and beta headers in the provider, transport, MCP and
+  quota sections of `clive/default.toml` or override them in user or project
+  configuration. Version and beta tokens must contain only visible ASCII
+  without spaces. The Anthropic beta list must be nonempty. Quota API
+  versions must start with an ASCII letter or digit and may contain ASCII
+  letters, digits, dots, hyphens and underscores.
 - `clive models` also prints configured aliases and their qualified targets
   in a separate section. A provider argument filters both catalog entries
   and aliases. Aliases remain visible even if their target is absent from
@@ -1939,7 +1952,8 @@ and shared within a session.
   session directory as `$SESSION_PATH` and the managed tool installation root
   as `$CLIVE_TOOLS`. Neither root states anything the reader does not already
   know, and together they can outweigh the result itself. The substitution is
-  textual and applies only to what is shown and journaled; the tool result kept
+  limited to complete roots and their descendants, not similarly prefixed
+  siblings. It applies only to display and replay; the tool result kept
   in the conversation still names the complete path.
 - A tool-result retention call displays as one header line naming `retention`
   with its disposition and call ID. Its successful result is not displayed
@@ -2146,6 +2160,8 @@ and shared within a session.
 - On a normal interactive exit, Clive prints `Resume with:` followed by a
   shell-quoted copy of its complete current argument vector with any existing
   resume option replaced by `-r` and the session's full eight-letter ID.
+- Restart writes input history to a temporary file in the session directory
+  and atomically replaces the previous record after closing the file.
 - Restart and resume reject a different provider for an existing conversation.
   This applies to the primary AI and existing secondary AIs. Rejection leaves
   conversation files and the saved AI registry intact; primary-provider

@@ -29,7 +29,7 @@ from tests.tool_server import run_tool
 
 
 @contextmanager
-def serving_catalog(body, encoding, *, on_request=None):
+def serving_catalog(body, encoding, *, on_request=None, aliases=None):
     wire_body = gzip.compress(body) if encoding == "gzip" else body
 
     class Handler(BaseHTTPRequestHandler):
@@ -62,9 +62,29 @@ def serving_catalog(body, encoding, *, on_request=None):
         yield ModelCatalog(
             "https://catalog.example/api.json",
             1,
+            provider_aliases=(
+                aliases if aliases is not None else {"codex": "openai"}
+            ),
             opener=open_catalog,
             cancel=Cancellation(),
         )
+
+
+def test_catalog_aliases_merge_for_listing_and_metadata(tmp_path):
+    path = tmp_path / "user.toml"
+    path.write_text('models.provider_aliases.local = "vendor"')
+    project = tmp_path / ".clive"
+    project.mkdir()
+    (project / ".clive.toml").write_text(
+        'models.provider_aliases.codex = "vendor"'
+    )
+    with load_config(path, workspace=tmp_path) as config:
+        aliases = config.models.provider_aliases.as_dict()
+    body = b'{"vendor":{"models":{"special":{"id":"special"}}}}'
+    with serving_catalog(body, None, aliases=aliases) as catalog:
+        for provider in ("codex", "local", "vendor"):
+            assert catalog.models(provider, None) == ("special",)
+            assert catalog.model(provider, "special")["id"] == "special"
 
 
 @pytest.mark.parametrize("encoding", ["gzip", "identity", None])
@@ -518,7 +538,8 @@ def test_composed_models_tool_is_advertised_and_callable(
     tmp_path, monkeypatch, request, include_all
 ):
     class Catalog:
-        def __init__(self, _url, timeout, *, cancel):
+        def __init__(self, _url, timeout, *, provider_aliases, cancel):
+            assert provider_aliases["codex"] == "openai"
             assert timeout == 20
             assert not cancel.is_cancelled
 

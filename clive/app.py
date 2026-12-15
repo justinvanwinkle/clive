@@ -31,7 +31,6 @@ from clive.constants import AI_REGISTRY_FILENAME
 from clive.constants import AIRC_LOG_FILENAME
 from clive.constants import ANTHROPIC_PROVIDER
 from clive.constants import CALL_EFFORT_LEVELS
-from clive.constants import CATALOG_PROVIDER_ALIASES
 from clive.constants import CODEX_PROVIDER
 from clive.constants import CONVERSATION_LOG_FILENAME
 from clive.constants import DEBUG_DIRECTORY
@@ -80,6 +79,7 @@ from clive.providers.codex_auth import CredentialStore
 from clive.providers.codex_model import split_codex_model
 from clive.providers.effort import anthropic_thinking_mode
 from clive.providers.effort import closest_effort
+from clive.providers.effort import requires_between_tools_for_none
 from clive.providers.effort import resolve_effort
 from clive.providers.effort import supported_efforts
 from clive.providers.general import ApiKeyAuth
@@ -377,7 +377,7 @@ def main():
         with config_owner as config:
             if arguments.quotas:
                 checker = QuotaChecker(
-                    timeout_seconds=config.quotas.timeout_seconds
+                    config.quotas, oauth_beta=config.anthropic.oauth_beta
                 )
                 results = checker.check(_configured_quota_targets(config))
                 now = datetime.now(UTC)
@@ -587,6 +587,7 @@ def _call_effort(config, target, requested, protocol, timeout):
         catalog = ModelCatalog(
             config.models.catalog_url,
             min(config.models.request_timeout_seconds, timeout),
+            provider_aliases=config.models.provider_aliases.as_dict(),
             cancel=Cancellation(),
         )
         metadata = catalog.model(catalog_name, target.model)
@@ -642,6 +643,7 @@ def _available_models(config, provider, *, all, cancel):
     catalog = ModelCatalog(
         config.models.catalog_url,
         config.models.request_timeout_seconds,
+        provider_aliases=config.models.provider_aliases.as_dict(),
         cancel=cancel,
     )
     configured = {
@@ -652,7 +654,8 @@ def _available_models(config, provider, *, all, cancel):
 
 
 class ModelCatalog:
-    def __init__(self, url, timeout, *, cancel, opener=None):
+    def __init__(self, url, timeout, *, provider_aliases, cancel, opener=None):
+        self._provider_aliases = provider_aliases
         if urllib.parse.urlsplit(url).scheme != "https":
             message = "models.catalog_url must use HTTPS"
             raise ValueError(message)
@@ -665,7 +668,7 @@ class ModelCatalog:
         self._document_lock = threading.Lock()
 
     def models(self, provider, fallback):
-        catalog_provider = CATALOG_PROVIDER_ALIASES.get(provider, provider)
+        catalog_provider = self._provider_aliases.get(provider, provider)
         document = self._load_document()
         try:
             models = document[catalog_provider]["models"]
@@ -681,7 +684,7 @@ class ModelCatalog:
 
     def model(self, provider, model):
         model = self.base_model(provider, model)
-        catalog_provider = CATALOG_PROVIDER_ALIASES.get(provider, provider)
+        catalog_provider = self._provider_aliases.get(provider, provider)
         document = self._load_document()
         if not isinstance(document, dict):
             message = "model catalog document is invalid"
@@ -969,6 +972,7 @@ def _run_leased_session(
     pricing_catalog = ModelCatalog(
         config.models.catalog_url,
         config.models.request_timeout_seconds,
+        provider_aliases=config.models.provider_aliases.as_dict(),
         cancel=Cancellation(),
     )
     providers = {
@@ -1101,7 +1105,7 @@ def _run_leased_session(
                 pricing_catalog=pricing_catalog,
                 model_providers=providers,
                 quota_checker=QuotaChecker(
-                    timeout_seconds=config.quotas.timeout_seconds
+                    config.quotas, oauth_beta=config.anthropic.oauth_beta
                 ),
                 quota_provider_configs={
                     name: configuration.provider_config(config, name)
@@ -1388,6 +1392,7 @@ def _create_mcp_service(
         shutdown=shutdown,
         shutdown_timeout_seconds=config.timeouts.thread_shutdown_seconds,
         oauth_config=config.mcp.oauth.as_dict(),
+        protocol_version=config.mcp.protocol_version,
         timeout_seconds=config.mcp.catalog.timeout_seconds,
         subscription_auths=subscription_auths,
         image_store_directory=image_store_directory,
@@ -1432,6 +1437,8 @@ def _openai_subscription_servers(config, store):
                 sys.executable,
                 "-m",
                 "clive.tools.openai_subscription_mcp",
+                "--protocol-version",
+                config.mcp.openai.protocol_version,
                 "--endpoint",
                 config.codex.endpoint,
                 "--model",
@@ -1759,6 +1766,7 @@ def _create_provider(
         catalog = ModelCatalog(
             config.models.catalog_url,
             config.models.request_timeout_seconds,
+            provider_aliases=config.models.provider_aliases.as_dict(),
             cancel=Cancellation(),
         )
 
@@ -1777,7 +1785,7 @@ def _create_provider(
         if provider == ANTHROPIC_PROVIDER:
             if anthropic_thinking_mode(model) == "budget":
                 return ()
-            if "sonnet-5-5" in model.lower().replace(".", "-"):
+            if requires_between_tools_for_none(model):
                 return tuple(level for level in options if level != "none")
         return options
 
@@ -1839,7 +1847,7 @@ def _create_provider(
             client = None
             if subscription:
                 client = claude_subscription_client(
-                    settings.endpoint, auth, **transport
+                    config.anthropic, auth, **transport
                 )
             return Anthropic(
                 auth,
@@ -1847,6 +1855,7 @@ def _create_provider(
                 prompt,
                 provider=provider,
                 client=client,
+                api_version=config.anthropic.api_version,
                 thinking_budgets=config.anthropic.thinking_budgets.as_dict(),
                 **transport,
             )

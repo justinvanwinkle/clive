@@ -226,6 +226,7 @@ def _model(protocol, endpoint):
         TestAuth(),
         {"endpoint": endpoint, "model": "test-model", "max_tokens": 4096},
         "test prompt",
+        api_version="test",
         retry_delays_seconds=(0,),
         timeout_seconds=5,
         transport_options=http_transport(),

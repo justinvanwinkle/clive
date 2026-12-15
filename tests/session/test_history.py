@@ -68,6 +68,15 @@ def test_restart_provider_mismatch_keeps_saved_input_history(tmp_path):
     assert path.read_bytes() == before
 
 
+def test_restart_history_replacement_preserves_previous_record(tmp_path):
+    save_restart_history(tmp_path, "codex", InputHistory(("saved",)))
+    path = tmp_path / ".restart-history.json"
+    with path.open() as previous:
+        save_restart_history(tmp_path, "codex", InputHistory(("new",)))
+        assert json.load(previous)["history"] == ["saved"]
+    assert json.loads(path.read_text())["history"] == ["new"]
+
+
 def test_restart_history_round_trips_input_and_provider(tmp_path):
     input_history = InputHistory(("one", "two"))
 

@@ -34,6 +34,7 @@ class McpService(RefreshingToolClient):
         shutdown,
         shutdown_timeout_seconds,
         oauth_config,
+        protocol_version,
         timeout_seconds,
         subscription_auths=None,
         image_store_directory=None,
@@ -74,6 +75,7 @@ class McpService(RefreshingToolClient):
             shutdown=shutdown,
             shutdown_timeout_seconds=shutdown_timeout_seconds,
             oauth_config=oauth_config,
+            protocol_version=protocol_version,
             subscription_auths=subscription_auths,
             catalog_ready=self._catalog_ready,
         )

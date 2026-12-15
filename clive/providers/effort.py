@@ -36,6 +36,10 @@ def closest_effort(requested, supported):
     )
 
 
+def requires_between_tools_for_none(model):
+    return "sonnet-5-5" in model.lower().replace(".", "-")
+
+
 def anthropic_thinking_mode(model):
     """Return the verified Anthropic thinking protocol for a model family."""
     name = model.lower().replace(".", "-")

@@ -204,6 +204,7 @@ def service_at(
         shutdown=Shutdown(),
         shutdown_timeout_seconds=1,
         oauth_config={},
+        protocol_version="test",
         timeout_seconds=1,
         subscription_auths=subscription_auths,
         transport_factory=transport.create,
@@ -690,6 +691,7 @@ def test_real_stdio_service_reconnects_without_changing_native_tools(tmp_path):
             {"local": cache},
             shutdown=shutdown,
             shutdown_timeout_seconds=1,
+            protocol_version="test",
             oauth_config={
                 "callback_poll_seconds": 1,
                 "refresh_margin_seconds": 30,
@@ -768,6 +770,7 @@ def test_real_startup_wait_is_cancellable_without_cancelling_server(tmp_path):
             shutdown=shutdown,
             shutdown_timeout_seconds=1,
             timeout_seconds=1,
+            protocol_version="test",
             oauth_config={
                 "callback_poll_seconds": 1,
                 "refresh_margin_seconds": 30,
@@ -826,6 +829,7 @@ def test_close_during_catalog_summary_terminates_local_process(tmp_path):
             shutdown=shutdown,
             shutdown_timeout_seconds=1,
             timeout_seconds=1,
+            protocol_version="test",
             oauth_config={
                 "callback_poll_seconds": 1,
                 "refresh_margin_seconds": 30,

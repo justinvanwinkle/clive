@@ -1,6 +1,21 @@
 import pytest
 
+from clive.configuration import load_config
 from clive.model_aliases import resolve_aliases
+
+
+def test_speed_aliases_follow_overrides(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('model_aliases.astra = "codex/new"')
+    with load_config(path, workspace=tmp_path) as config:
+        aliases = config.model_aliases
+        assert aliases["astra-fast"] == "codex/new@fast"
+        assert aliases["astra-ultrafast"] == "codex/new@ultrafast"
+
+
+def test_tier_alias_preserves_non_codex_override():
+    aliases = {"quick": "family@fast", "family": "other/model"}
+    assert resolve_aliases(aliases, {"other"})["quick"] == "other/model"
 
 
 def test_alias_chains_resolve_to_qualified_models():

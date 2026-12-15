@@ -12,7 +12,6 @@ from clive.constants import OPENAI_IMAGE_EDITS_PATH
 from clive.constants import OPENAI_IMAGE_GENERATIONS_PATH
 from clive.constants import OPENAI_IMAGE_MODEL
 from clive.constants import OPENAI_IMAGE_TOOL
-from clive.constants import OPENAI_MCP_PROTOCOL_VERSION
 from clive.constants import OPENAI_WEB_SEARCH_PATH
 from clive.constants import OPENAI_WEB_TOOL
 from clive.providers.codex_auth import CodexAuth
@@ -446,7 +445,7 @@ def _validate_web(arguments, schema):
                     raise ValueError(msg)
 
 
-def serve(server, source, destination):
+def serve(server, source, destination, *, protocol_version):
     for raw in source:
         request_id = None
         try:
@@ -459,7 +458,7 @@ def serve(server, source, destination):
             method = request.get("method")
             if method == "initialize":
                 result = {
-                    "protocolVersion": OPENAI_MCP_PROTOCOL_VERSION,
+                    "protocolVersion": protocol_version,
                     "capabilities": {"tools": {}},
                     "serverInfo": {
                         "name": "openai-subscription-tools",
@@ -502,6 +501,7 @@ def serve(server, source, destination):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--protocol-version", required=True)
     parser.add_argument("--endpoint", required=True)
     parser.add_argument("--model", required=True)
     parser.add_argument("--originator", required=True)
@@ -529,7 +529,7 @@ def main():
         timeout_seconds=args.timeout_seconds,
         account_id=args.account_id,
     )
-    serve(server, sys.stdin, sys.stdout)
+    serve(server, sys.stdin, sys.stdout, protocol_version=args.protocol_version)
 
 
 if __name__ == "__main__":

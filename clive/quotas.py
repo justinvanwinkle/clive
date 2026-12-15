@@ -33,7 +33,6 @@ from clive.constants import AGY_WINDOW_DURATIONS
 from clive.constants import ANTHROPIC_PROVIDER
 from clive.constants import ANTHROPIC_QUOTA_URL
 from clive.constants import ANTHROPIC_RESET_CREDITS_URL
-from clive.constants import CLAUDE_OAUTH_BETA
 from clive.constants import CODEX_PROVIDER
 from clive.constants import CODEX_QUOTA_URL
 from clive.constants import CODEX_RESERVE_LIMIT_NAME
@@ -242,14 +241,20 @@ class ResetCredits:
 class QuotaChecker:
     def __init__(
         self,
+        settings,
         *,
-        timeout_seconds,
+        oauth_beta,
         opener=None,
         agy_command=AGY_QUOTA_COMMAND,
         agy_export_command=AGY_EXPORT_COMMAND,
         agy_trigger=None,
     ):
-        self._timeout_seconds = timeout_seconds
+        self._timeout_seconds = settings.timeout_seconds
+        self._agy_url = AGY_CLOUDCODE_URL.format(
+            version=settings.agy_api_version
+        )
+        self._xai_url = XAI_QUOTA_URL.format(version=settings.xai_api_version)
+        self._oauth_beta = oauth_beta
         self._opener = opener
         self._agy_command = agy_command
         self._agy_export_command = agy_export_command
@@ -425,7 +430,7 @@ class QuotaChecker:
             "User-Agent": AGY_USER_AGENT,
         }
         assist = self._post_json(
-            f"{AGY_CLOUDCODE_URL}:loadCodeAssist",
+            f"{self._agy_url}:loadCodeAssist",
             headers,
             {
                 "cloudaicompanionProject": project_id,
@@ -444,7 +449,7 @@ class QuotaChecker:
         for model in self._agy_trigger_models(headers, resolved_project):
             try:
                 self._post_json(
-                    f"{AGY_CLOUDCODE_URL}:generateContent",
+                    f"{self._agy_url}:generateContent",
                     headers,
                     {
                         "project": resolved_project,
@@ -480,7 +485,7 @@ class QuotaChecker:
     def _agy_trigger_models(self, headers, resolved_project):
         try:
             payload = self._post_json(
-                f"{AGY_CLOUDCODE_URL}:fetchAvailableModels",
+                f"{self._agy_url}:fetchAvailableModels",
                 headers,
                 {"project": resolved_project},
             )
@@ -498,7 +503,7 @@ class QuotaChecker:
     def _agy_gemini_windows_started(self, headers, resolved_project):
         try:
             summary = self._post_json(
-                f"{AGY_CLOUDCODE_URL}:retrieveUserQuotaSummary",
+                f"{self._agy_url}:retrieveUserQuotaSummary",
                 headers,
                 {"project": resolved_project},
             )
@@ -571,7 +576,7 @@ class QuotaChecker:
         headers = {
             "Authorization": f"Bearer {auth.access_token()}",
             "Accept": "application/json",
-            "anthropic-beta": CLAUDE_OAUTH_BETA,
+            "anthropic-beta": self._oauth_beta,
         }
         payload = self._get_json(ANTHROPIC_QUOTA_URL, headers)
         windows = _present(map(_anthropic_window, payload.get("limits") or ()))
@@ -608,7 +613,7 @@ class QuotaChecker:
                 detail="xAI API keys have no subscription quota endpoint",
             )
         payload = self._get_json(
-            XAI_QUOTA_URL,
+            self._xai_url,
             {
                 "Authorization": f"Bearer {auth.valid_api_key()}",
                 "Accept": "application/json",

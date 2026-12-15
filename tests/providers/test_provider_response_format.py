@@ -2,6 +2,7 @@ import json
 import queue
 from compression import zstd
 from contextlib import contextmanager
+from functools import partial
 from http.server import BaseHTTPRequestHandler
 
 import pytest
@@ -227,6 +228,7 @@ def test_anthropic_plain_json_mode_rejected_before_authentication():
         AnthropicAuth(None),
         {"model": "claude-sonnet-4-6", "endpoint": "https://unused"},
         "",
+        api_version="test",
         retry_delays_seconds=(0,),
         timeout_seconds=2,
         transport_options=http_transport(),
@@ -259,6 +261,7 @@ def test_invalid_format_fails_before_network(response_format):
             "model": "test",
             "endpoint": "http://localhost:1",
             "originator": "test",
+            "responses_beta": "response-test",
             "reasoning_effort": "low",
         },
         "",
@@ -293,6 +296,7 @@ def test_codex_and_llm_client_forward_schema_without_state_leak():
                 "model": "test",
                 "endpoint": endpoint,
                 "originator": "test",
+                "responses_beta": "response-test",
                 "reasoning_effort": "low",
             },
             "Return JSON.",
@@ -344,7 +348,11 @@ def test_provider_adapter_forwards_schema(protocol):
             "headers": Headers(),
             "max_tokens": 100,
         }
-        kind = Anthropic if protocol == "anthropic" else GeneralProvider
+        kind = (
+            partial(Anthropic, api_version="test")
+            if protocol == "anthropic"
+            else GeneralProvider
+        )
         with kind(
             KeyAuth(),
             config,
