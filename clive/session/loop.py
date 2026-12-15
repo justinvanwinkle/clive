@@ -61,6 +61,7 @@ from clive.session.compaction import estimate_tokens
 from clive.session.conversation import ConversationHistory
 from clive.session.exchange import consume_response
 from clive.session.exchange import prepare_exchange
+from clive.session.goals import GoalSession
 from clive.session.history import append_interaction
 from clive.session.history import append_prefix_fragment
 from clive.session.history import message_item
@@ -112,6 +113,7 @@ from clive.tools.catalog import StaticToolClient
 from clive.tools.catalog import ToolEntry
 from clive.tools.execution import ToolWork
 from clive.tools.failure import describe_failure
+from clive.tools.goal import UpdateGoalTool
 from clive.tools.result import ToolResult
 from clive.tools.shell import run_shell_command
 from clive.tools.tool import prepare_tool_result
@@ -277,6 +279,10 @@ class SessionWorker(InterruptibleThread):
         assert submission is not None
         self._renderer.commit_submission(submission)
         return submission.text
+
+    def input_waiting(self):
+        with self._mailbox:
+            return bool(self._inputs) or self._deferred_background
 
     def take_pending(self, message):
         """Take the eligible input prefix without interrupting active work.
@@ -918,6 +924,7 @@ def _run_interactive_session(
             background_notify=worker.background_completed,
             observe_background=worker.observe_background,
             take_pending_input=worker.take_pending,
+            input_waiting=worker.input_waiting,
             output=renderer,
         )
 
@@ -1060,6 +1067,7 @@ def _run_session_loop(
     show_process=True,
     wait_for_background=False,
     take_pending_input=None,
+    input_waiting=None,
     model_providers=None,
     output,
     paste_command=None,
@@ -1161,6 +1169,7 @@ def _run_session_loop(
                 airc=airc,
                 directory_state=primary_ai.directories,
             )
+    goals = GoalSession(session_directory)
     tool_sets = {}
     for ai in ai_sessions:
         job_tools = (PsTool, KillTool, AckTool)
@@ -1175,6 +1184,7 @@ def _run_session_loop(
             subagent=ai.subagent_tool,
             airc=ai.airc,
             directories=directory_tools(ai.directories),
+            goals=goals if ai.primary else None,
         )
     log.debug("session worker ready ais=%s", ",".join(ai_by_name))
     catalog = tool_sets[primary_ai.name].catalog(primary_ai.tool_client)
@@ -1271,15 +1281,27 @@ def _run_session_loop(
     notice = turn.notice
 
     def run_ai_turn(line, ai, response_format):
-        _run_ai_turn(
-            line,
-            ai,
-            tool_sets[ai.name],
-            turn,
-            runtime_items,
-            response_format,
-            one_shot=one_shot,
-        )
+        pursuing = ai.primary and goals.active
+        try:
+            _run_ai_turn(
+                line,
+                ai,
+                tool_sets[ai.name],
+                turn,
+                runtime_items,
+                response_format,
+                one_shot=one_shot,
+            )
+        finally:
+            if pursuing and not goals.active:
+                notice(safe_display_text(goals.describe(), "Goal stopped"))
+
+    def continue_goal():
+        if not goals.active or shutdown.is_beginning():
+            return False
+        if input_waiting is not None and input_waiting():
+            return False
+        return background is None or not background.has_pending(primary_ai.name)
 
     def show_tool_result(tool, result):
         fragment = tool_result_display(tool, {}, result)
@@ -1288,15 +1310,18 @@ def _run_session_loop(
 
     while True:
         try:
-            cache_upgrader.arm()
-            try:
-                if read_line is not None:
-                    line = read_line(prompt(color))
-                else:
-                    print(prompt(color), end="", file=output, flush=True)
-                    line = input()
-            finally:
-                cache_upgrader.disarm()
+            if continue_goal():
+                line = None
+            else:
+                cache_upgrader.arm()
+                try:
+                    if read_line is not None:
+                        line = read_line(prompt(color))
+                    else:
+                        print(prompt(color), end="", file=output, flush=True)
+                        line = input()
+                finally:
+                    cache_upgrader.disarm()
         except KeyboardInterrupt:
             print("^C", file=output)
             continue
@@ -1318,6 +1343,13 @@ def _run_session_loop(
             delivered_jobs.update(job["id"] for job in fresh)
             line = BackgroundReady(tuple({job["ai_name"] for job in fresh}))
         try:
+            if line is None:
+                if turn.cancel.is_cancelled:
+                    goals.pause()
+                    notice("Goal paused")
+                else:
+                    run_ai_turn(None, primary_ai, response_format)
+                continue
             if isinstance(line, BackgroundReady):
                 for ai_name in line.ai_names:
                     ai = ai_by_name.get(ai_name)
@@ -1352,6 +1384,16 @@ def _run_session_loop(
                 continue
             command_parts = command.split(maxsplit=1)
             verb = command_parts[0] if command_parts else ""
+            if verb == "/goal":
+                try:
+                    message, start = goals.command(command[len(verb) :].strip())
+                except ValueError as error:
+                    notice(safe_display_text(str(error), "Invalid goal"))
+                    continue
+                notice(safe_display_text(message, "Goal updated"))
+                if start:
+                    run_ai_turn(line, primary_ai, response_format)
+                continue
             if verb in ("/paste", "/copy"):
                 tool, arguments = _clipboard_command(
                     command, paste_command, copy_command
@@ -1699,7 +1741,9 @@ class SessionTools:
         subagent=None,
         airc=None,
         directories=(),
+        goals=None,
     ):
+        self.goals = goals
         self.ps = ps
         self.kill = kill
         self.subagent = subagent
@@ -1710,8 +1754,13 @@ class SessionTools:
         self._retention = retention
 
     def catalog(self, client):
+        goal = None
+        if self.goals is not None and self.goals.active:
+            goal = UpdateGoalTool(self.goals)
         if client is None:
-            return StaticToolClient(self._control_entries((self.airc_tool,)))
+            return StaticToolClient(
+                self._control_entries((self.airc_tool, goal))
+            )
         parallel = parallel_definition()
         entries = {
             entry.name: self._offered_entry(entry)
@@ -1721,6 +1770,7 @@ class SessionTools:
         jobs = self._jobs if all(self._jobs) else ()
         for entry in self._control_entries((
             *self._tools,
+            goal,
             *jobs,
             self._retention,
         )):
@@ -1897,12 +1947,14 @@ def _run_ai_turn(
             after_response=after_response,
         )
     except RequestCancelled, KeyboardInterrupt:
-        # Let the session boundary report cancellation without arming the
-        # idle continuation that follows a normally returned user turn.
+        if tools.goals is not None:
+            tools.goals.pause()
         raise
     except Exception as error:
         # Provider streams and tool clients can report failures using their
         # own exception types. A failed turn must not tear down the session.
+        if tools.goals is not None:
+            tools.goals.pause()
         if one_shot:
             raise
         if isinstance(error, NotAuthenticated):
@@ -2321,11 +2373,16 @@ def _run_turn(
     if line is not None:
         turn.append_user_message(history, line)
     catalog = tools.catalog(tool_client)
+    goals = tools.goals
+    steering = (
+        goals.begin_turn() if goals is not None and goals.active else None
+    )
 
     while True:
         if before_request is not None:
             before_request()
-        if turn.pending_messages is not None:
+        wrapping_up = steering and not goals.active
+        if turn.pending_messages is not None and not wrapping_up:
             for text in turn.pending_messages(ai_name):
                 turn.append_user_message(history, text)
         _append_airc_mentions(tools.airc, history, prefix_log)
@@ -2348,6 +2405,9 @@ def _run_turn(
             enabled=tool_client is not None,
         )
         request_format = response_format
+        if steering and not wrapping_up:
+            request_items.append(message_item("developer", steering))
+            ephemeral_tail += 1
         if turn.background is not None and turn.background.has_pending(ai_name):
             request_format = None
         exchange = prepare_exchange(
@@ -2386,6 +2446,12 @@ def _run_turn(
                 + "</clive>",
             )
         usage = completed_response.get("usage")
+        if steering and not wrapping_up:
+            if usage is None:
+                goals.pause()
+                turn.notice("Goal paused: provider omitted token usage")
+            else:
+                goals.charge(usage["input_tokens"] + usage["output_tokens"])
         completed_response = {
             **completed_response,
             "output": [record.item for record in prepared],
@@ -2430,6 +2496,7 @@ def _run_turn(
             len(calls),
             over_budget,
         )
+        stopped_before_dispatch = steering and not goals.active
         for call in calls:
             if cancel.is_cancelled:
                 # A resumed turn repairs the remaining unanswered calls.
@@ -2438,7 +2505,10 @@ def _run_turn(
             name = call.item["name"]
             log.info("tool call starting name=%s", name)
             entry = catalog.find_entry(name)
-            if call.rejection is None:
+            if steering and not goals.active:
+                arguments = call.arguments
+                result = ToolResult.error("Goal stopped; call not executed")
+            elif call.rejection is None:
                 arguments = call.arguments
                 result = _dispatch_tool_call(
                     arguments,
@@ -2476,6 +2546,12 @@ def _run_turn(
             raise RequestCancelled
         if after_response is not None:
             after_response(usage, exchange, completed_response["output"])
+        if stopped_before_dispatch:
+            break
+        if steering and not goals.active:
+            # Allow one summary after update_goal, with no more tool effects.
+            catalog = StaticToolClient(())
+            continue
         if _retention_calls_finish_turn(
             calls,
             completed_response["output"],
@@ -2483,6 +2559,8 @@ def _run_turn(
         ):
             break
         if over_budget:
+            if steering:
+                goals.pause()
             if turn.headless or response_format is not None:
                 message = "tool round limit reached before final response"
                 raise RuntimeError(message)

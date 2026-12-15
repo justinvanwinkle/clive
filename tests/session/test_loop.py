@@ -717,6 +717,7 @@ def session_runner(
                         paste_config=options.get("paste_config"),
                         copy_command=options.get("copy_command"),
                         take_pending_input=options.get("take_pending_input"),
+                        input_waiting=options.get("input_waiting"),
                         shutdown=session_shutdown,
                         input_history=InputHistory(),
                     )
@@ -2288,6 +2289,7 @@ def test_all_nonterminating_commands_work_together_with_fake_ai(
         '/copy --text "copied text"',
         "/clear",
         "/compact",
+        "/goal status",
         "/doctor",
         "/mcp",
         "/ps",

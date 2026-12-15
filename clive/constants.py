@@ -569,6 +569,8 @@ SESSION_INFO_TOOL_NAME = "session_info"
 MODELS_TOOL_NAME = "models"
 STDERR_TOOL_NAME = "stderr"
 WORKTREE_TOOL_NAME = "worktree"
+UPDATE_GOAL_TOOL_NAME = "update_goal"
+GOAL_BLOCKED_TURNS = 3
 PUSHD_TOOL_NAME = "pushd"
 POPD_TOOL_NAME = "popd"
 PWD_TOOL_NAME = "pwd"
@@ -1112,6 +1114,7 @@ COMMAND_HELP = (
     ("/copy", "copy --text TEXT or --file PATH to the clipboard"),
     ("/clear", "clear the terminal"),
     ("/compact", "compact the active conversation now"),
+    ("/goal", "[--budget N] objective | status | pause | resume | clear"),
     ("/doctor", "check configured LLM and MCP connections"),
     ("/mcp", "select an MCP server to reconnect or sign in"),
     ("/ps", "show running background work"),
@@ -1206,6 +1209,7 @@ EXECUTION_FAILURE_FIELD = "execution_failure"
 READ_OUTPUT_DIRECTORY = "read_outputs"
 LSP_EDIT_PROPOSAL_DIRECTORY = "lsp_edits"
 PREFIX_LOG_FILENAME = "prefix.log"
+GOAL_FILENAME = "goal.json"
 TOOL_PREVIEW_LINES = 3
 TOOL_PREVIEW_LINE_CHARS = 120
 COMPACTION_PROMPT = (

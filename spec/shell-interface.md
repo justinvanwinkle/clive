@@ -2005,6 +2005,8 @@ and shared within a session.
   conversation request to the model.
 - `/clear` clears the terminal display without changing the session transcript
   or provider conversation.
+- `/goal [--budget N] OBJECTIVE` starts a persistent primary AI goal. See
+  [Session goals](goals.md) for controls, continuation and accounting.
 - `/compact` blocks while compacting consecutive chunks of the primary AI's
   conversation until its estimated request fits the effective model-aware
   target, capped by `[compaction].target_tokens`.
