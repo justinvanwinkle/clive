@@ -2552,11 +2552,7 @@ def _run_turn(
             # Allow one summary after update_goal, with no more tool effects.
             catalog = StaticToolClient(())
             continue
-        if _retention_calls_finish_turn(
-            calls,
-            completed_response["output"],
-            include_commentary=request_format is None,
-        ):
+        if _retention_calls_finish_turn(calls, completed_response["output"]):
             break
         if over_budget:
             if steering:
@@ -2771,14 +2767,10 @@ def _assistant_texts(items, *, include_commentary=True):
     return texts
 
 
-def _retention_calls_finish_turn(
-    calls, output_items, *, include_commentary=True
-):
+def _retention_calls_finish_turn(calls, output_items):
     return all(
         call.item["name"] == RETENTION_TOOL_NAME for call in calls
-    ) and bool(
-        _assistant_texts(output_items, include_commentary=include_commentary)
-    )
+    ) and bool(_assistant_texts(output_items, include_commentary=False))
 
 
 def _unanswered_calls(items):

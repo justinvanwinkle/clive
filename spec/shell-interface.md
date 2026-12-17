@@ -1540,10 +1540,11 @@ and shared within a session.
   adding a classification-only provider round. Reminders appear in `prefix.log`
   but are not added to conversation history.
 - Retention calls must accompany an ordinary tool call or the turn's complete
-  response. When a response contains user-visible text and only retention
-  calls, Clive records those decisions and ends the turn without another
-  provider request. A retention-only response without user-visible text still
-  continues so a malformed model response cannot silently omit the answer.
+  response. When a response contains non-commentary user-visible text and only
+  retention calls, Clive records those decisions and ends the turn without
+  another provider request. A retention-only response without non-commentary
+  user-visible text (including commentary-phase updates) still continues so
+  intermediate updates or malformed responses cannot prematurely end the turn.
 - Every model-requested tool requires an `expect` object containing at least one
   of `expected_lines`, `expected_bytes`, or `expected_time`. Line and byte
   values are nonnegative integers. Time is a nonnegative number of seconds.

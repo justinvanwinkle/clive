@@ -656,6 +656,44 @@ class MissingFinalRetentionModel(FinalRetentionModel):
         return {"output": [self._retention_call()], "usage": TEST_USAGE}
 
 
+class CommentaryRetentionModel(FinalRetentionModel):
+    def _final_with_retention(self):
+        text = "Working on main."
+        yield {"type": "text", "text": text}
+        yield {"type": "content_end"}
+        return {
+            "output": [
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "commentary",
+                    "content": [{"type": "output_text", "text": text}],
+                },
+                self._retention_call(),
+            ],
+            "usage": TEST_USAGE,
+        }
+
+
+class FinalPhaseRetentionModel(FinalRetentionModel):
+    def _final_with_retention(self):
+        text = "done"
+        yield {"type": "text", "text": text}
+        yield {"type": "content_end"}
+        return {
+            "output": [
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "final_answer",
+                    "content": [{"type": "output_text", "text": text}],
+                },
+                self._retention_call(),
+            ],
+            "usage": TEST_USAGE,
+        }
+
+
 class LargeResultToolClient(EmptyToolClient):
     def entries(self):
         return [
@@ -1947,6 +1985,34 @@ def test_retention_calls_without_final_response_continue_turn(session_runner):
     )
 
     assert len(model.inputs) == 3
+    assert any(
+        item.get("role") == "assistant" and item["content"][0]["text"] == "done"
+        for item in json.loads(conversation)
+    )
+
+
+def test_commentary_with_only_retention_calls_continues_turn(session_runner):
+    model = CommentaryRetentionModel()
+
+    _, conversation, _ = session_runner(
+        "inspect\n/exit\n", model, tool_client=LargeResultToolClient()
+    )
+
+    assert len(model.inputs) == 3
+    assert any(
+        item.get("role") == "assistant" and item["content"][0]["text"] == "done"
+        for item in json.loads(conversation)
+    )
+
+
+def test_final_phase_with_only_retention_calls_ends_turn(session_runner):
+    model = FinalPhaseRetentionModel()
+
+    _, conversation, _ = session_runner(
+        "inspect\n/exit\n", model, tool_client=LargeResultToolClient()
+    )
+
+    assert len(model.inputs) == 2
     assert any(
         item.get("role") == "assistant" and item["content"][0]["text"] == "done"
         for item in json.loads(conversation)
