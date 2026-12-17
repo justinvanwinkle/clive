@@ -25,10 +25,11 @@ Status: IMPLEMENTED
   values fail configuration loading visibly.
 - `clive models` uses models.dev for named providers in its catalog and falls
   back to the configured model for a provider absent from that catalog.
-- The OpenAI catalog includes verified release supplements for `gpt-6.2-astra`
-  and `gpt-6.2-sol`. When models.dev omits either model, Clive supplies its
-  1,050,000-token context window and reasoning capability. Existing catalog
-  metadata takes precedence. Codex uses the same OpenAI catalog supplements.
+- The OpenAI catalog includes verified release supplements for `gpt-6.2-astra`,
+  `gpt-6.2-sol`, and `gpt-6.3-astra`. When models.dev omits one of these models,
+  Clive supplies its 1,050,000-token context window and reasoning capability.
+  On catalog I/O failure, compaction uses the same verified context window.
+  Existing metadata takes precedence. Codex uses the same OpenAI supplements.
   The default shortlist hides the superseded `gpt-6-astra`; `all=true` includes
   it and explicit selection remains supported. GPT-6.1 Sol remains visible
   because GPT-6.2 Sol availability differs between endpoints and accounts.

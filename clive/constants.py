@@ -1283,11 +1283,12 @@ OPENAI_STANDARD_REASONING_MODELS = frozenset({
     "gpt-6.2-sol",
     "gpt-6.3-astra",
 })
-# Verified release limits supplement models.dev until it lists these models.
+# Verified limits supplement missing models and catalog outages.
 # https://developers.openai.com/api/docs/models
 OPENAI_RELEASE_CONTEXT_WINDOWS = MappingProxyType({
     "gpt-6.2-astra": 1_050_000,
     "gpt-6.2-sol": 1_050_000,
+    "gpt-6.3-astra": 1_050_000,
 })
 OPENAI_FULL_REASONING_MODELS = frozenset({
     "gpt-6-sol",

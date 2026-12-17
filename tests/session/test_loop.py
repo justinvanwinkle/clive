@@ -1991,6 +1991,42 @@ def test_retention_calls_without_final_response_continue_turn(session_runner):
     )
 
 
+def test_interactive_progress_failure_recovers_for_next_turn(session_runner):
+    class RecoveringModel(ToolModel):
+        def stream_response(
+            self, input_items, tools=None, cancel=None, *, instructions=None
+        ):
+            self._record_input(input_items, instructions)
+            if len(self.inputs) == 4:
+                return (yield from self._final())
+            assert len(self.inputs) < 4
+            text = f"Progress {len(self.inputs)}"
+            yield {"type": "text", "text": text}
+            yield {"type": "content_end"}
+            return {
+                "usage": TEST_USAGE,
+                "output": [
+                    {
+                        "type": "message",
+                        "role": "assistant",
+                        "phase": "commentary",
+                        "content": [{"type": "output_text", "text": text}],
+                    }
+                ],
+            }
+
+    model = RecoveringModel()
+    output, conversation, _ = session_runner("first\nsecond\n/exit\n", model)
+    assert "without a final response" in output
+    assert len(model.inputs) == 4
+    assert "<user>second</user>" not in json.dumps(model.inputs[1])
+    assert "<user>second</user>" in json.dumps(model.inputs[2])
+    for index in range(1, 4):
+        assert output.count(f"Progress {index}") == 1
+        assert conversation.count(f"Progress {index}") == 1
+    assert "done" in output
+
+
 def test_blank_text_with_only_retention_calls_continues_turn(session_runner):
     class BlankModel(FinalRetentionModel):
         def _final_with_retention(self):

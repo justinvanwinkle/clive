@@ -761,6 +761,7 @@ class ModelCatalog:
             self._document_lock.release()
 
     def context_window(self, provider, model, *, catalog_provider=None):
+        model = self.base_model(provider, model)
         override = f'models.context_windows."{provider}/{model}"'
         metadata_provider = (
             provider if catalog_provider is None else catalog_provider
@@ -768,9 +769,16 @@ class ModelCatalog:
         try:
             metadata = self.model(metadata_provider, model)
         except (OSError, ValueError) as error:
+            source = self._provider_aliases.get(
+                metadata_provider, metadata_provider
+            )
+            if isinstance(error, OSError) and source == OPENAI_CATALOG_PROVIDER:
+                window = OPENAI_RELEASE_CONTEXT_WINDOWS.get(model)
+                if window is not None:
+                    return window
             message = (
-                f"context window for {provider}/{model} is unavailable; "
-                f"set {override} to a positive integer"
+                f"context window for {provider}/{model} is unavailable: "
+                f"{error}; set {override} to a positive integer"
             )
             raise ValueError(message) from error
         limit = metadata.get("limit")
@@ -1809,16 +1817,11 @@ def _create_provider(
         key = f"{model_provider}/{base_model}"
         if key in context_windows:
             return context_windows[key]
-        try:
-            if catalog_name == model_provider:
-                return catalog.context_window(model_provider, model)
-            return catalog.context_window(
-                model_provider, model, catalog_provider=catalog_name
-            )
-        except (OSError, ValueError) as error:
-            override = f'models.context_windows."{key}"'
-            message = f"{error}; set {override} to a positive integer"
-            raise ValueError(message) from error
+        if catalog_name == model_provider:
+            return catalog.context_window(model_provider, model)
+        return catalog.context_window(
+            model_provider, model, catalog_provider=catalog_name
+        )
 
     def provider_for(build, models=None):
         return Provider(

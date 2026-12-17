@@ -205,7 +205,8 @@ def test_workspace_access_still_rejects_recursive_delegation():
 
 
 @pytest.mark.parametrize("empty", [False, True])
-def test_subagent_returns_only_terminal_answer(tmp_path, empty):
+@pytest.mark.parametrize("retry", [False, True])
+def test_subagent_returns_only_terminal_answer(tmp_path, empty, retry):
     class ProgressAgent(AgentModel):
         def stream_response(self, *args, **kwargs):
             response = yield from super().stream_response(*args, **kwargs)
@@ -216,6 +217,9 @@ def test_subagent_returns_only_terminal_answer(tmp_path, empty):
             }
             if len(self.inputs) == 1:
                 response["output"].insert(0, progress)
+            elif retry and len(self.inputs) == 2:
+                progress["phase"] = "commentary"
+                response["output"] = [progress]
             elif empty:
                 response["output"] = []
             else:
@@ -223,10 +227,12 @@ def test_subagent_returns_only_terminal_answer(tmp_path, empty):
                 response["output"].insert(0, progress)
             return response
 
+    model = ProgressAgent()
+
     def run():
         with Shutdown() as shutdown:
             return _run_agent(
-                ProgressAgent(),
+                model,
                 SubagentTools(Tools(), "workspace"),
                 [],
                 "inspect",
@@ -245,6 +251,7 @@ def test_subagent_returns_only_terminal_answer(tmp_path, empty):
             run()
     else:
         assert run() == "Read the file: evidence."
+    assert len(model.inputs) == (3 if retry else 2)
 
 
 class AgentModel(Model):

@@ -4,6 +4,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
+from urllib.error import URLError
 from urllib.request import build_opener
 from urllib.request import ProxyHandler
 from urllib.request import Request
@@ -115,6 +116,24 @@ def test_new_openai_models_work_before_catalog_update(provider, model):
         )
         metadata["limit"]["context"] = 1
         assert catalog.context_window(provider, model) == 1_050_000
+
+
+def test_catalog_timeout_uses_release_limit_only_for_openai():
+    def timeout_catalog(_request, **_options):
+        raise URLError(TimeoutError("TLS handshake timed out"))
+
+    catalog = ModelCatalog(
+        "https://catalog.example/api.json",
+        1,
+        provider_aliases={"codex": "openai"},
+        opener=timeout_catalog,
+        cancel=Cancellation(),
+    )
+    model = "gpt-6.3-astra@fast"
+    assert catalog.context_window("codex", model) == 1_050_000
+    with pytest.raises(ValueError, match="TLS handshake") as failure:
+        catalog.context_window("codex", model, catalog_provider="vendor")
+    assert 'models.context_windows."codex/gpt-6.3-astra"' in str(failure.value)
 
 
 def test_openai_catalog_metadata_takes_precedence_over_release_fallback():
