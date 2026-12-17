@@ -5,10 +5,19 @@ Status: IMPLEMENTED
 - Clive's provider-independent system prompt lives in
   `clive/system_prompt.md`.
 - The default prompt directs the assistant to carry the active task across
-  follow-ups, investigate challenges, and correct and verify its work within
-  the authorized scope. It distinguishes review alone from review with fixes
-  so the assistant neither edits without permission nor stops at advice when
-  the user requested a change. If blocked, it must identify what remains.
+  follow-ups and compactions, persist through reversible failures and stalled
+  approaches without settling for partial work or placeholders, and complete
+  any remaining authorized next steps before ending a turn. It forbids
+  inventing self-imposed blocking rules, treating local file or skill
+  exceptions as automatic approval stops, re-asking for granted permission, or
+  carrying earlier refusals across later requests. It requires observed
+  evidence for factual claims, post-edit verification, independent judgment
+  under challenge, and self-contained final answers that repeat every flaw,
+  skipped check, preexisting failure, blocker, or unguided decision rather than
+  leaving disclosures only in intermediate commentary. It distinguishes review
+  alone from review with fixes and requires stopping for destructive, external,
+  or unauthorized actions while clearly identifying blockers and remaining
+  work.
 - The top-level `system_prompt_file` configuration key selects the prompt file.
 - The default prompt path is relative to the packaged `clive` module. A path in
   a user configuration is relative to that configuration file unless it is
