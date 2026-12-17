@@ -1991,6 +1991,20 @@ def test_retention_calls_without_final_response_continue_turn(session_runner):
     )
 
 
+def test_blank_text_with_only_retention_calls_continues_turn(session_runner):
+    class BlankModel(FinalRetentionModel):
+        def _final_with_retention(self):
+            response = yield from super()._final_with_retention()
+            response["output"][0]["content"][0]["text"] = " \n"
+            return response
+
+    model = BlankModel()
+    session_runner(
+        "inspect\n/exit\n", model, tool_client=LargeResultToolClient()
+    )
+    assert len(model.inputs) == 3
+
+
 def test_commentary_with_only_retention_calls_continues_turn(session_runner):
     model = CommentaryRetentionModel()
 

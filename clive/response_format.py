@@ -26,6 +26,20 @@ def load_response_format(name, schema_path):
     return JsonResponse(schema)
 
 
+def final_texts(items):
+    parts = [
+        part["text"]
+        for item in items
+        if item.get("type", "message") == "message"
+        and item.get("role") == "assistant"
+        and item.get("phase") != "commentary"
+        for part in item.get("content", ())
+        if part.get("type") == "output_text"
+    ]
+    # Preserve whitespace between parts, but not a wholly blank answer.
+    return parts if any(text.strip() for text in parts) else []
+
+
 class JsonResponse:
     """Hold a one-shot result until the complete session has succeeded."""
 
@@ -59,16 +73,7 @@ class JsonResponse:
         if outcome != "completed":
             message = "provider did not complete the structured response"
             raise ValueError(message)
-        parts = []
-        for item in response.get("output", ()):
-            if item.get("type") != "message" or item.get("role") != "assistant":
-                continue
-            if item.get("phase") == "commentary":
-                continue
-            for content in item.get("content", ()):
-                if content.get("type") == "output_text":
-                    parts.append(content.get("text", ""))
-        text = "".join(parts).strip()
+        text = "".join(final_texts(response["output"])).strip()
         try:
             json.loads(text, parse_constant=_invalid_json_constant)
         except ValueError as error:

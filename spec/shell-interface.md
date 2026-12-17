@@ -1539,10 +1539,20 @@ and shared within a session.
   model can keep or summarize listed results alongside ordinary work instead of
   adding a classification-only provider round. Reminders appear in `prefix.log`
   but are not added to conversation history.
+- Only nonblank assistant text outside the commentary phase counts as a
+  final answer. Unphased text qualifies. Nonverbose one-shot output and
+  subagent results use only this text from the terminal response. A subagent
+  without a final answer fails rather than returning an earlier update.
+  After a completed commentary-only response without calls, Clive requests
+  the answer again unless waiting for background work or stopping a goal.
+  Two consecutive commentary-only or retention-only rounds without an
+  answer or ordinary tool call fail the turn to prevent unlimited retries.
 - Retention calls must accompany an ordinary tool call or the turn's complete
   response. When a response contains non-commentary user-visible text and only
   retention calls, Clive records those decisions and ends the turn without
-  another provider request. A retention-only response without non-commentary
+  another provider request. After handling those calls, Clive validates
+  structured answers as completed even if the provider reported tool calls.
+  A retention-only response without non-commentary
   user-visible text (including commentary-phase updates) still continues so
   intermediate updates or malformed responses cannot prematurely end the turn.
 - Every model-requested tool requires an `expect` object containing at least one

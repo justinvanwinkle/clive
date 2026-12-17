@@ -204,6 +204,49 @@ def test_workspace_access_still_rejects_recursive_delegation():
     assert len(peer.calls) == 1
 
 
+@pytest.mark.parametrize("empty", [False, True])
+def test_subagent_returns_only_terminal_answer(tmp_path, empty):
+    class ProgressAgent(AgentModel):
+        def stream_response(self, *args, **kwargs):
+            response = yield from super().stream_response(*args, **kwargs)
+            progress = {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "Working."}],
+            }
+            if len(self.inputs) == 1:
+                response["output"].insert(0, progress)
+            elif empty:
+                response["output"] = []
+            else:
+                progress["phase"] = "commentary"
+                response["output"].insert(0, progress)
+            return response
+
+    def run():
+        with Shutdown() as shutdown:
+            return _run_agent(
+                ProgressAgent(),
+                SubagentTools(Tools(), "workspace"),
+                [],
+                "inspect",
+                tmp_path,
+                AgentCancellation(),
+                UsageLedger(tmp_path / "meta.jsonl", io.StringIO()),
+                3,
+                "workspace",
+                shutdown=shutdown,
+                directory_state=DirectoryState(tmp_path),
+                round_budget=ToolRoundBudget(3),
+            )
+
+    if empty:
+        with pytest.raises(RuntimeError, match="without a final response"):
+            run()
+    else:
+        assert run() == "Read the file: evidence."
+
+
 class AgentModel(Model):
     supports_tools = True
     supports_cache_upgrade = False

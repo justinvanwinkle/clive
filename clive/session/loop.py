@@ -49,6 +49,7 @@ from clive.providers.http import RequestCancelled
 from clive.providers.stream import check_cancelled
 from clive.providers.stream import consume_stream
 from clive.quotas import quota_status_lines
+from clive.response_format import final_texts
 from clive.session.airc import airc_message
 from clive.session.airc import airc_presentation
 from clive.session.airc import AircTool
@@ -1922,7 +1923,7 @@ def _run_ai_turn(
             log.error("%s: %s", status, compaction["error"])
             turn.notice(f"{status}: {compaction['error']}")
 
-    def after_response(usage, exchange, _output_items):
+    def after_response(usage, exchange):
         ai.record_exchange(
             exchange,
             None if usage is None else usage["input_tokens"],
@@ -2374,6 +2375,7 @@ def _run_turn(
         turn.append_user_message(history, line)
     catalog = tools.catalog(tool_client)
     goals = tools.goals
+    awaiting_answer = False
     steering = (
         goals.begin_turn() if goals is not None and goals.active else None
     )
@@ -2408,7 +2410,10 @@ def _run_turn(
         if steering and not wrapping_up:
             request_items.append(message_item("developer", steering))
             ephemeral_tail += 1
-        if turn.background is not None and turn.background.has_pending(ai_name):
+        waiting = turn.background is not None and turn.background.has_pending(
+            ai_name
+        )
+        if waiting:
             request_format = None
         exchange = prepare_exchange(
             model_client,
@@ -2482,14 +2487,29 @@ def _run_turn(
             None if usage is None else usage["input_tokens"],
             None if usage is None else usage["output_tokens"],
         )
-        if not calls or last_tools is None:
-            if after_response is not None and not calls:
-                after_response(usage, exchange, completed_response["output"])
+        output = completed_response["output"]
+        texts = final_texts(output)
+        if not calls:
+            if after_response is not None:
+                after_response(usage, exchange)
+            if texts or waiting or (steering and not goals.active):
+                break
+            outcome = completed_response.get("outcome", "completed")
+            if outcome != "completed" or not any(
+                item.get("phase") == "commentary" for item in output
+            ):
+                break
+            if awaiting_answer:
+                message = "Repeated updates without a final response"
+                raise RuntimeError(message)
+            awaiting_answer = True
+            continue
+        if last_tools is None:
             break
-        over_budget = (
-            any(call.item["name"] != RETENTION_TOOL_NAME for call in calls)
-            and round_budget.advance()
+        retention_only = all(
+            call.item["name"] == RETENTION_TOOL_NAME for call in calls
         )
+        over_budget = not retention_only and round_budget.advance()
         log.info(
             "tool round starting round=%d calls=%d over_budget=%s",
             round_budget.rounds,
@@ -2545,15 +2565,23 @@ def _run_turn(
         if cancel.is_cancelled:
             raise RequestCancelled
         if after_response is not None:
-            after_response(usage, exchange, completed_response["output"])
+            after_response(usage, exchange)
         if stopped_before_dispatch:
             break
         if steering and not goals.active:
             # Allow one summary after update_goal, with no more tool effects.
             catalog = StaticToolClient(())
             continue
-        if _retention_calls_finish_turn(calls, completed_response["output"]):
-            break
+        if retention_only:
+            if texts:
+                # All calls have been handled locally; no model round remains.
+                if completed_response.get("outcome") == "tool_calls":
+                    completed_response["outcome"] = "completed"
+                break
+            if awaiting_answer:
+                message = "Repeated retention calls without a final response"
+                raise RuntimeError(message)
+        awaiting_answer = retention_only
         if over_budget:
             if steering:
                 goals.pause()
@@ -2567,8 +2595,9 @@ def _run_turn(
         ):
             response_format.capture(completed_response)
     elif not show_process and not turn.headless:
-        for text in _assistant_texts(completed_response["output"]):
+        for text in texts:
             turn.display(text)
+    return "".join(texts)
 
 
 def _append_airc_mentions(airc, history, prefix_log):
@@ -2669,10 +2698,8 @@ def _run_agent(
                 "results before continuing; do not repeat completed effects."
                 "</clive>"
             )
-        final_text = []
         for item in items:
             history.append(item)
-        turn_start = len(history.items())
         with (directory / "prefix.log").open("a+b") as transcript:
             append_interaction(
                 history,
@@ -2695,10 +2722,7 @@ def _run_agent(
             compaction_history = CompactionHistory(directory)
             ai.set_compaction_history(compaction_history)
 
-            def after_response(usage, exchange, output_items):
-                texts = _assistant_texts(output_items)
-                if texts:
-                    final_text[:] = texts
+            def after_response(usage, exchange):
                 if usage is None:
                     return
                 result = ai.compact_automatic_now(
@@ -2707,7 +2731,7 @@ def _run_agent(
                 if result is not None and "error" in result:
                     log.error("subagent compaction failed: %s", result["error"])
 
-            _run_turn(
+            final_text = _run_turn(
                 None,
                 ai,
                 SessionTools(
@@ -2732,45 +2756,11 @@ def _run_agent(
                 after_response=after_response,
             )
         if final_text:
-            return "".join(final_text)
-        for item in reversed(history.items()[turn_start:]):
-            texts = _assistant_texts((item,))
-            if texts:
-                return "".join(texts)
+            return final_text
         message = "subagent ended without a final response"
         raise RuntimeError(message)
     finally:
         owner.close()
-
-
-def _assistant_texts(items, *, include_commentary=True):
-    # Stored items may omit "type"; a role-bearing item is then a message.
-    texts = []
-    for item in items:
-        if item.get("type", "message") != "message":
-            continue
-        if item.get("role") != "assistant":
-            continue
-        if not include_commentary and item.get("phase") == "commentary":
-            continue
-        contents = item.get("content")
-        if not isinstance(contents, list):
-            continue
-        for content in contents:
-            if not isinstance(content, dict):
-                continue
-            if content.get("type") != "output_text":
-                continue
-            text = content.get("text")
-            if isinstance(text, str) and text:
-                texts.append(text)
-    return texts
-
-
-def _retention_calls_finish_turn(calls, output_items):
-    return all(
-        call.item["name"] == RETENTION_TOOL_NAME for call in calls
-    ) and bool(_assistant_texts(output_items, include_commentary=False))
 
 
 def _unanswered_calls(items):

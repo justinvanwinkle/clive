@@ -19,6 +19,8 @@ from clive.session.ownership import ResourceOwner
 from clive.tools.server import ToolClient
 from clive.tools.stderr import StderrTool
 from clive.worker_thread import Shutdown
+from tests.session.test_loop import FinalRetentionModel
+from tests.session.test_loop import LargeResultToolClient
 from tests.tool_server import make_builtin_server
 
 
@@ -118,6 +120,70 @@ def run_json(
                     input_history=InputHistory(),
                 )
                 history.close()
+
+
+class ProgressModel(JsonModel):
+    def __init__(self, text, *, finish=True):
+        super().__init__(text)
+        self.finish = finish
+
+    def stream_response(self, *args, **kwargs):
+        response = yield from super().stream_response(*args, **kwargs)
+        final = response["output"][0]
+        progress = dict(
+            final,
+            phase="commentary",
+            content=[{"type": "output_text", "text": "Working."}],
+        )
+        response["output"] = [progress]
+        if self.finish and len(self.formats) == 2:
+            response["output"].append(final)
+        if len(self.formats) > 2:
+            pytest.fail("unexpected progress retry")
+        return response
+
+
+@pytest.mark.parametrize("structured", [False, True])
+def test_one_shot_skips_progress_and_publishes_only_final(tmp_path, structured):
+    model = ProgressModel('{"ok":true}')
+    response = JsonResponse() if structured else None
+    output = io.StringIO()
+    run_json(tmp_path, model, response, output)
+    if response is not None:
+        response.publish(output)
+    assert output.getvalue().strip() == model.text
+    assert len(model.formats) == 2
+
+
+def test_repeated_commentary_fails_instead_of_looping(tmp_path):
+    model = ProgressModel("done", finish=False)
+    with pytest.raises(RuntimeError, match="without a final response"):
+        run_json(tmp_path, model, None, io.StringIO())
+    assert len(model.formats) == 2
+
+
+def test_final_json_with_retention_publishes_without_retry(tmp_path):
+    class RetainingModel(JsonModel):
+        def stream_response(self, *args, **kwargs):
+            response = yield from super().stream_response(*args, **kwargs)
+            response["outcome"] = "tool_calls"
+            tools = FinalRetentionModel()
+            if len(self.formats) == 1:
+                call = yield from tools._call()
+                response["output"] = call["output"]
+            else:
+                response["output"].append(tools._retention_call())
+            return response
+
+    model = RetainingModel('{"ok":true}')
+    response = JsonResponse()
+    output = io.StringIO()
+    run_json(
+        tmp_path, model, response, output, tool_client=LargeResultToolClient()
+    )
+    response.publish(output)
+    assert output.getvalue().strip() == model.text
+    assert len(model.formats) == 2
 
 
 def test_one_shot_json_uses_api_format_and_does_not_render_final(tmp_path):
@@ -286,8 +352,11 @@ _WAIT_FOR_GATE = dedent("""\
 
 
 class JsonBackgroundAndCommentaryRetentionModel(JsonModel):
-    def __init__(self, gate_path, text='{"answer": "from-background"}'):
+    def __init__(
+        self, gate_path, wait_phase, text='{"answer": "from-background"}'
+    ):
         super().__init__(text)
+        self.wait_phase = wait_phase
         self._gate_path = gate_path
         self._round = 0
 
@@ -344,7 +413,7 @@ class JsonBackgroundAndCommentaryRetentionModel(JsonModel):
                     {
                         "type": "message",
                         "role": "assistant",
-                        "phase": "final_answer",
+                        "phase": self.wait_phase,
                         "content": [
                             {
                                 "type": "output_text",
@@ -434,7 +503,10 @@ class JsonBackgroundAndCommentaryRetentionModel(JsonModel):
         )
 
 
-def test_one_shot_json_waits_for_background_and_commentary_retention(tmp_path):
+@pytest.mark.parametrize("wait_phase", ["final_answer", "commentary"])
+def test_one_shot_json_waits_for_background_and_commentary_retention(
+    tmp_path, wait_phase
+):
     schema = {
         "type": "object",
         "properties": {"answer": {"type": "string"}},
@@ -442,7 +514,9 @@ def test_one_shot_json_waits_for_background_and_commentary_retention(tmp_path):
         "additionalProperties": False,
     }
     response = JsonResponse(schema)
-    model = JsonBackgroundAndCommentaryRetentionModel(tmp_path / "gate")
+    model = JsonBackgroundAndCommentaryRetentionModel(
+        tmp_path / "gate", wait_phase
+    )
     diagnostics = io.StringIO()
     server = make_builtin_server(tmp_path, UndoManager(tmp_path / "undo"))
     tool_client = ToolClient(server)
