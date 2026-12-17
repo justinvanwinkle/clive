@@ -140,17 +140,31 @@ def test_consecutive_nonanswers_stop_without_publishing(
     def nonanswer(kind, key):
         if kind == "progress":
             return stream([message('{"premature":true}', phase="commentary")])
-        return stream([retain(key), message(" \t\n", phase="final_answer")])
+        repeated = {**retain(key), "call_id": f"repeat-{key}"}
+        return stream([repeated, message(" \t\n", phase="final_answer")])
 
     result, _ = run_rounds(
         tmp_path,
         stream([update("one"), update("two")]),
+        stream([retain("one"), retain("two")]),
         nonanswer(first, "one"),
         nonanswer(second, "two"),
     )
     assert result.returncode != 0
     assert result.stdout == b""
     assert b"without a final response" in result.stderr
+
+
+def test_distinct_retention_rounds_allow_json_answer(tmp_path):
+    result, _ = run_rounds(
+        tmp_path,
+        stream([update("one"), update("two")]),
+        stream([retain("one")]),
+        stream([retain("two")]),
+        stream([message('{"done":true}', phase="final_answer")]),
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == b'{"done":true}'
 
 
 @pytest.mark.parametrize("reverse", [False, True])

@@ -1991,6 +1991,68 @@ def test_retention_calls_without_final_response_continue_turn(session_runner):
     )
 
 
+@pytest.mark.parametrize(
+    "targets",
+    [(None, "call_1"), ("call_1", "call_2"), ("call_1", None, "call_2")],
+)
+def test_retention_progress_allows_final_answer(session_runner, targets):
+    model = RetentionSequenceModel(targets)
+    output, _, _ = session_runner(
+        "", model, tool_client=LargeResultToolClient(), initial_prompt="inspect"
+    )
+    assert "done" in output
+    assert len(model.inputs) == len(targets) + 2
+
+
+@pytest.mark.parametrize(
+    "targets",
+    [
+        ("call_1", "call_1", "call_1"),
+        ("call_1", "retain_2", "retain_3"),
+        (None, None),
+    ],
+)
+def test_repeated_retention_without_progress_stops(session_runner, targets):
+    model = RetentionSequenceModel(targets)
+    output, _, _ = session_runner(
+        "inspect\n/exit\n", model, tool_client=LargeResultToolClient()
+    )
+    assert "Repeated retention" in output
+    assert len(model.inputs) == len(targets) + 1
+
+
+class RetentionSequenceModel(FinalRetentionModel):
+    def __init__(self, targets):
+        super().__init__()
+        self.targets = iter(targets)
+
+    def stream_response(
+        self, input_items, tools=None, cancel=None, *, instructions=None
+    ):
+        self._record_input(input_items, instructions)
+        if len(self.inputs) == 1:
+            response = yield from self._call()
+            first = response["output"][0]
+            response["output"].append({**first, "call_id": "call_2"})
+            return response
+        try:
+            target = next(self.targets)
+        except StopIteration:
+            return (yield from self._final())
+        call = self._retention_call()
+        call["call_id"] = f"retain_{len(self.inputs)}"
+        args = json.loads(call["arguments"])
+        if target is None:
+            del args["expect"]
+        else:
+            args["call_id"] = target
+            if target == "call_1":
+                args["disposition"] = "keep"
+                del args["summary"]
+        call["arguments"] = json.dumps(args)
+        return {"output": [call], "usage": TEST_USAGE}
+
+
 def test_interactive_progress_failure_recovers_for_next_turn(session_runner):
     class RecoveringModel(ToolModel):
         def stream_response(

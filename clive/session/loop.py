@@ -2376,6 +2376,7 @@ def _run_turn(
     catalog = tools.catalog(tool_client)
     goals = tools.goals
     awaiting_answer = False
+    unclassified_calls = set()
     steering = (
         goals.begin_turn() if goals is not None and goals.active else None
     )
@@ -2517,6 +2518,7 @@ def _run_turn(
             over_budget,
         )
         stopped_before_dispatch = steering and not goals.active
+        made_progress = not retention_only
         for call in calls:
             if cancel.is_cancelled:
                 # A resumed turn repairs the remaining unanswered calls.
@@ -2559,8 +2561,15 @@ def _run_turn(
                 display=show_process,
             )
             durable = result.durable
+            if name != RETENTION_TOOL_NAME:
+                unclassified_calls.add(call.item["call_id"])
             if durable is not None:
                 record_retention(history, prefix_log, durable)
+                # Counting retention outputs would allow an infinite chain.
+                target = arguments["call_id"]
+                if target in unclassified_calls:
+                    unclassified_calls.remove(target)
+                    made_progress = True
             log.info("tool call completed name=%s", name)
         if cancel.is_cancelled:
             raise RequestCancelled
@@ -2578,10 +2587,10 @@ def _run_turn(
                 if completed_response.get("outcome") == "tool_calls":
                     completed_response["outcome"] = "completed"
                 break
-            if awaiting_answer:
+            if not made_progress and awaiting_answer:
                 message = "Repeated retention calls without a final response"
                 raise RuntimeError(message)
-        awaiting_answer = retention_only
+        awaiting_answer = not made_progress
         if over_budget:
             if steering:
                 goals.pause()

@@ -1545,8 +1545,11 @@ and shared within a session.
   without a final answer fails rather than returning an earlier update.
   After a completed commentary-only response without calls, Clive requests
   the answer again unless waiting for background work or stopping a goal.
-  Two consecutive commentary-only or retention-only rounds without an
-  answer or ordinary tool call fail the turn to prevent unlimited retries.
+  Two consecutive commentary-only or retention-only rounds without progress
+  fail the turn to prevent unlimited retries. An ordinary tool call or the
+  first successful retention decision for an ordinary tool result from this
+  turn resets the retry limit. Failed decisions, repeated decisions for the
+  same result, and decisions about retention outputs do not reset it.
 - Retention calls must accompany an ordinary tool call or the turn's complete
   response. When a response contains non-commentary user-visible text and only
   retention calls, Clive records those decisions and ends the turn without
